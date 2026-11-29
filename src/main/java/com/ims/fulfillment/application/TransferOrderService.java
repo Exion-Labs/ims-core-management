@@ -16,6 +16,10 @@ import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
 import com.ims.stock.spi.StockReadPort;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -30,6 +34,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -69,15 +74,17 @@ public class TransferOrderService {
     ) {}
 
     public record CreateTransferOrderCommand(
-            UUID sourceLocationId,
-            UUID destinationLocationId,
-            String description,
+            @NotNull(message = "sourceLocationId is required") UUID sourceLocationId,
+            @NotNull(message = "destinationLocationId is required") UUID destinationLocationId,
+            @Size(max = 500) String description,
             LocalDate targetDate,
             String notes
     ) {}
 
     public record AddTransferLineCommand(
-            UUID stockItemId,
+            @NotNull(message = "stockItemId is required") UUID stockItemId,
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal quantity,
             String notes
     ) {}
@@ -127,7 +134,18 @@ public class TransferOrderService {
             }
             return cb.and(predicates.toArray(Predicate[]::new));
         };
-        return transferOrderRepository.findAll(spec, pageable).map(to -> toView(to, false));
+        Page<TransferOrder> page = transferOrderRepository.findAll(spec, pageable);
+        List<TransferOrder> content = page.getContent();
+        if (content.isEmpty()) {
+            return page.map(to -> toView(to, false, Map.of()));
+        }
+        Set<UUID> locIds = new HashSet<>();
+        for (TransferOrder to : content) {
+            locIds.add(to.getSourceLocationId());
+            locIds.add(to.getDestinationLocationId());
+        }
+        Map<UUID, StockReadPort.LocationView> locsById = stockReadPort.getLocations(locIds);
+        return page.map(to -> toView(to, false, locsById));
     }
 
     @Transactional(readOnly = true)
@@ -233,8 +251,14 @@ public class TransferOrderService {
 
     private TransferOrderView toView(TransferOrder to, boolean includeLines) {
         Map<UUID, StockReadPort.LocationView> locs = stockReadPort.getLocations(List.of(to.getSourceLocationId(), to.getDestinationLocationId()));
-        StockReadPort.LocationView src = locs.getOrDefault(to.getSourceLocationId(), stockReadPort.requireLocation(to.getSourceLocationId()));
-        StockReadPort.LocationView dest = locs.getOrDefault(to.getDestinationLocationId(), stockReadPort.requireLocation(to.getDestinationLocationId()));
+        return toView(to, includeLines, locs);
+    }
+
+    private TransferOrderView toView(TransferOrder to, boolean includeLines, Map<UUID, StockReadPort.LocationView> locs) {
+        StockReadPort.LocationView src = Optional.ofNullable(locs.get(to.getSourceLocationId()))
+                .orElseGet(() -> stockReadPort.requireLocation(to.getSourceLocationId()));
+        StockReadPort.LocationView dest = Optional.ofNullable(locs.get(to.getDestinationLocationId()))
+                .orElseGet(() -> stockReadPort.requireLocation(to.getDestinationLocationId()));
         List<TransferOrderLineView> lineViews = List.of();
         if (includeLines) {
             List<TransferOrderLineItem> lines = lineItemRepository.findByTransferOrderIdOrderByCreatedAtAsc(to.getId());

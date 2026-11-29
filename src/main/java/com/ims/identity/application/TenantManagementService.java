@@ -37,6 +37,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -219,22 +220,35 @@ public class TenantManagementService {
     }
 
     @Transactional(readOnly = true)
-    public List<UserWithRolesView> listUsers() {
+    public Page<UserWithRolesView> listUsers(String q, Pageable pageable) {
         UUID tenantId = TenantContext.require();
-        List<UserAccount> users = userAccountRepository.findByTenantIdOrderByCreatedAtAsc(tenantId);
-        List<UserWithRolesView> result = new ArrayList<>();
-        for (UserAccount u : users) {
-            List<UserRoleAssignment> assignments = userRoleAssignmentRepository.findByUserId(u.getId());
-            List<RoleSummary> roles = new ArrayList<>();
-            for (UserRoleAssignment a : assignments) {
-                roleRepository.findById(a.getRoleId()).ifPresent(r -> roles.add(new RoleSummary(r.getId(), r.getName())));
-            }
-            result.add(new UserWithRolesView(
-                    u.getId(), u.getEmail(), u.getFullName(), u.getStatus(),
-                    u.getLastLoginAt(), u.getCreatedAt(), roles
-            ));
+        String trimmedQ = (q != null && !q.isBlank()) ? q.trim() : null;
+        Page<UserAccount> page = userAccountRepository.searchByTenantId(tenantId, trimmedQ, pageable);
+        List<UserAccount> users = page.getContent();
+        if (users.isEmpty()) {
+            return page.map(u -> new UserWithRolesView(u.getId(), u.getEmail(), u.getFullName(), u.getStatus(), u.getLastLoginAt(), u.getCreatedAt(), List.of()));
         }
-        return result;
+        List<UUID> userIds = users.stream().map(UserAccount::getId).toList();
+        List<UserRoleAssignment> allAssignments = userRoleAssignmentRepository.findByUserIdIn(userIds);
+        Set<UUID> roleIds = allAssignments.stream().map(UserRoleAssignment::getRoleId).collect(java.util.stream.Collectors.toSet());
+        Map<UUID, Role> rolesById = new HashMap<>();
+        if (!roleIds.isEmpty()) {
+            for (Role r : roleRepository.findAllById(roleIds)) {
+                rolesById.put(r.getId(), r);
+            }
+        }
+        Map<UUID, List<RoleSummary>> rolesByUser = new HashMap<>();
+        for (UserRoleAssignment a : allAssignments) {
+            Role r = rolesById.get(a.getRoleId());
+            if (r != null) {
+                rolesByUser.computeIfAbsent(a.getUserId(), k -> new ArrayList<>())
+                        .add(new RoleSummary(r.getId(), r.getName()));
+            }
+        }
+        return page.map(u -> new UserWithRolesView(
+                u.getId(), u.getEmail(), u.getFullName(), u.getStatus(),
+                u.getLastLoginAt(), u.getCreatedAt(), rolesByUser.getOrDefault(u.getId(), List.of())
+        ));
     }
 
     @Transactional
@@ -397,9 +411,9 @@ public class TenantManagementService {
 
     @Transactional(readOnly = true)
     @RequiresFeature(Feature.API_ACCESS)
-    public List<ApiToken> listApiTokens() {
+    public Page<ApiToken> listApiTokens(Pageable pageable) {
         UUID tenantId = TenantContext.require();
-        return apiTokenRepository.findByTenantIdOrderByCreatedAtDesc(tenantId);
+        return apiTokenRepository.findByTenantIdOrderByCreatedAtDesc(tenantId, pageable);
     }
 
     @Transactional
@@ -495,12 +509,18 @@ public class TenantManagementService {
         return auditService.search(entityType, entityId, actorId, action, from, to, pageable);
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public byte[] exportAuditEventsCsv(String entityType, UUID entityId, UUID actorId, String action, Instant from, Instant to) {
-        Page<AuditEvent> page = auditService.search(entityType, entityId, actorId, action, from, to, Pageable.ofSize(1000));
         List<String> headers = List.of("Occurred At", "Actor Type", "Actor", "Action", "Entity Type", "Entity ID", "Support Session", "Changes");
-        List<List<String>> rows = page.getContent().stream()
-                .map(e -> List.of(
+        List<List<String>> rows = new ArrayList<>();
+        int page = 0;
+        final int batchSize = 500;
+        final int maxExportRows = 50_000;
+        Page<AuditEvent> slice;
+        do {
+            slice = auditService.search(entityType, entityId, actorId, action, from, to, org.springframework.data.domain.PageRequest.of(page, batchSize));
+            for (AuditEvent e : slice.getContent()) {
+                rows.add(List.of(
                         e.getOccurredAt().toString(),
                         e.getActorType(),
                         e.getActorName() != null ? e.getActorName() : "",
@@ -509,8 +529,13 @@ public class TenantManagementService {
                         e.getEntityId() != null ? e.getEntityId().toString() : "",
                         e.getSupportSessionId() != null ? e.getSupportSessionId().toString() : "",
                         e.getChanges().toString()
-                ))
-                .toList();
+                ));
+                if (rows.size() >= maxExportRows) {
+                    break;
+                }
+            }
+            page++;
+        } while (slice.hasNext() && rows.size() < maxExportRows);
         return tabularExportPort.exportCsv(headers, rows, "AuditEvent");
     }
 }

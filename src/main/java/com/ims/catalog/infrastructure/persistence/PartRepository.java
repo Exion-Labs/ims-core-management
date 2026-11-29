@@ -2,6 +2,8 @@ package com.ims.catalog.infrastructure.persistence;
 
 import com.ims.catalog.domain.model.*;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Modifying;
@@ -24,12 +26,17 @@ public interface PartRepository extends JpaRepository<Part, UUID>, JpaSpecificat
 
     List<Part> findByVariantOfIdOrderByIpnAsc(UUID variantOfId);
 
+    Page<Part> findByVariantOfIdOrderByIpnAsc(UUID variantOfId, Pageable pageable);
+
     List<Part> findByRevisionOfIdOrderByRevisionAsc(UUID revisionOfId);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("update Part p set p.categoryId = :newCategoryId where p.categoryId = :oldCategoryId")
     int reassignCategory(@Param("oldCategoryId") UUID oldCategoryId, @Param("newCategoryId") UUID newCategoryId);
 
+    @Query("select p.categoryId, count(p) from Part p where p.categoryId is not null group by p.categoryId")
+    List<Object[]> countPartsGroupedByCategory();
+
     @Query("select p from Part p where lower(p.ipn) like lower(concat('%', :q, '%')) or lower(p.name) like lower(concat('%', :q, '%')) or trgm_match(p.name, :q) = true order by similarity(p.name, :q) desc")
-    List<Part> searchByKeyword(@Param("q") String q);
+    List<Part> searchByKeyword(@Param("q") String q, Pageable pageable);
 }

@@ -2,6 +2,8 @@ package com.ims.catalog.infrastructure.persistence;
 
 import com.ims.catalog.domain.model.*;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -33,5 +35,8 @@ public interface PartCategoryRepository extends JpaRepository<PartCategory, UUID
     );
 
     @Query("select c from PartCategory c where lower(c.name) like lower(concat('%', :q, '%')) or lower(c.pathString) like lower(concat('%', :q, '%')) order by c.pathString asc")
-    List<PartCategory> searchByKeyword(@Param("q") String q);
+    List<PartCategory> searchByKeyword(@Param("q") String q, Pageable pageable);
+
+    @Query("select c from PartCategory c where (:q is null or :q = '' or lower(c.name) like lower(concat('%', :q, '%')) or lower(c.pathString) like lower(concat('%', :q, '%'))) order by c.pathString asc")
+    Page<PartCategory> searchPage(@Param("q") String q, Pageable pageable);
 }

@@ -12,7 +12,15 @@ import com.ims.entitlement.spi.RequiresFeature;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
@@ -111,60 +119,81 @@ public class StockService {
     ) {}
 
     public record CreateStockCommand(
-            UUID partId,
+            @NotNull(message = "partId is required") UUID partId,
             UUID locationId,
+            @NotNull(message = "quantity is required")
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantity,
-            String serialNumber,
-            String batchCode,
-            String status,
+            @Size(max = 100) String serialNumber,
+            @Size(max = 100) String batchCode,
+            @Size(max = 32) String status,
             LocalDate expiryDate,
+            @PositiveOrZero(message = "purchasePrice must be >= 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal purchasePrice,
-            String currency,
-            String packaging,
+            @Size(min = 3, max = 3) String currency,
+            @Size(max = 120) String packaging,
             Boolean building,
-            String customBarcode,
-            String notes
+            @Size(max = 128) String customBarcode,
+            @Size(max = 500) String notes
     ) {}
 
     public record StockQuantityOperationCommand(
+            @NotNull(message = "quantity is required")
+            @PositiveOrZero(message = "quantity must be >= 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantity,
-            String notes
+            @Size(max = 500) String notes
     ) {}
 
     public record TransferStockCommand(
-            UUID targetLocationId,
+            @NotNull(message = "targetLocationId is required") UUID targetLocationId,
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantity,
-            String notes
+            @Size(max = 500) String notes
     ) {}
 
     public record SplitStockCommand(
+            @NotNull(message = "splitQuantity is required")
+            @Positive(message = "splitQuantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal splitQuantity,
             UUID targetLocationId,
-            String batchCode,
-            String notes
+            @Size(max = 100) String batchCode,
+            @Size(max = 500) String notes
     ) {}
 
     public record MergeStockCommand(
-            List<UUID> stockItemIds,
+            @NotEmpty(message = "stockItemIds is required")
+            @Size(min = 2, message = "At least 2 stock items are required to merge")
+            List<@NotNull UUID> stockItemIds,
             UUID targetLocationId,
-            String notes
-    ) {}
-
-    public record UpdateStockStatusCommand(
-            String status,
-            UUID locationId,
-            String notes
+            @Size(max = 500) String notes
     ) {}
 
     public record SerializeStockCommand(
-            List<String> serialNumbers,
+            @NotEmpty(message = "serialNumbers is required")
+            List<@NotBlank @Size(max = 100) String> serialNumbers,
             UUID targetLocationId,
-            String notes
+            @Size(max = 500) String notes
     ) {}
 
+    public record UpdateStockStatusCommand(
+            @NotBlank(message = "status is required") @Size(max = 32) String status,
+            UUID targetLocationId,
+            UUID locationId,
+            @Size(max = 500) String notes
+    ) {
+        public UUID resolvedLocationId() {
+            return targetLocationId != null ? targetLocationId : locationId;
+        }
+    }
+
     public record CreateTestTemplateCommand(
-            String testName,
-            String description,
+            @NotBlank(message = "testName is required") @Size(max = 150) String testName,
+            @Size(max = 500) String description,
             Boolean required,
             Boolean requiresValue,
             Boolean requiresAttachment
@@ -172,10 +201,10 @@ public class StockService {
 
     public record RecordTestResultCommand(
             UUID templateId,
-            String testName,
-            Boolean passed,
-            String value,
-            String notes,
+            @Size(max = 150) String testName,
+            @NotNull(message = "passed is required") Boolean passed,
+            @Size(max = 500) String value,
+            @Size(max = 500) String notes,
             UUID attachmentId
     ) {}
 
@@ -186,8 +215,36 @@ public class StockService {
             String status,
             String batchCode,
             String serialNumber,
-            String q
-    ) {}
+            String q,
+            Boolean inWarehouseOnly,
+            Boolean building,
+            Boolean shippedOnly
+    ) {
+        public StockSearchFilter(
+                UUID partId,
+                UUID locationId,
+                boolean includeSublocations,
+                String status,
+                String batchCode,
+                String serialNumber,
+                String q,
+                Boolean inWarehouseOnly
+        ) {
+            this(partId, locationId, includeSublocations, status, batchCode, serialNumber, q, inWarehouseOnly, null, null);
+        }
+
+        public StockSearchFilter(
+                UUID partId,
+                UUID locationId,
+                boolean includeSublocations,
+                String status,
+                String batchCode,
+                String serialNumber,
+                String q
+        ) {
+            this(partId, locationId, includeSublocations, status, batchCode, serialNumber, q, null, null, null);
+        }
+    }
 
     private final StockItemRepository stockItemRepository;
     private final StockLocationRepository locationRepository;
@@ -247,6 +304,16 @@ public class StockService {
 
             if (filter.partId() != null) {
                 preds.add(cb.equal(root.get("partId"), filter.partId()));
+            }
+            if (Boolean.TRUE.equals(filter.inWarehouseOnly())) {
+                preds.add(cb.isNull(root.get("customerId")));
+                preds.add(cb.isNull(root.get("installedInId")));
+            }
+            if (filter.building() != null) {
+                preds.add(cb.equal(root.get("building"), filter.building()));
+            }
+            if (Boolean.TRUE.equals(filter.shippedOnly())) {
+                preds.add(cb.isNotNull(root.get("customerId")));
             }
 
             if (filter.locationId() != null) {
@@ -330,6 +397,9 @@ public class StockService {
         Map<UUID, StockSummaryView> result = new LinkedHashMap<>();
         if (partIds == null || partIds.isEmpty()) {
             return result;
+        }
+        if (partIds.size() > 500) {
+            throw new ValidationException("Cannot query more than 500 part summaries in a single request");
         }
         Map<UUID, PartStockSummary> byPartId = new HashMap<>();
         for (PartStockSummary s : summaryRepository.findByPartIdIn(partIds)) {
@@ -735,27 +805,50 @@ public class StockService {
     }
 
     @Transactional(readOnly = true)
-    public List<StockTrackingView> listTrackingHistory(UUID stockItemId) {
+    public Page<StockTrackingView> listTrackingHistory(UUID stockItemId, Pageable pageable) {
         requireStockItem(stockItemId);
-        Map<UUID, String> locPaths = new HashMap<>();
-        for (StockLocation l : locationRepository.findAllByOrderByPathStringAsc()) {
-            locPaths.put(l.getId(), l.getPathString());
+        return enrichTrackingPage(trackingRepository.findByStockItemIdOrderByCreatedAtDesc(stockItemId, pageable));
+    }
+
+    @Transactional(readOnly = true)
+    public Page<StockTrackingView> listPartTrackingHistory(UUID partId, Pageable pageable) {
+        catalogReadPort.requirePartSummary(partId);
+        return enrichTrackingPage(trackingRepository.findByPartIdOrderByCreatedAtDesc(partId, pageable));
+    }
+
+    private Page<StockTrackingView> enrichTrackingPage(Page<StockItemTracking> page) {
+        List<StockItemTracking> events = page.getContent();
+        if (events.isEmpty()) {
+            return page.map(t -> toTrackingView(t, null));
         }
-        return trackingRepository.findByStockItemIdOrderByCreatedAtDesc(stockItemId).stream()
-                .map(t -> new StockTrackingView(
-                        t.getId(),
-                        t.getStockItemId(),
-                        t.getPartId(),
-                        t.getTrackingType(),
-                        t.getQuantityDelta(),
-                        t.getQuantityAfter(),
-                        t.getLocationId(),
-                        t.getLocationId() != null ? locPaths.get(t.getLocationId()) : null,
-                        t.getNotes(),
-                        t.getUserId(),
-                        t.getCreatedAt()
-                ))
+        List<UUID> locIds = events.stream()
+                .map(StockItemTracking::getLocationId)
+                .filter(id -> id != null)
+                .distinct()
                 .toList();
+        Map<UUID, String> locPaths = new HashMap<>();
+        if (!locIds.isEmpty()) {
+            for (StockLocation l : locationRepository.findAllById(locIds)) {
+                locPaths.put(l.getId(), l.getPathString());
+            }
+        }
+        return page.map(t -> toTrackingView(t, t.getLocationId() != null ? locPaths.get(t.getLocationId()) : null));
+    }
+
+    private StockTrackingView toTrackingView(StockItemTracking t, String locationPathString) {
+        return new StockTrackingView(
+                t.getId(),
+                t.getStockItemId(),
+                t.getPartId(),
+                t.getTrackingType(),
+                t.getQuantityDelta(),
+                t.getQuantityAfter(),
+                t.getLocationId(),
+                locationPathString,
+                t.getNotes(),
+                t.getUserId(),
+                t.getCreatedAt()
+        );
     }
 
     @Transactional
@@ -795,7 +888,7 @@ public class StockService {
     }
 
     public List<StockItem> findAvailableFifoForUpdate(UUID partId) {
-        return stockItemRepository.findAvailableFifoByPartIdForUpdate(partId);
+        return stockItemRepository.findAvailableFifoByPartIdForUpdate(partId, PageRequest.of(0, 200));
     }
 
     @Transactional
@@ -910,13 +1003,12 @@ public class StockService {
         if (newStatus == null || newStatus.isBlank()) {
             throw new ValidationException("status is required");
         }
-        String normalizedStatus = newStatus.trim().toUpperCase(Locale.ROOT);
+        String normalizedStatus;
         try {
-            StockItem.Status.valueOf(normalizedStatus);
+            normalizedStatus = StockItem.Status.valueOf(newStatus.trim().toUpperCase(Locale.ROOT)).name();
         } catch (IllegalArgumentException e) {
             throw new ValidationException("Invalid stock status: " + newStatus);
         }
-
         StockItem item = requireStockItemForUpdate(stockItemId);
         boolean wasInStock = item.countsTowardInStock();
         item.setStatus(normalizedStatus);
@@ -993,9 +1085,9 @@ public class StockService {
 
     @Transactional(readOnly = true)
     @RequiresFeature(Feature.QUALITY_TESTS)
-    public List<StockItemTestResultView> listTestResults(UUID stockItemId) {
+    public Page<StockItemTestResultView> listTestResults(UUID stockItemId, Pageable pageable) {
         requireStockItem(stockItemId);
-        return testResultRepository.findByStockItemIdOrderByCreatedAtDesc(stockItemId).stream()
+        return testResultRepository.findByStockItemIdOrderByCreatedAtDesc(stockItemId, pageable)
                 .map(r -> new StockItemTestResultView(
                         r.getId(),
                         r.getStockItemId(),
@@ -1007,8 +1099,7 @@ public class StockService {
                         r.getAttachmentId(),
                         r.getTestedBy(),
                         r.getCreatedAt()
-                ))
-                .toList();
+                ));
     }
 
     @Transactional
@@ -1092,7 +1183,7 @@ public class StockService {
         UUID locationId = null;
         String locationName = mappedRow.getOrDefault("location", "").trim();
         if (!locationName.isEmpty()) {
-            Optional<StockLocation> locOpt = locationRepository.searchByKeyword(locationName).stream()
+            Optional<StockLocation> locOpt = locationRepository.searchByKeyword(locationName, PageRequest.of(0, 20)).stream()
                     .filter(l -> !l.isStructural() && (l.getName().equalsIgnoreCase(locationName) || l.getPathString().equalsIgnoreCase(locationName)))
                     .findFirst();
             if (locOpt.isPresent()) {
@@ -1157,14 +1248,26 @@ public class StockService {
     }
 
     private Page<StockItemView> enrichStockPage(Page<StockItem> page) {
-        Map<UUID, StockLocation> locationsById = new HashMap<>();
-        for (StockLocation l : locationRepository.findAllByOrderByPathStringAsc()) {
-            locationsById.put(l.getId(), l);
+        List<StockItem> content = page.getContent();
+        if (content.isEmpty()) {
+            return page.map(item -> toStockItemView(item, null, null));
         }
-        List<UUID> partIds = page.getContent().stream().map(StockItem::getPartId).distinct().toList();
+        List<UUID> locationIds = content.stream()
+                .map(StockItem::getLocationId)
+                .filter(id -> id != null)
+                .distinct()
+                .toList();
+        Map<UUID, StockLocation> locationsById = new HashMap<>();
+        if (!locationIds.isEmpty()) {
+            for (StockLocation l : locationRepository.findAllById(locationIds)) {
+                locationsById.put(l.getId(), l);
+            }
+        }
+        List<UUID> partIds = content.stream().map(StockItem::getPartId).distinct().toList();
         Map<UUID, CatalogReadPort.PartSummary> partsById = catalogReadPort.getPartSummaries(partIds);
         return page.map(item -> {
-            CatalogReadPort.PartSummary part = partsById.getOrDefault(item.getPartId(), catalogReadPort.requirePartSummary(item.getPartId()));
+            CatalogReadPort.PartSummary part = Optional.ofNullable(partsById.get(item.getPartId()))
+                    .orElseGet(() -> catalogReadPort.requirePartSummary(item.getPartId()));
             StockLocation loc = item.getLocationId() != null ? locationsById.get(item.getLocationId()) : null;
             return toStockItemView(item, part, loc);
         });

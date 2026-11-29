@@ -1,5 +1,6 @@
 package com.ims.identity.api;
 
+import com.ims.shared.PaginationUtils;
 import com.ims.common.audit.AuditEvent;
 import com.ims.common.sequence.ReferenceSequence;
 import com.ims.config.security.TenantUserPrincipal;
@@ -12,8 +13,11 @@ import com.ims.identity.domain.model.Tenant;
 import com.ims.identity.domain.model.TenantSetting;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpHeaders;
@@ -42,13 +46,18 @@ import java.util.UUID;
 @RequestMapping("/api/v1")
 public class TenantSettingsController {
 
-    public record OrgProfileUpdateDto(String name, String baseCurrency, String timezone, String logoUrl) {}
-    public record UserInviteDto(@NotBlank @Email String email, @NotBlank String fullName, List<UUID> roleIds) {}
+    public record OrgProfileUpdateDto(
+            @Size(max = 200) String name,
+            @Size(min = 3, max = 3) String baseCurrency,
+            @Size(max = 64) String timezone,
+            @Size(max = 500) String logoUrl
+    ) {}
+    public record UserInviteDto(@NotBlank @Email @Size(max = 255) String email, @NotBlank @Size(max = 200) String fullName, List<UUID> roleIds) {}
     public record UserRoleUpdateDto(@NotNull List<UUID> roleIds) {}
-    public record RoleUpsertDto(@NotBlank String name, String description, @NotNull List<String> permissions) {}
-    public record ApiTokenCreateDto(@NotBlank String name, List<String> scopes, Instant expiresAt) {}
-    public record SettingUpsertDto(@NotBlank String settingKey, @NotNull String settingValue, String valueType) {}
-    public record SequenceUpdateDto(@NotBlank String prefix, int padding, long nextValue) {}
+    public record RoleUpsertDto(@NotBlank @Size(max = 100) String name, @Size(max = 300) String description, @NotNull List<String> permissions) {}
+    public record ApiTokenCreateDto(@NotBlank @Size(max = 150) String name, List<String> scopes, Instant expiresAt) {}
+    public record SettingUpsertDto(@NotBlank @Size(max = 120) String settingKey, @NotNull String settingValue, @Size(max = 32) String valueType) {}
+    public record SequenceUpdateDto(@NotBlank @Size(max = 20) String prefix, @Min(1) @Max(12) int padding, @Min(1) long nextValue) {}
 
     private final TenantManagementService managementService;
 
@@ -69,8 +78,12 @@ public class TenantSettingsController {
 
     @GetMapping("/settings/users")
     @PreAuthorize("hasAuthority('ADMIN:VIEW')")
-    public List<TenantManagementService.UserWithRolesView> listUsers() {
-        return managementService.listUsers();
+    public Page<TenantManagementService.UserWithRolesView> listUsers(
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size
+    ) {
+        return managementService.listUsers(q, PaginationUtils.pageable(page, size, 100, org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.ASC, "createdAt")));
     }
 
     @PostMapping("/settings/users/invite")
@@ -126,8 +139,11 @@ public class TenantSettingsController {
     @GetMapping("/settings/api-tokens")
     @PreAuthorize("hasAuthority('ADMIN:VIEW')")
     @RequiresFeature(Feature.API_ACCESS)
-    public List<ApiToken> listApiTokens() {
-        return managementService.listApiTokens();
+    public Page<ApiToken> listApiTokens(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size
+    ) {
+        return managementService.listApiTokens(PaginationUtils.pageable(page, size, 100, org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "createdAt")));
     }
 
     @PostMapping("/settings/api-tokens")
@@ -191,7 +207,8 @@ public class TenantSettingsController {
             @RequestParam(defaultValue = "25") int size
     ) {
         return managementService.searchAuditEvents(
-                entityType, entityId, actorId, action, from, to, PageRequest.of(page, Math.min(100, size))
+                entityType, entityId, actorId, action, from, to,
+                PaginationUtils.pageable(page, size, 100, org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "occurredAt"))
         );
     }
 

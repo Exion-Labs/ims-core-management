@@ -13,7 +13,9 @@ import com.ims.identity.spi.TenantReadPort;
 import com.ims.stock.spi.StockReadPort;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -128,27 +130,44 @@ public class PlatformService implements ApplicationRunner {
     }
 
     @Transactional(readOnly = true)
-    public List<TenantSummaryView> listTenants() {
-        List<TenantReadPort.TenantSummary> tenants = tenantReadPort.findAll();
-        List<UUID> ids = tenants.stream().map(TenantReadPort.TenantSummary::id).toList();
+    public Page<TenantSummaryView> listTenants(String q, Pageable pageable) {
+        Page<TenantReadPort.TenantSummary> page = tenantReadPort.findPage(q, pageable);
+        List<UUID> ids = page.getContent().stream().map(TenantReadPort.TenantSummary::id).toList();
+        if (ids.isEmpty()) {
+            return page.map(t -> new TenantSummaryView(
+                    t.id(), t.name(), t.slug(), t.status(), t.baseCurrency(), "NONE", "None", 0L, t.createdAt()
+            ));
+        }
         Map<UUID, EntitlementAdminPort.TenantPlanSummary> plans = entitlementAdminPort.getTenantPlanSummaries(ids);
         Map<UUID, Long> userCounts = tenantReadPort.countUsersByTenantIds(ids);
 
-        return tenants.stream().map(t -> {
-            EntitlementAdminPort.TenantPlanSummary plan = plans.get(t.id());
-            long userCount = userCounts.getOrDefault(t.id(), 0L);
-            return new TenantSummaryView(
-                    t.id(),
-                    t.name(),
-                    t.slug(),
-                    t.status(),
-                    t.baseCurrency(),
-                    plan != null ? plan.planCode() : "NONE",
-                    plan != null ? plan.planName() : "None",
-                    userCount,
-                    t.createdAt()
-            );
-        }).toList();
+        return page.map(t -> toTenantSummaryView(t, plans.get(t.id()), userCounts.getOrDefault(t.id(), 0L)));
+    }
+
+    private TenantSummaryView getTenantSummary(UUID tenantId) {
+        TenantReadPort.TenantSummary t = tenantReadPort.findById(tenantId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Tenant not found"));
+        Map<UUID, EntitlementAdminPort.TenantPlanSummary> plans = entitlementAdminPort.getTenantPlanSummaries(List.of(tenantId));
+        long userCount = tenantReadPort.countUsersForTenant(tenantId);
+        return toTenantSummaryView(t, plans.get(tenantId), userCount);
+    }
+
+    private TenantSummaryView toTenantSummaryView(
+            TenantReadPort.TenantSummary t,
+            EntitlementAdminPort.TenantPlanSummary plan,
+            long userCount
+    ) {
+        return new TenantSummaryView(
+                t.id(),
+                t.name(),
+                t.slug(),
+                t.status(),
+                t.baseCurrency(),
+                plan != null ? plan.planCode() : "NONE",
+                plan != null ? plan.planName() : "None",
+                userCount,
+                t.createdAt()
+        );
     }
 
     public TenantSummaryView createTenant(
@@ -163,10 +182,7 @@ public class PlatformService implements ApplicationRunner {
                 tokens.tenantId(),
                 Map.of("slug", tokens.tenantSlug(), "adminEmail", tokens.email())
         );
-        return listTenants().stream()
-                .filter(t -> t.id().equals(tokens.tenantId()))
-                .findFirst()
-                .orElseThrow();
+        return getTenantSummary(tokens.tenantId());
     }
 
     @Transactional
@@ -176,7 +192,7 @@ public class PlatformService implements ApplicationRunner {
         String prev = existing.status();
         TenantReadPort.TenantSummary updated = tenantReadPort.updateStatus(tenantId, status);
         recordPlatformAudit(actor, "TENANT_STATUS_CHANGE", "Tenant", tenantId, Map.of("from", prev, "to", updated.status()));
-        return listTenants().stream().filter(t -> t.id().equals(tenantId)).findFirst().orElseThrow();
+        return getTenantSummary(tenantId);
     }
 
     @Transactional
@@ -185,7 +201,7 @@ public class PlatformService implements ApplicationRunner {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Tenant not found"));
         entitlementAdminPort.changeTenantPlan(tenantId, planCode);
         recordPlatformAudit(actor, "TENANT_PLAN_CHANGE", "Tenant", tenantId, Map.of("planCode", planCode.trim().toUpperCase()));
-        return listTenants().stream().filter(t -> t.id().equals(tenantId)).findFirst().orElseThrow();
+        return getTenantSummary(tenantId);
     }
 
     @Transactional
@@ -256,8 +272,8 @@ public class PlatformService implements ApplicationRunner {
     }
 
     @Transactional(readOnly = true)
-    public List<TenantUsageSnapshot> listUsageSnapshots(UUID tenantId) {
-        return usageSnapshotRepository.findByTenantIdOrderBySnapshotDateDesc(tenantId);
+    public Page<TenantUsageSnapshot> listUsageSnapshots(UUID tenantId, Pageable pageable) {
+        return usageSnapshotRepository.findByTenantIdOrderBySnapshotDateDesc(tenantId, pageable);
     }
 
     public SupportSessionResponse startSupportSession(
@@ -311,10 +327,8 @@ public class PlatformService implements ApplicationRunner {
     }
 
     @Transactional(readOnly = true)
-    public List<OutboxEvent> listDeadLetterOutbox() {
-        return outboxEventRepository.findAll().stream()
-                .filter(e -> !"PROCESSED".equals(e.getStatus()))
-                .toList();
+    public Page<OutboxEvent> listDeadLetterOutbox(Pageable pageable) {
+        return outboxEventRepository.findByStatusNotOrderByCreatedAtDesc("PUBLISHED", pageable);
     }
 
     @Transactional
@@ -329,8 +343,8 @@ public class PlatformService implements ApplicationRunner {
     }
 
     @Transactional(readOnly = true)
-    public List<PlatformAuditLog> listAuditLogs() {
-        return platformAuditLogRepository.findTop100ByOrderByOccurredAtDesc();
+    public Page<PlatformAuditLog> listAuditLogs(Pageable pageable) {
+        return platformAuditLogRepository.findAllByOrderByOccurredAtDesc(pageable);
     }
 
     private void recordPlatformAudit(

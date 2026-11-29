@@ -1,5 +1,6 @@
 package com.ims.platform;
 
+import com.ims.shared.PaginationUtils;
 import com.ims.common.outbox.OutboxEvent;
 import com.ims.config.security.JwtTokenService;
 import com.ims.entitlement.spi.EntitlementAdminPort;
@@ -8,6 +9,8 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -17,6 +20,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -34,14 +38,14 @@ public class PlatformController {
     public record PlanFeaturePayload(boolean enabled, Long limitValue) {}
     public record SupportSessionPayload(String reason) {}
     public record CreateTenantPayload(
-            @NotBlank String tenantName,
-            @NotBlank String tenantSlug,
-            @NotBlank @Email String adminEmail,
-            @NotBlank String adminFullName,
-            @NotBlank @Size(min = 8) String adminPassword,
-            String baseCurrency,
-            String timezone,
-            String planCode
+            @NotBlank @Size(max = 200) String tenantName,
+            @NotBlank @Size(min = 2, max = 80) String tenantSlug,
+            @NotBlank @Email @Size(max = 255) String adminEmail,
+            @NotBlank @Size(max = 200) String adminFullName,
+            @NotBlank @Size(min = 8, max = 72) String adminPassword,
+            @Size(min = 3, max = 3) String baseCurrency,
+            @Size(max = 64) String timezone,
+            @Size(max = 32) String planCode
     ) {}
 
     private final PlatformService platformService;
@@ -56,8 +60,12 @@ public class PlatformController {
     }
 
     @GetMapping("/tenants")
-    public List<PlatformService.TenantSummaryView> listTenants() {
-        return platformService.listTenants();
+    public Page<PlatformService.TenantSummaryView> listTenants(
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size
+    ) {
+        return platformService.listTenants(q, PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.DESC, "createdAt")));
     }
 
     @PostMapping("/tenants")
@@ -131,8 +139,12 @@ public class PlatformController {
     }
 
     @GetMapping("/tenants/{tenantId}/usage-snapshots")
-    public List<TenantUsageSnapshot> listSnapshots(@PathVariable UUID tenantId) {
-        return platformService.listUsageSnapshots(tenantId);
+    public Page<TenantUsageSnapshot> listSnapshots(
+            @PathVariable UUID tenantId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "30") int size
+    ) {
+        return platformService.listUsageSnapshots(tenantId, PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.DESC, "snapshotDate")));
     }
 
     @PostMapping("/tenants/{tenantId}/support-sessions")
@@ -145,8 +157,11 @@ public class PlatformController {
     }
 
     @GetMapping("/outbox")
-    public List<OutboxEvent> listOutbox() {
-        return platformService.listDeadLetterOutbox();
+    public Page<OutboxEvent> listOutbox(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size
+    ) {
+        return platformService.listDeadLetterOutbox(PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.DESC, "createdAt")));
     }
 
     @PostMapping("/outbox/{eventId}/retry")
@@ -155,8 +170,11 @@ public class PlatformController {
     }
 
     @GetMapping("/audit-logs")
-    public List<PlatformAuditLog> listAuditLogs() {
-        return platformService.listAuditLogs();
+    public Page<PlatformAuditLog> listAuditLogs(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size
+    ) {
+        return platformService.listAuditLogs(PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.DESC, "occurredAt")));
     }
 
     private JwtTokenService.PlatformUserPrincipal principal(Authentication auth) {

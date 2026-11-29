@@ -3,6 +3,7 @@ package com.ims.stock.infrastructure.persistence;
 import com.ims.stock.domain.model.*;
 
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Lock;
@@ -28,7 +29,10 @@ public interface StockItemRepository extends JpaRepository<StockItem, UUID>, Jpa
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from StockItem s where s.partId = :partId and s.status in ('OK', 'ATTENTION') and s.building = false and s.customerId is null and s.installedInId is null and s.quantity > 0 order by s.createdAt asc, s.id asc")
-    List<StockItem> findAvailableFifoByPartIdForUpdate(@Param("partId") UUID partId);
+    List<StockItem> findAvailableFifoByPartIdForUpdate(@Param("partId") UUID partId, Pageable pageable);
+
+    @Query("select s.locationId, count(s) from StockItem s where s.locationId is not null group by s.locationId")
+    List<Object[]> countItemsGroupedByLocation();
 
     boolean existsByLocationId(UUID locationId);
 

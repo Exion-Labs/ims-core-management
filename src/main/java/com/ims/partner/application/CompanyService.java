@@ -9,6 +9,13 @@ import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -121,14 +128,14 @@ public class CompanyService {
     ) {}
 
     public record CreateCompanyCommand(
-            String name,
-            String code,
-            String description,
-            String website,
-            String email,
-            String phone,
-            String taxId,
-            String defaultCurrency,
+            @NotBlank(message = "name is required") @Size(max = 200) String name,
+            @Size(max = 64) String code,
+            @Size(max = 500) String description,
+            @Size(max = 300) String website,
+            @Email @Size(max = 255) String email,
+            @Size(max = 80) String phone,
+            @Size(max = 100) String taxId,
+            @Size(min = 3, max = 3) String defaultCurrency,
             Boolean supplier,
             Boolean manufacturer,
             Boolean customer,
@@ -137,51 +144,64 @@ public class CompanyService {
     ) {}
 
     public record CreateContactCommand(
-            String name,
-            String roleTitle,
-            String email,
-            String phone,
+            @NotBlank(message = "name is required") @Size(max = 150) String name,
+            @Size(max = 120) String roleTitle,
+            @Email @Size(max = 255) String email,
+            @Size(max = 80) String phone,
             Boolean primaryContact
     ) {}
 
     public record CreateAddressCommand(
-            String label,
-            String line1,
-            String line2,
-            String city,
-            String stateRegion,
-            String postalCode,
-            String country,
+            @NotBlank(message = "label is required") @Size(max = 100) String label,
+            @NotBlank(message = "line1 is required") @Size(max = 250) String line1,
+            @Size(max = 250) String line2,
+            @Size(max = 120) String city,
+            @Size(max = 120) String stateRegion,
+            @Size(max = 40) String postalCode,
+            @Size(max = 80) String country,
             Boolean primaryShipping,
             Boolean primaryBilling
     ) {}
 
     public record CreateManufacturerPartCommand(
-            UUID partId,
-            UUID manufacturerId,
-            String mpn,
-            String description,
-            String datasheetUrl
+            @NotNull(message = "partId is required") UUID partId,
+            @NotNull(message = "manufacturerId is required") UUID manufacturerId,
+            @NotBlank(message = "mpn is required") @Size(max = 120) String mpn,
+            @Size(max = 500) String description,
+            @Size(max = 500) String datasheetUrl
     ) {}
 
     public record CreateSupplierPartCommand(
-            UUID partId,
-            UUID supplierId,
+            @NotNull(message = "partId is required") UUID partId,
+            @NotNull(message = "supplierId is required") UUID supplierId,
             UUID manufacturerPartId,
-            String sku,
-            String description,
+            @NotBlank(message = "sku is required") @Size(max = 120) String sku,
+            @Size(max = 500) String description,
+            @Positive(message = "packQuantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal packQuantity,
+            @Positive(message = "moq must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal moq,
+            @Positive(message = "multiple must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal multiple,
+            @PositiveOrZero(message = "leadTimeDays must be >= 0")
             Integer leadTimeDays,
-            String currency,
-            String customBarcode
+            @Size(min = 3, max = 3) String currency,
+            @Size(max = 128) String customBarcode
     ) {}
 
     public record UpsertPriceBreakCommand(
+            @NotNull(message = "minQuantity is required")
+            @Positive(message = "minQuantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal minQuantity,
+            @NotNull(message = "unitPrice is required")
+            @PositiveOrZero(message = "unitPrice must be >= 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal unitPrice,
-            String currency
+            @Size(min = 3, max = 3) String currency
     ) {}
 
     private final CompanyRepository companyRepository;
@@ -460,47 +480,62 @@ public class CompanyService {
     // =========================================================================
 
     @Transactional(readOnly = true)
-    public List<ManufacturerPartView> listManufacturerPartsForPart(UUID partId) {
+    public Page<ManufacturerPartView> listManufacturerPartsForPart(UUID partId, Pageable pageable) {
         CatalogReadPort.PartSummary part = catalogReadPort.requirePartSummary(partId);
-        return manufacturerPartRepository.findByPartIdOrderByMpnAsc(partId).stream()
-                .map(mp -> {
-                    Company mfr = companyRepository.findById(mp.getManufacturerId()).orElse(null);
-                    return new ManufacturerPartView(
-                            mp.getId(),
-                            part.id(),
-                            part.ipn(),
-                            part.name(),
-                            mp.getManufacturerId(),
-                            mfr != null ? mfr.getName() : "Unknown",
-                            mp.getMpn(),
-                            mp.getDescription(),
-                            mp.getDatasheetUrl(),
-                            mp.getCreatedAt()
-                    );
-                })
-                .toList();
+        Page<ManufacturerPart> page = manufacturerPartRepository.findByPartIdOrderByMpnAsc(partId, pageable);
+        List<ManufacturerPart> content = page.getContent();
+        if (content.isEmpty()) {
+            return page.map(mp -> new ManufacturerPartView(mp.getId(), part.id(), part.ipn(), part.name(),
+                    mp.getManufacturerId(), "Unknown", mp.getMpn(), mp.getDescription(), mp.getDatasheetUrl(), mp.getCreatedAt()));
+        }
+        List<UUID> mfrIds = content.stream().map(ManufacturerPart::getManufacturerId).distinct().toList();
+        Map<UUID, Company> mfrsById = new HashMap<>();
+        for (Company c : companyRepository.findAllById(mfrIds)) {
+            mfrsById.put(c.getId(), c);
+        }
+        return page.map(mp -> {
+            Company mfr = mfrsById.get(mp.getManufacturerId());
+            return new ManufacturerPartView(
+                    mp.getId(),
+                    part.id(),
+                    part.ipn(),
+                    part.name(),
+                    mp.getManufacturerId(),
+                    mfr != null ? mfr.getName() : "Unknown",
+                    mp.getMpn(),
+                    mp.getDescription(),
+                    mp.getDatasheetUrl(),
+                    mp.getCreatedAt()
+            );
+        });
     }
 
     @Transactional(readOnly = true)
-    public List<ManufacturerPartView> listManufacturerPartsForCompany(UUID manufacturerId) {
+    public Page<ManufacturerPartView> listManufacturerPartsForCompany(UUID manufacturerId, Pageable pageable) {
         Company mfr = requireCompany(manufacturerId);
-        return manufacturerPartRepository.findByManufacturerIdOrderByMpnAsc(manufacturerId).stream()
-                .map(mp -> {
-                    CatalogReadPort.PartSummary part = catalogReadPort.requirePartSummary(mp.getPartId());
-                    return new ManufacturerPartView(
-                            mp.getId(),
-                            part.id(),
-                            part.ipn(),
-                            part.name(),
-                            mfr.getId(),
-                            mfr.getName(),
-                            mp.getMpn(),
-                            mp.getDescription(),
-                            mp.getDatasheetUrl(),
-                            mp.getCreatedAt()
-                    );
-                })
-                .toList();
+        Page<ManufacturerPart> page = manufacturerPartRepository.findByManufacturerIdOrderByMpnAsc(manufacturerId, pageable);
+        List<ManufacturerPart> content = page.getContent();
+        if (content.isEmpty()) {
+            return page.map(mp -> new ManufacturerPartView(mp.getId(), mp.getPartId(), "", "",
+                    mfr.getId(), mfr.getName(), mp.getMpn(), mp.getDescription(), mp.getDatasheetUrl(), mp.getCreatedAt()));
+        }
+        List<UUID> partIds = content.stream().map(ManufacturerPart::getPartId).distinct().toList();
+        Map<UUID, CatalogReadPort.PartSummary> partsById = catalogReadPort.getPartSummaries(partIds);
+        return page.map(mp -> {
+            CatalogReadPort.PartSummary part = partsById.get(mp.getPartId());
+            return new ManufacturerPartView(
+                    mp.getId(),
+                    mp.getPartId(),
+                    part != null ? part.ipn() : "",
+                    part != null ? part.name() : "",
+                    mfr.getId(),
+                    mfr.getName(),
+                    mp.getMpn(),
+                    mp.getDescription(),
+                    mp.getDatasheetUrl(),
+                    mp.getCreatedAt()
+            );
+        });
     }
 
     @Transactional
@@ -542,19 +577,16 @@ public class CompanyService {
     }
 
     @Transactional(readOnly = true)
-    public List<SupplierPartView> listSupplierPartsForPart(UUID partId) {
+    public Page<SupplierPartView> listSupplierPartsForPart(UUID partId, Pageable pageable) {
         catalogReadPort.requirePartSummary(partId);
-        return supplierPartRepository.findByPartIdOrderBySkuAsc(partId).stream()
-                .map(this::enrichSupplierPart)
-                .toList();
+        return enrichSupplierPartPage(supplierPartRepository.findByPartIdOrderBySkuAsc(partId, pageable));
     }
 
     @Transactional(readOnly = true)
-    public List<SupplierPartView> listSupplierPartsForCompany(UUID supplierId) {
+    public Page<SupplierPartView> listSupplierPartsForCompany(UUID supplierId, String q, Pageable pageable) {
         requireCompany(supplierId);
-        return supplierPartRepository.findBySupplierIdOrderBySkuAsc(supplierId).stream()
-                .map(this::enrichSupplierPart)
-                .toList();
+        String trimmedQ = (q != null && !q.isBlank()) ? q.trim() : null;
+        return enrichSupplierPartPage(supplierPartRepository.findBySupplierIdWithQuery(supplierId, trimmedQ, pageable));
     }
 
     @Transactional(readOnly = true)
@@ -763,6 +795,51 @@ public class CompanyService {
                 .orElseThrow(() -> new ResourceNotFoundException("Supplier part not found: " + id));
     }
 
+    private Page<SupplierPartView> enrichSupplierPartPage(Page<SupplierPart> page) {
+        List<SupplierPart> content = page.getContent();
+        if (content.isEmpty()) {
+            return page.map(sp -> toSupplierPartView(sp, null, null, null, List.of()));
+        }
+        List<UUID> partIds = content.stream().map(SupplierPart::getPartId).distinct().toList();
+        List<UUID> supplierIds = content.stream().map(SupplierPart::getSupplierId).distinct().toList();
+        List<UUID> mpIds = content.stream()
+                .map(SupplierPart::getManufacturerPartId)
+                .filter(id -> id != null)
+                .distinct()
+                .toList();
+        List<UUID> spIds = content.stream().map(SupplierPart::getId).toList();
+
+        Map<UUID, CatalogReadPort.PartSummary> partsById = catalogReadPort.getPartSummaries(partIds);
+        Map<UUID, Company> suppliersById = new HashMap<>();
+        for (Company c : companyRepository.findAllById(supplierIds)) {
+            suppliersById.put(c.getId(), c);
+        }
+        Map<UUID, ManufacturerPart> mpsById = new HashMap<>();
+        if (!mpIds.isEmpty()) {
+            for (ManufacturerPart mp : manufacturerPartRepository.findAllById(mpIds)) {
+                mpsById.put(mp.getId(), mp);
+            }
+        }
+        String baseCurrency = currencyService.getTenantBaseCurrency();
+        Map<UUID, List<SupplierPriceBreakView>> breaksBySp = new HashMap<>();
+        Map<UUID, BigDecimal> packBySp = new HashMap<>();
+        for (SupplierPart sp : content) {
+            packBySp.put(sp.getId(), sp.getPackQuantity());
+        }
+        for (SupplierPriceBreak pb : priceBreakRepository.findBySupplierPartIdInOrderByMinQuantityAsc(spIds)) {
+            breaksBySp.computeIfAbsent(pb.getSupplierPartId(), k -> new ArrayList<>())
+                    .add(toPriceBreakView(pb, packBySp.get(pb.getSupplierPartId()), baseCurrency));
+        }
+
+        return page.map(sp -> toSupplierPartView(
+                sp,
+                partsById.get(sp.getPartId()),
+                suppliersById.get(sp.getSupplierId()),
+                sp.getManufacturerPartId() != null ? mpsById.get(sp.getManufacturerPartId()) : null,
+                breaksBySp.getOrDefault(sp.getId(), List.of())
+        ));
+    }
+
     private SupplierPartView enrichSupplierPart(SupplierPart sp) {
         CatalogReadPort.PartSummary part = catalogReadPort.requirePartSummary(sp.getPartId());
         Company supplier = companyRepository.findById(sp.getSupplierId()).orElse(null);
@@ -773,13 +850,22 @@ public class CompanyService {
         List<SupplierPriceBreakView> breaks = priceBreakRepository.findBySupplierPartIdOrderByMinQuantityAsc(sp.getId()).stream()
                 .map(pb -> toPriceBreakView(pb, sp.getPackQuantity(), baseCurrency))
                 .toList();
+        return toSupplierPartView(sp, part, supplier, mp, breaks);
+    }
 
+    private SupplierPartView toSupplierPartView(
+            SupplierPart sp,
+            CatalogReadPort.PartSummary part,
+            Company supplier,
+            ManufacturerPart mp,
+            List<SupplierPriceBreakView> breaks
+    ) {
         return new SupplierPartView(
                 sp.getId(),
-                part.id(),
-                part.ipn(),
-                part.name(),
-                part.unit(),
+                sp.getPartId(),
+                part != null ? part.ipn() : "",
+                part != null ? part.name() : "",
+                part != null ? part.unit() : "pcs",
                 sp.getSupplierId(),
                 supplier != null ? supplier.getName() : "Unknown",
                 sp.getManufacturerPartId(),

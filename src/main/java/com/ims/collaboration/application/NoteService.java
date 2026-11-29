@@ -4,6 +4,7 @@ import com.ims.collaboration.domain.model.Note;
 import com.ims.collaboration.infrastructure.persistence.NoteRepository;
 import com.ims.collaboration.spi.SearchContributor;
 import com.ims.shared.exception.ResourceNotFoundException;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -56,8 +57,7 @@ public class NoteService implements SearchContributor {
     @Override
     @Transactional(readOnly = true)
     public List<SearchHit> search(String query) {
-        return noteRepository.searchByTrigram(query).stream()
-                .limit(5)
+        return noteRepository.searchByTrigram(query, PageRequest.of(0, 5)).stream()
                 .map(n -> {
                     String href = "Part".equalsIgnoreCase(n.getEntityType())
                             ? "/parts/" + n.getEntityId()

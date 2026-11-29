@@ -2,6 +2,7 @@ package com.ims.fulfillment.api;
 
 import com.ims.fulfillment.application.*;
 
+import com.ims.shared.PaginationUtils;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import jakarta.validation.Valid;
@@ -38,10 +39,14 @@ public class TransferOrderController {
             @RequestParam(required = false) String q,
             @RequestParam(required = false) String status,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "25") int size
+            @RequestParam(defaultValue = "25") int size,
+            @RequestParam(required = false) String sort
     ) {
         return transferOrderService.searchTransferOrders(
-                q, status, PageRequest.of(page, Math.min(size, 200), Sort.by(Sort.Direction.DESC, "createdAt"))
+                q, status,
+                PaginationUtils.pageable(page, size, 200, sort,
+                        java.util.Map.of("reference", "reference", "status", "status", "targetDate", "targetDate", "createdAt", "createdAt"),
+                        Sort.by(Sort.Direction.DESC, "createdAt"))
         );
     }
 

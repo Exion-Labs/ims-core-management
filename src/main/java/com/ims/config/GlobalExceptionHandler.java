@@ -11,13 +11,17 @@ import com.ims.shared.exception.ForbiddenException;
 import com.ims.shared.exception.ResourceNotFoundException;
 import com.ims.shared.exception.UnauthorizedException;
 import com.ims.shared.exception.ValidationException;
+import jakarta.validation.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
@@ -55,6 +59,11 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ValidationException.class)
     public ResponseEntity<Map<String, Object>> handleValidationException(ValidationException ex) {
         return errorBody(HttpStatus.BAD_REQUEST, ex.getCode(), ex.getMessage());
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, Object>> handleIllegalArgument(IllegalArgumentException ex) {
+        return errorBody(HttpStatus.BAD_REQUEST, "INVALID_ARGUMENT", ex.getMessage());
     }
 
     @ExceptionHandler(UnauthorizedException.class)
@@ -110,6 +119,38 @@ public class GlobalExceptionHandler {
                 "fields", fieldErrors,
                 "timestamp", Instant.now().toString()
         ));
+    }
+
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ResponseEntity<Map<String, Object>> handleConstraintViolation(ConstraintViolationException ex) {
+        Map<String, String> fieldErrors = new LinkedHashMap<>();
+        ex.getConstraintViolations().forEach(cv -> {
+            String path = cv.getPropertyPath().toString();
+            int dot = path.lastIndexOf('.');
+            String field = dot >= 0 ? path.substring(dot + 1) : path;
+            fieldErrors.put(field, cv.getMessage());
+        });
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of(
+                "code", "VALIDATION_ERROR",
+                "message", "Request validation failed",
+                "fields", fieldErrors,
+                "timestamp", Instant.now().toString()
+        ));
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, Object>> handleNotReadable(HttpMessageNotReadableException ex) {
+        return errorBody(HttpStatus.BAD_REQUEST, "INVALID_PAYLOAD", "Malformed request payload or invalid field format");
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<Map<String, Object>> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+        return errorBody(HttpStatus.BAD_REQUEST, "INVALID_PARAMETER", "Invalid parameter '" + ex.getName() + "'");
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<Map<String, Object>> handleDataIntegrity(DataIntegrityViolationException ex) {
+        return errorBody(HttpStatus.CONFLICT, "DATA_INTEGRITY_VIOLATION", "Request violates a data length or uniqueness constraint");
     }
 
     private ResponseEntity<Map<String, Object>> errorBody(HttpStatus status, String code, String message) {
