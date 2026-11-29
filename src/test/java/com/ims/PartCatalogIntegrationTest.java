@@ -216,7 +216,8 @@ class PartCatalogIntegrationTest {
                 .andReturn();
         UUID capTemplateId = UUID.fromString(objectMapper.readTree(createCapTpl.getResponse().getContentAsString()).get("id").asText());
 
-        // 2. Reject incompatible unit (e.g., "10 mA" for Farads)
+        // 2. Incompatible unit on parameter value ("10 mA" for Farads) falls back to free text (null numeric SI value),
+        //    while incompatible unit on numeric range filter is rejected with 400
         UUID basePartId = createPart(tenantA, "CAP-TEMPLATE", "MLCC Capacitor Family", catId, null, null, "A", null, null);
         mockMvc.perform(post("/api/v1/parts/" + basePartId + "/parameters")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
@@ -226,6 +227,15 @@ class PartCatalogIntegrationTest {
                                 "templateId", capTemplateId,
                                 "value", "10 mA"
                         ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.valueText").value("10 mA"))
+                .andExpect(jsonPath("$.valueNumeric").isEmpty());
+
+        mockMvc.perform(get("/api/v1/parts")
+                        .param("paramTemplateId", capTemplateId.toString())
+                        .param("paramMin", "10 mA")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret))
                 .andExpect(status().isBadRequest());
 
         // 3. Create variant parts with different metric prefixes: 470nF, 4.7uF, 10uF, 100uF
@@ -242,7 +252,8 @@ class PartCatalogIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
                         .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(5));
+                .andExpect(jsonPath("$.content.length()").value(5))
+                .andExpect(jsonPath("$.totalElements").value(5));
 
         mockMvc.perform(get("/api/v1/parts/" + p4u7 + "/revisions")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
