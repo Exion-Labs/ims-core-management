@@ -64,6 +64,7 @@ mvn clean test
 3. [03 — Coding Standards & Automated Guardrails](docs/architecture/03-coding-standards-and-guardrails.md)
 4. [04 — Async Outbox, Audit Trail & Integrations](docs/architecture/04-async-audit-and-integrations.md)
 5. [05 — Developer Playbook](docs/architecture/05-developer-playbook.md)
+6. [06 — Release, Branching & Deployment Runbook](docs/architecture/06-release-and-deployment.md)
 
 ### Suite 2 — Canonical Domain Requirements
 0. [00 — Domain Map, Plans & Entitlements](docs/domains/00-domain-map-and-entitlements.md)
