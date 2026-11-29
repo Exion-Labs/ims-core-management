@@ -30,6 +30,13 @@ public class PurchaseOrderReportDataProvider implements ReportDataProvider {
         model.put("supplierName", po.supplierName());
         model.put("status", po.status());
         model.put("currency", po.currency());
+        model.put("subtotal", po.subtotal());
+        model.put("lineDiscountTotal", po.lineDiscountTotal());
+        model.put("discountType", po.discountType());
+        model.put("discountValue", po.discountValue());
+        model.put("orderDiscountAmount", po.orderDiscountAmount());
+        model.put("totalDiscountAmount", po.totalDiscountAmount());
+        model.put("totalAmount", po.totalAmount());
         return model;
     }
 }

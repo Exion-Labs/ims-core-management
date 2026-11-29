@@ -34,6 +34,9 @@ public class PurchaseOrderLineItem extends VersionedTenantEntity {
     @Column(name = "unit_price", nullable = false, precision = 19, scale = 6)
     private BigDecimal unitPrice = BigDecimal.ZERO;
 
+    @Column(name = "discount_percent", nullable = false, precision = 7, scale = 4)
+    private BigDecimal discountPercent = BigDecimal.ZERO;
+
     @Column(name = "currency", nullable = false, length = 3)
     private String currency = "USD";
 
@@ -107,6 +110,14 @@ public class PurchaseOrderLineItem extends VersionedTenantEntity {
 
     public void setUnitPrice(BigDecimal unitPrice) {
         this.unitPrice = unitPrice;
+    }
+
+    public BigDecimal getDiscountPercent() {
+        return discountPercent;
+    }
+
+    public void setDiscountPercent(BigDecimal discountPercent) {
+        this.discountPercent = discountPercent;
     }
 
     public String getCurrency() {

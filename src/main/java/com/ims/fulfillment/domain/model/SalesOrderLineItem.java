@@ -30,6 +30,9 @@ public class SalesOrderLineItem extends BaseTenantEntity {
     @Column(name = "sale_price_currency", length = 3)
     private String salePriceCurrency;
 
+    @Column(name = "discount_percent", nullable = false, precision = 7, scale = 4)
+    private BigDecimal discountPercent = BigDecimal.ZERO;
+
     @Column(length = 128)
     private String reference;
 
@@ -48,6 +51,8 @@ public class SalesOrderLineItem extends BaseTenantEntity {
     public void setSalePrice(BigDecimal salePrice) { this.salePrice = salePrice; }
     public String getSalePriceCurrency() { return salePriceCurrency; }
     public void setSalePriceCurrency(String salePriceCurrency) { this.salePriceCurrency = salePriceCurrency; }
+    public BigDecimal getDiscountPercent() { return discountPercent; }
+    public void setDiscountPercent(BigDecimal discountPercent) { this.discountPercent = discountPercent; }
     public String getReference() { return reference; }
     public void setReference(String reference) { this.reference = reference; }
     public String getNotes() { return notes; }

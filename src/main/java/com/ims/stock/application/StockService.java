@@ -130,7 +130,7 @@ public class StockService {
             @Size(max = 32) String status,
             LocalDate expiryDate,
             @PositiveOrZero(message = "purchasePrice must be >= 0")
-            @Digits(integer = 15, fraction = 4)
+            @Digits(integer = 13, fraction = 6)
             BigDecimal purchasePrice,
             @Size(min = 3, max = 3) String currency,
             @Size(max = 120) String packaging,

@@ -24,7 +24,9 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -235,6 +237,116 @@ class FulfillmentIntegrationTest {
                         .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.driftsFoundAndCorrected").value(0));
+    }
+
+    @Test
+    void salesOrderLineAndHeaderDiscountsComputeNetTotalsAndLockAfterShipment() throws Exception {
+        UUID bin = createLocation("Disc-Bin-A");
+        UUID partId = createSalablePart("SAL-DISC-01", "Discountable Module");
+        UUID stockId = createStock(partId, bin, 10);
+        UUID customerId = createCustomer("Discount Buyer Ltd");
+
+        MvcResult soRes = mockMvc.perform(post("/api/v1/sales-orders")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "customerId", customerId,
+                                "currency", "USD"
+                        ))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID soId = UUID.fromString(objectMapper.readTree(soRes.getResponse().getContentAsString()).get("id").asText());
+
+        // Add line: 4 units @ $100 with 10% discount -> lineTotal = 360.00
+        MvcResult lineRes = mockMvc.perform(post("/api/v1/sales-orders/" + soId + "/lines")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "partId", partId,
+                                "quantity", 4,
+                                "salePrice", 100.00,
+                                "discountPercent", 10
+                        ))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.grossSubtotal").value(400.0))
+                .andExpect(jsonPath("$.lineDiscountTotal").value(40.0))
+                .andExpect(jsonPath("$.subtotal").value(360.0))
+                .andExpect(jsonPath("$.totalAmount").value(360.0))
+                .andExpect(jsonPath("$.lines[0].netSalePrice").value(90.0))
+                .andReturn();
+        UUID lineId = UUID.fromString(objectMapper.readTree(lineRes.getResponse().getContentAsString())
+                .get("lines").get(0).get("id").asText());
+
+        // Apply FIXED order discount of $60 -> totalAmount = 300.00, effectiveUnitPrice = 75.00
+        mockMvc.perform(patch("/api/v1/sales-orders/" + soId + "/discount")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "discountType", "FIXED",
+                                "discountValue", 60.00
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.orderDiscountAmount").value(60.0))
+                .andExpect(jsonPath("$.totalDiscountAmount").value(100.0))
+                .andExpect(jsonPath("$.totalAmount").value(300.0))
+                .andExpect(jsonPath("$.lines[0].effectiveUnitPrice").value(75.0));
+
+        // Update line discount to 25% (gross 400 -> lineTotal 300, less $60 fixed -> total 240, effectiveUnitPrice 60)
+        mockMvc.perform(put("/api/v1/sales-orders/" + soId + "/lines/" + lineId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "quantity", 4,
+                                "salePrice", 100.00,
+                                "discountPercent", 25
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.subtotal").value(300.0))
+                .andExpect(jsonPath("$.totalAmount").value(240.0))
+                .andExpect(jsonPath("$.lines[0].effectiveUnitPrice").value(60.0));
+
+        // Ship order -> editing order discount afterwards must fail with 409 Conflict
+        MvcResult shpRes = mockMvc.perform(post("/api/v1/sales-orders/" + soId + "/shipments")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID shpId = UUID.fromString(objectMapper.readTree(shpRes.getResponse().getContentAsString()).get("id").asText());
+
+        mockMvc.perform(post("/api/v1/sales-orders/" + soId + "/allocate")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lineItemId", lineId,
+                                "shipmentId", shpId,
+                                "stockItemId", stockId,
+                                "quantity", 4
+                        ))))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(post("/api/v1/sales-orders/" + soId + "/shipments/" + shpId + "/complete")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(patch("/api/v1/sales-orders/" + soId + "/discount")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "discountType", "NONE",
+                                "discountValue", 0
+                        ))))
+                .andExpect(status().isConflict());
     }
 
     private UUID createLocation(String name) throws Exception {

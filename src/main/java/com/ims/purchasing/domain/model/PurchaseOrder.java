@@ -6,6 +6,7 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.UUID;
 
@@ -44,6 +45,12 @@ public class PurchaseOrder extends VersionedTenantEntity {
 
     @Column(name = "currency", nullable = false, length = 3)
     private String currency = "USD";
+
+    @Column(name = "discount_type", nullable = false, length = 16)
+    private String discountType = "NONE";
+
+    @Column(name = "discount_value", nullable = false, precision = 19, scale = 6)
+    private BigDecimal discountValue = BigDecimal.ZERO;
 
     @Column(name = "destination_location_id")
     private UUID destinationLocationId;
@@ -106,6 +113,22 @@ public class PurchaseOrder extends VersionedTenantEntity {
 
     public void setCurrency(String currency) {
         this.currency = currency;
+    }
+
+    public String getDiscountType() {
+        return discountType;
+    }
+
+    public void setDiscountType(String discountType) {
+        this.discountType = discountType;
+    }
+
+    public BigDecimal getDiscountValue() {
+        return discountValue;
+    }
+
+    public void setDiscountValue(BigDecimal discountValue) {
+        this.discountValue = discountValue;
     }
 
     public UUID getDestinationLocationId() {
