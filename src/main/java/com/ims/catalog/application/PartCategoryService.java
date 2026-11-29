@@ -65,9 +65,19 @@ public class PartCategoryService {
     @Transactional(readOnly = true)
     public List<CategoryView> listCategories() {
         List<PartCategory> all = categoryRepository.findAllByOrderByPathStringAsc();
+        java.util.Map<UUID, Long> counts = new java.util.HashMap<>();
+        for (Object[] row : partRepository.countPartsGroupedByCategory()) {
+            counts.put((UUID) row[0], ((Number) row[1]).longValue());
+        }
         return all.stream()
-                .map(c -> toView(c, partRepository.countByCategoryId(c.getId())))
+                .map(c -> toView(c, counts.getOrDefault(c.getId(), 0L)))
                 .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public org.springframework.data.domain.Page<CategoryView> searchCategoriesPage(String q, org.springframework.data.domain.Pageable pageable) {
+        return categoryRepository.searchPage(q == null ? "" : q.trim(), pageable)
+                .map(c -> toView(c, 0L));
     }
 
     @Transactional(readOnly = true)

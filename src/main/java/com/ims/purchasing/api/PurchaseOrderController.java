@@ -2,6 +2,7 @@ package com.ims.purchasing.api;
 
 import com.ims.purchasing.application.*;
 
+import com.ims.shared.PaginationUtils;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import jakarta.validation.Valid;
@@ -23,6 +24,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -45,11 +47,14 @@ public class PurchaseOrderController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) UUID supplierId,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "25") int size
+            @RequestParam(defaultValue = "25") int size,
+            @RequestParam(required = false) String sort
     ) {
         return purchaseOrderService.searchPurchaseOrders(
                 q, status, supplierId,
-                PageRequest.of(page, Math.min(size, 200), Sort.by(Sort.Direction.DESC, "createdAt"))
+                PaginationUtils.pageable(page, size, 200, sort,
+                        Map.of("reference", "reference", "status", "status", "targetDate", "targetDate", "createdAt", "createdAt"),
+                        Sort.by(Sort.Direction.DESC, "createdAt"))
         );
     }
 

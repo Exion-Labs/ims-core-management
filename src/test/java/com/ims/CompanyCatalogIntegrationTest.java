@@ -168,7 +168,8 @@ class CompanyCatalogIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantUsd.accessToken())
                         .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andExpect(jsonPath("$.totalElements").value(2))
                 .andReturn();
         assertThat(spListRes.getResponse().getContentAsString()).contains("WE-REEL-100N", "81-GRM155R71H104KE14D");
 

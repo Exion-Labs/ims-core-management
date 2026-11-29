@@ -76,13 +76,19 @@ public class TenantQueryService implements TenantReadPort {
 
     @Override
     @Transactional(readOnly = true)
+    public org.springframework.data.domain.Page<TenantSummary> findPage(String q, org.springframework.data.domain.Pageable pageable) {
+        return tenantRepository.searchPage(q == null ? "" : q.trim(), pageable).map(this::toSummary);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public Map<UUID, Long> countUsersByTenantIds(Collection<UUID> tenantIds) {
         Map<UUID, Long> counts = new HashMap<>();
         if (tenantIds == null || tenantIds.isEmpty()) {
             return counts;
         }
-        for (UUID tenantId : tenantIds) {
-            counts.put(tenantId, (long) userAccountRepository.findByTenantIdOrderByCreatedAtAsc(tenantId).size());
+        for (Object[] row : userAccountRepository.countUsersGroupedByTenantId(tenantIds)) {
+            counts.put((UUID) row[0], ((Number) row[1]).longValue());
         }
         return counts;
     }
@@ -90,7 +96,7 @@ public class TenantQueryService implements TenantReadPort {
     @Override
     @Transactional(readOnly = true)
     public long countUsersForTenant(UUID tenantId) {
-        return userAccountRepository.findByTenantIdOrderByCreatedAtAsc(tenantId).size();
+        return userAccountRepository.countByTenantId(tenantId);
     }
 
     @Override

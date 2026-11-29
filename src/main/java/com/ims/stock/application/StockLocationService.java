@@ -78,9 +78,20 @@ public class StockLocationService {
 
     @Transactional(readOnly = true)
     public List<LocationView> listLocations() {
-        return locationRepository.findAllByOrderByPathStringAsc().stream()
-                .map(l -> toView(l, stockItemRepository.countByLocationId(l.getId())))
+        List<StockLocation> all = locationRepository.findAllByOrderByPathStringAsc();
+        Map<UUID, Long> counts = new java.util.HashMap<>();
+        for (Object[] row : stockItemRepository.countItemsGroupedByLocation()) {
+            counts.put((UUID) row[0], ((Number) row[1]).longValue());
+        }
+        return all.stream()
+                .map(l -> toView(l, counts.getOrDefault(l.getId(), 0L)))
                 .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public org.springframework.data.domain.Page<LocationView> searchLocationsPage(String q, org.springframework.data.domain.Pageable pageable) {
+        org.springframework.data.domain.Page<StockLocation> page = locationRepository.searchPage(q == null ? "" : q.trim(), pageable);
+        return page.map(l -> toView(l, 0L));
     }
 
     @Transactional(readOnly = true)

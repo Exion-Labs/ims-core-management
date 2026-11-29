@@ -80,7 +80,9 @@ public class PartnerQueryService implements PartnerReadPort {
     @Override
     @Transactional(readOnly = true)
     public List<SupplierPartSummary> listSupplierPartsForPart(UUID partId) {
-        return companyService.listSupplierPartsForPart(partId).stream()
+        return companyService.listSupplierPartsForPart(partId, org.springframework.data.domain.Pageable.unpaged())
+                .getContent()
+                .stream()
                 .map(this::toSupplierPartSummary)
                 .toList();
     }

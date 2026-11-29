@@ -3,6 +3,7 @@ package com.ims.partner.api;
 import com.ims.partner.application.*;
 import com.ims.partner.domain.model.ExchangeRate;
 
+import com.ims.shared.PaginationUtils;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import jakarta.validation.Valid;
@@ -24,6 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -54,11 +56,14 @@ public class CompanyController {
             @RequestParam(required = false) Boolean customer,
             @RequestParam(required = false) Boolean active,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "25") int size
+            @RequestParam(defaultValue = "25") int size,
+            @RequestParam(required = false) String sort
     ) {
         return companyService.searchCompanies(
                 q, supplier, manufacturer, customer, active,
-                PageRequest.of(page, Math.min(size, 200), Sort.by(Sort.Direction.ASC, "name"))
+                PaginationUtils.pageable(page, size, 200, sort,
+                        Map.of("name", "name", "code", "code", "createdAt", "createdAt"),
+                        Sort.by(Sort.Direction.ASC, "name"))
         );
     }
 
@@ -165,14 +170,26 @@ public class CompanyController {
 
     @GetMapping("/parts/{partId}/manufacturer-parts")
     @PreAuthorize("hasAuthority('COMPANY:VIEW')")
-    public List<CompanyService.ManufacturerPartView> listManufacturerPartsForPart(@PathVariable UUID partId) {
-        return companyService.listManufacturerPartsForPart(partId);
+    public Page<CompanyService.ManufacturerPartView> listManufacturerPartsForPart(
+            @PathVariable UUID partId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size
+    ) {
+        return companyService.listManufacturerPartsForPart(
+                partId, PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.ASC, "mpn"))
+        );
     }
 
     @GetMapping("/companies/{companyId}/manufacturer-parts")
     @PreAuthorize("hasAuthority('COMPANY:VIEW')")
-    public List<CompanyService.ManufacturerPartView> listManufacturerPartsForCompany(@PathVariable UUID companyId) {
-        return companyService.listManufacturerPartsForCompany(companyId);
+    public Page<CompanyService.ManufacturerPartView> listManufacturerPartsForCompany(
+            @PathVariable UUID companyId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size
+    ) {
+        return companyService.listManufacturerPartsForCompany(
+                companyId, PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.ASC, "mpn"))
+        );
     }
 
     @PostMapping("/manufacturer-parts")
@@ -186,14 +203,27 @@ public class CompanyController {
 
     @GetMapping("/parts/{partId}/supplier-parts")
     @PreAuthorize("hasAuthority('COMPANY:VIEW')")
-    public List<CompanyService.SupplierPartView> listSupplierPartsForPart(@PathVariable UUID partId) {
-        return companyService.listSupplierPartsForPart(partId);
+    public Page<CompanyService.SupplierPartView> listSupplierPartsForPart(
+            @PathVariable UUID partId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size
+    ) {
+        return companyService.listSupplierPartsForPart(
+                partId, PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.ASC, "sku"))
+        );
     }
 
     @GetMapping("/companies/{companyId}/supplier-parts")
     @PreAuthorize("hasAuthority('COMPANY:VIEW')")
-    public List<CompanyService.SupplierPartView> listSupplierPartsForCompany(@PathVariable UUID companyId) {
-        return companyService.listSupplierPartsForCompany(companyId);
+    public Page<CompanyService.SupplierPartView> listSupplierPartsForCompany(
+            @PathVariable UUID companyId,
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size
+    ) {
+        return companyService.listSupplierPartsForCompany(
+                companyId, q, PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.ASC, "sku"))
+        );
     }
 
     @PostMapping("/supplier-parts")

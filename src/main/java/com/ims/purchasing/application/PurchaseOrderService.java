@@ -22,6 +22,12 @@ import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
 import com.ims.stock.spi.StockReadPort;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -33,6 +39,7 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -107,39 +114,51 @@ public class PurchaseOrderService {
     ) {}
 
     public record CreatePurchaseOrderCommand(
-            UUID supplierId,
-            String description,
-            String supplierReference,
-            String currency,
+            @NotNull(message = "supplierId is required") UUID supplierId,
+            @Size(max = 500) String description,
+            @Size(max = 120) String supplierReference,
+            @Size(min = 3, max = 3) String currency,
             UUID destinationLocationId,
             LocalDate targetDate,
             String notes
     ) {}
 
     public record AddLineItemCommand(
-            UUID supplierPartId,
+            @NotNull(message = "supplierPartId is required") UUID supplierPartId,
+            @NotNull(message = "quantity is required")
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantity,
+            @PositiveOrZero(message = "unitPrice must be >= 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal unitPrice,
             UUID destinationLocationId,
             LocalDate targetDate,
-            String reference,
-            String notes
+            @Size(max = 120) String reference,
+            @Size(max = 500) String notes
     ) {}
 
     public record AddExtraLineCommand(
-            String reference,
-            String description,
+            @Size(max = 120) String reference,
+            @NotBlank(message = "description is required") @Size(max = 500) String description,
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantity,
+            @PositiveOrZero(message = "unitPrice must be >= 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal unitPrice
     ) {}
 
     public record ReceiveLineRequest(
-            UUID lineItemId,
+            @NotNull(message = "lineItemId is required") UUID lineItemId,
+            @NotNull(message = "quantityPacks is required")
+            @Positive(message = "quantityPacks must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantityPacks,
             UUID locationId,
-            String batchCode,
-            List<String> serialNumbers,
-            String notes
+            @Size(max = 100) String batchCode,
+            List<@NotBlank @Size(max = 100) String> serialNumbers,
+            @Size(max = 500) String notes
     ) {}
 
     public record ReceiveLineResult(
@@ -209,7 +228,55 @@ public class PurchaseOrderService {
             }
             return cb.and(preds.toArray(new Predicate[0]));
         };
-        return poRepository.findAll(spec, pageable).map(this::toPurchaseOrderView);
+        Page<PurchaseOrder> page = poRepository.findAll(spec, pageable);
+        List<PurchaseOrder> content = page.getContent();
+        if (content.isEmpty()) {
+            return page.map(po -> toPurchaseOrderView(po, Map.of(), null, Map.of(), Map.of(), Map.of(), Map.of(), Map.of()));
+        }
+
+        String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
+        Set<UUID> poIds = new HashSet<>();
+        Set<UUID> supplierIds = new HashSet<>();
+        Set<UUID> locIds = new HashSet<>();
+        for (PurchaseOrder po : content) {
+            poIds.add(po.getId());
+            if (po.getSupplierId() != null) supplierIds.add(po.getSupplierId());
+            if (po.getDestinationLocationId() != null) locIds.add(po.getDestinationLocationId());
+        }
+
+        List<PurchaseOrderLineItem> allLines = lineRepository.findByPurchaseOrderIdInOrderByCreatedAtAsc(poIds);
+        List<PurchaseOrderExtraLine> allExtras = extraLineRepository.findByPurchaseOrderIdInOrderByCreatedAtAsc(poIds);
+
+        Set<UUID> partIds = new HashSet<>();
+        Set<UUID> spIds = new HashSet<>();
+        Map<UUID, List<PurchaseOrderLineItem>> linesByPo = new HashMap<>();
+        for (PurchaseOrderLineItem l : allLines) {
+            linesByPo.computeIfAbsent(l.getPurchaseOrderId(), k -> new ArrayList<>()).add(l);
+            partIds.add(l.getPartId());
+            spIds.add(l.getSupplierPartId());
+            if (l.getDestinationLocationId() != null) locIds.add(l.getDestinationLocationId());
+        }
+
+        Map<UUID, List<PurchaseOrderExtraLine>> extrasByPo = new HashMap<>();
+        for (PurchaseOrderExtraLine ex : allExtras) {
+            extrasByPo.computeIfAbsent(ex.getPurchaseOrderId(), k -> new ArrayList<>()).add(ex);
+        }
+
+        Map<UUID, PartnerReadPort.CompanySummary> suppliersById = partnerReadPort.getCompanySummaries(supplierIds);
+        Map<UUID, CatalogReadPort.PartSummary> partsById = catalogReadPort.getPartSummaries(partIds);
+        Map<UUID, PartnerReadPort.SupplierPartSummary> spById = partnerReadPort.getSupplierPartSummaries(spIds);
+        Map<UUID, StockReadPort.LocationView> locsById = stockReadPort.getLocations(locIds);
+
+        return page.map(po -> toPurchaseOrderView(
+                po,
+                suppliersById,
+                baseCurrency,
+                linesByPo,
+                extrasByPo,
+                partsById,
+                spById,
+                locsById
+        ));
     }
 
     @Transactional(readOnly = true)
@@ -577,6 +644,7 @@ public class PurchaseOrderService {
         String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
 
         List<PurchaseOrderLineItem> lines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId());
+        List<PurchaseOrderExtraLine> extras = extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId());
 
         Set<UUID> partIds = new HashSet<>();
         Set<UUID> spIds = new HashSet<>();
@@ -591,6 +659,31 @@ public class PurchaseOrderService {
         Map<UUID, CatalogReadPort.PartSummary> partsById = catalogReadPort.getPartSummaries(partIds);
         Map<UUID, PartnerReadPort.SupplierPartSummary> spById = partnerReadPort.getSupplierPartSummaries(spIds);
         Map<UUID, StockReadPort.LocationView> locsById = stockReadPort.getLocations(locIds);
+
+        return toPurchaseOrderView(
+                po,
+                Map.of(supplier.id(), supplier),
+                baseCurrency,
+                Map.of(po.getId(), lines),
+                Map.of(po.getId(), extras),
+                partsById,
+                spById,
+                locsById
+        );
+    }
+
+    private PurchaseOrderView toPurchaseOrderView(
+            PurchaseOrder po,
+            Map<UUID, PartnerReadPort.CompanySummary> suppliersById,
+            String baseCurrency,
+            Map<UUID, List<PurchaseOrderLineItem>> linesByPo,
+            Map<UUID, List<PurchaseOrderExtraLine>> extrasByPo,
+            Map<UUID, CatalogReadPort.PartSummary> partsById,
+            Map<UUID, PartnerReadPort.SupplierPartSummary> spById,
+            Map<UUID, StockReadPort.LocationView> locsById
+    ) {
+        PartnerReadPort.CompanySummary supplier = suppliersById.get(po.getSupplierId());
+        List<PurchaseOrderLineItem> lines = linesByPo.getOrDefault(po.getId(), List.of());
 
         String destLocPath = po.getDestinationLocationId() != null && locsById.containsKey(po.getDestinationLocationId())
                 ? locsById.get(po.getDestinationLocationId()).pathString()
@@ -637,7 +730,7 @@ public class PurchaseOrderService {
         }
 
         List<PurchaseOrderExtraLineView> extraViews = new ArrayList<>();
-        for (PurchaseOrderExtraLine ex : extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId())) {
+        for (PurchaseOrderExtraLine ex : extrasByPo.getOrDefault(po.getId(), List.of())) {
             BigDecimal exTotal = ex.getQuantity().multiply(ex.getUnitPrice()).setScale(4, RoundingMode.HALF_UP);
             total = total.add(exTotal);
             extraViews.add(new PurchaseOrderExtraLineView(
@@ -659,7 +752,7 @@ public class PurchaseOrderService {
                 po.getReference(),
                 po.getDescription(),
                 po.getSupplierId(),
-                supplier.name(),
+                supplier != null ? supplier.name() : "",
                 po.getSupplierReference(),
                 po.getStatus(),
                 po.getCurrency(),

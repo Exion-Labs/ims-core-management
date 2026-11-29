@@ -2,6 +2,7 @@ package com.ims.stock.api;
 
 import com.ims.stock.application.*;
 
+import com.ims.shared.PaginationUtils;
 import com.ims.common.idempotency.IdempotencyExempt;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
@@ -66,6 +67,19 @@ public class StockController {
         return locationService.listLocations();
     }
 
+    @GetMapping("/stock-locations/search")
+    @PreAuthorize("hasAuthority('STOCK:VIEW')")
+    public Page<StockLocationService.LocationView> searchLocations(
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size
+    ) {
+        return locationService.searchLocationsPage(
+                q,
+                PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.ASC, "pathString"))
+        );
+    }
+
     @GetMapping("/stock-locations/{id}")
     @PreAuthorize("hasAuthority('STOCK:VIEW')")
     public StockLocationService.LocationView getLocation(@PathVariable UUID id) {
@@ -123,15 +137,21 @@ public class StockController {
             @RequestParam(required = false) String batchCode,
             @RequestParam(required = false) String serialNumber,
             @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "false") boolean inWarehouseOnly,
+            @RequestParam(required = false) Boolean building,
+            @RequestParam(required = false) Boolean shippedOnly,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "25") int size
+            @RequestParam(defaultValue = "25") int size,
+            @RequestParam(required = false) String sort
     ) {
         StockService.StockSearchFilter filter = new StockService.StockSearchFilter(
-                partId, locationId, includeSublocations, status, batchCode, serialNumber, q
+                partId, locationId, includeSublocations, status, batchCode, serialNumber, q, inWarehouseOnly, building, shippedOnly
         );
         return stockService.searchStockItems(
                 filter,
-                PageRequest.of(page, Math.min(size, 200), Sort.by(Sort.Direction.DESC, "createdAt"))
+                PaginationUtils.pageable(page, size, 200, sort,
+                        Map.of("quantity", "quantity", "status", "status", "serialNumber", "serialNumber", "batchCode", "batchCode", "expiryDate", "expiryDate", "createdAt", "createdAt"),
+                        Sort.by(Sort.Direction.DESC, "createdAt"))
         );
     }
 
@@ -219,13 +239,27 @@ public class StockController {
             @PathVariable UUID id,
             @Valid @RequestBody StockService.UpdateStockStatusCommand command
     ) {
-        return stockService.updateStockStatus(id, command.status(), command.locationId(), command.notes());
+        return stockService.updateStockStatus(id, command.status(), command.resolvedLocationId(), command.notes());
     }
 
     @GetMapping("/stock-items/{id}/tracking")
     @PreAuthorize("hasAuthority('STOCK:VIEW')")
-    public List<StockService.StockTrackingView> listTrackingHistory(@PathVariable UUID id) {
-        return stockService.listTrackingHistory(id);
+    public Page<StockService.StockTrackingView> listTrackingHistory(
+            @PathVariable UUID id,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return stockService.listTrackingHistory(id, PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.DESC, "createdAt")));
+    }
+
+    @GetMapping("/parts/{partId}/tracking")
+    @PreAuthorize("hasAuthority('STOCK:VIEW')")
+    public Page<StockService.StockTrackingView> listPartTrackingHistory(
+            @PathVariable UUID partId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return stockService.listPartTrackingHistory(partId, PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.DESC, "createdAt")));
     }
 
     @GetMapping("/parts/{partId}/stock-summary")
@@ -274,8 +308,12 @@ public class StockController {
     @GetMapping("/stock-items/{id}/test-results")
     @PreAuthorize("hasAuthority('STOCK:VIEW')")
     @RequiresFeature(Feature.QUALITY_TESTS)
-    public List<StockService.StockItemTestResultView> listTestResults(@PathVariable UUID id) {
-        return stockService.listTestResults(id);
+    public Page<StockService.StockItemTestResultView> listTestResults(
+            @PathVariable UUID id,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return stockService.listTestResults(id, PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.DESC, "createdAt")));
     }
 
     @PostMapping("/stock-items/{id}/test-results")

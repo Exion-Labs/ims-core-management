@@ -3,6 +3,7 @@ package com.ims.manufacturing.api;
 import com.ims.manufacturing.application.*;
 import com.ims.stock.spi.StockReadPort;
 
+import com.ims.shared.PaginationUtils;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import jakarta.validation.Valid;
@@ -48,11 +49,14 @@ public class BuildController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) UUID partId,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "25") int size
+            @RequestParam(defaultValue = "25") int size,
+            @RequestParam(required = false) String sort
     ) {
         return buildService.searchBuildOrders(
                 q, status, partId,
-                PageRequest.of(page, Math.min(size, 200), Sort.by(Sort.Direction.DESC, "createdAt"))
+                PaginationUtils.pageable(page, size, 200, sort,
+                        Map.of("reference", "reference", "title", "title", "status", "status", "targetDate", "targetDate", "createdAt", "createdAt"),
+                        Sort.by(Sort.Direction.DESC, "createdAt"))
         );
     }
 

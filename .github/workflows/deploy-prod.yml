@@ -1,26 +1,46 @@
-name: Build and Deploy to Azure VPS
+name: Build, Deploy & Release (Production)
 
 on:
   push:
-    branches: [ release ]
+    branches: [release]
+  workflow_dispatch:
+    inputs:
+      git_ref:
+        description: "Branch or release tag to deploy/rollback (e.g. release or v0.1.0)"
+        required: false
+        default: "release"
+        type: string
+      version_override:
+        description: "Optional explicit tag when deploying 'release' (e.g. v1.0.0). Ignored on tag rollbacks."
+        required: false
+        type: string
+
+concurrency:
+  group: deploy-prod-azure-vps
+  cancel-in-progress: false
 
 jobs:
   build-and-deploy:
+    name: Build & Deploy Backend to Azure VPS
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
-      - name: Checkout code
+      - name: Checkout target ref
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.git_ref || github.ref }}
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
-          java-version: '21'
-          distribution: 'temurin'
-          cache: maven
+          java-version: "21"
+          distribution: "temurin"
+          cache: "maven"
 
       - name: Build JAR with Maven
-        run: mvn clean package -DskipTests
+        run: mvn -B clean package -DskipTests
 
       - name: Copy JAR to Azure VPS
         uses: appleboy/scp-action@v0.1.7
@@ -42,3 +62,199 @@ jobs:
             cd ~/app
             docker compose up -d --build backend
             docker image prune -f
+
+  tag-and-release:
+    name: Tag & Publish GitHub Release
+    needs: build-and-deploy
+    if: success() && (github.event_name == 'push' || inputs.git_ref == 'release' || inputs.git_ref == '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout full history and tags
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'release' || github.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Compute SemVer tag and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+        run: |
+          set -euo pipefail
+
+          EXISTING_TAG=$(git tag --points-at HEAD --list 'v[0-9]*.[0-9]*.[0-9]*' | head -n 1 || true)
+          if [[ -n "$EXISTING_TAG" && -z "$VERSION_OVERRIDE" ]]; then
+            echo "HEAD is already tagged as $EXISTING_TAG. Skipping tag creation."
+            exit 0
+          fi
+
+          LAST_TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
+
+          if [[ -n "$VERSION_OVERRIDE" ]]; then
+            if [[ ! "$VERSION_OVERRIDE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::version_override '$VERSION_OVERRIDE' must match vX.Y.Z (e.g. v1.0.0)."
+              exit 1
+            fi
+            NEW_TAG="$VERSION_OVERRIDE"
+          elif [[ -z "$LAST_TAG" ]]; then
+            NEW_TAG="v0.1.0"
+          else
+            VER="${LAST_TAG#v}"
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$VER"
+
+            BUMP="patch"
+            SUBJECTS=$(git log "${LAST_TAG}..HEAD" --no-merges --pretty=format:"%s" || true)
+            BODIES=$(git log "${LAST_TAG}..HEAD" --no-merges --pretty=format:"%B" || true)
+
+            if echo "$SUBJECTS" | grep -Eq '^[a-zA-Z]+(\([^)]+\))?!:' || echo "$BODIES" | grep -Eq '^BREAKING CHANGE:'; then
+              BUMP="major"
+            elif echo "$SUBJECTS" | grep -Eq '^feat(\([^)]+\))?:'; then
+              BUMP="minor"
+            fi
+
+            case "$BUMP" in
+              major)
+                MAJOR=$((MAJOR + 1))
+                MINOR=0
+                PATCH=0
+                ;;
+              minor)
+                MINOR=$((MINOR + 1))
+                PATCH=0
+                ;;
+              patch)
+                PATCH=$((PATCH + 1))
+                ;;
+            esac
+            NEW_TAG="v${MAJOR}.${MINOR}.${PATCH}"
+          fi
+
+          if [[ -n "$LAST_TAG" ]]; then
+            RANGE="${LAST_TAG}..HEAD"
+          elif git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+            RANGE="HEAD^1..HEAD^2"
+          else
+            RANGE="HEAD"
+          fi
+
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          BREAKING=""
+          FEATURES=""
+          FIXES=""
+          OTHER=""
+
+          while IFS='|' read -r HASH SUBJECT; do
+            [[ -z "$HASH" ]] && continue
+            LINE="- ${SUBJECT} (${HASH})"
+            if [[ "$SUBJECT" =~ ^[a-zA-Z]+(\([^)]+\))?!: ]]; then
+              BREAKING+="${LINE}"$'\n'
+            elif [[ "$SUBJECT" =~ ^feat(\([^)]+\))?: ]]; then
+              FEATURES+="${LINE}"$'\n'
+            elif [[ "$SUBJECT" =~ ^fix(\([^)]+\))?: ]]; then
+              FIXES+="${LINE}"$'\n'
+            else
+              OTHER+="${LINE}"$'\n'
+            fi
+          done < <(git log "$RANGE" --no-merges --format="%h|%s" || true)
+
+          {
+            echo "## What's Changed in ${NEW_TAG}"
+            echo ""
+            if [[ -n "$BREAKING" ]]; then
+              echo "### Breaking Changes"
+              printf "%s\n" "$BREAKING"
+            fi
+            if [[ -n "$FEATURES" ]]; then
+              echo "### Features"
+              printf "%s\n" "$FEATURES"
+            fi
+            if [[ -n "$FIXES" ]]; then
+              echo "### Bug Fixes"
+              printf "%s\n" "$FIXES"
+            fi
+            if [[ -n "$OTHER" ]]; then
+              echo "### Maintenance & Other"
+              printf "%s\n" "$OTHER"
+            fi
+            if [[ -z "$BREAKING$FEATURES$FIXES$OTHER" ]]; then
+              echo "- Maintenance release (${GITHUB_SHA:0:7})"
+              echo ""
+            fi
+            if [[ -n "$LAST_TAG" ]]; then
+              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${LAST_TAG}...${NEW_TAG}"
+            fi
+          } > "$NOTES_FILE"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$NEW_TAG" -m "Release $NEW_TAG"
+          git push origin "$NEW_TAG"
+
+          gh release create "$NEW_TAG" \
+            --title "$NEW_TAG" \
+            --notes-file "$NOTES_FILE" \
+            --verify-tag
+
+          echo "Published release $NEW_TAG"
+
+  sync-hotfix-to-main:
+    name: Auto-Open Back-Merge PR on Hotfix
+    needs: build-and-deploy
+    if: success() && (github.event_name == 'push' || inputs.git_ref == 'release' || inputs.git_ref == '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for unsynced hotfix commits on release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          UNSYNCED_COUNT=$(git rev-list --count origin/main..origin/release --no-merges)
+          if [[ "$UNSYNCED_COUNT" -eq 0 ]]; then
+            echo "Normal release detected (0 non-merge commits on 'release' missing from 'main'). No back-merge PR needed."
+            exit 0
+          fi
+
+          echo "Detected $UNSYNCED_COUNT hotfix commit(s) on 'release' not yet in 'main':"
+          COMMIT_LIST=$(git log origin/main..origin/release --no-merges --pretty=format:"- %h %s")
+          echo "$COMMIT_LIST"
+
+          EXISTING_PR=$(gh pr list --base main --head release --state open --json url --jq '.[0].url // empty')
+          if [[ -n "$EXISTING_PR" ]]; then
+            echo "Back-merge PR is already open: $EXISTING_PR"
+            exit 0
+          fi
+
+          BODY_FILE="$RUNNER_TEMP/hotfix-sync-body.md"
+          cat <<EOF > "$BODY_FILE"
+          ## Automated Hotfix Back-Merge (\`release\` → \`main\`)
+
+          One or more hotfix commits landed directly on \`release\` and need to be synced back into \`main\` so they are not lost in the next release:
+
+          ${COMMIT_LIST}
+
+          > [!IMPORTANT]
+          > Merge this PR using **"Create a merge commit"** (do **NOT** use Squash & Merge) so Git preserves shared branch ancestry between \`release\` and \`main\`.
+          EOF
+
+          if gh pr create \
+            --base main \
+            --head release \
+            --title "chore(sync): back-merge hotfix from release into main" \
+            --body-file "$BODY_FILE"; then
+            echo "Opened hotfix back-merge PR from release -> main."
+          else
+            COMPARE_URL="https://github.com/${GITHUB_REPOSITORY}/compare/main...release?expand=1"
+            echo "::warning::Could not auto-create back-merge PR (enable 'Allow GitHub Actions to create and approve pull requests' in Settings -> Actions -> General). Open it manually here: ${COMPARE_URL}"
+          fi

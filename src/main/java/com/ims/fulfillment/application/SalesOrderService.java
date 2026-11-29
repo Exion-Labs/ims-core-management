@@ -21,6 +21,11 @@ import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
 import com.ims.stock.spi.StockReadPort;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -33,6 +38,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -102,46 +108,59 @@ public class SalesOrderService {
     ) {}
 
     public record CreateSalesOrderCommand(
-            UUID customerId,
-            String customerReference,
-            String description,
-            String currency,
+            @NotNull(message = "customerId is required") UUID customerId,
+            @Size(max = 128) String customerReference,
+            @Size(max = 500) String description,
+            @Size(min = 3, max = 3) String currency,
             LocalDate targetDate,
             String notes
     ) {}
 
     public record AddSalesOrderLineCommand(
-            UUID partId,
+            @NotNull(message = "partId is required") UUID partId,
+            @NotNull(message = "quantity is required")
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal quantity,
+            @PositiveOrZero(message = "salePrice must be >= 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal salePrice,
-            String salePriceCurrency,
-            String reference,
+            @Size(min = 3, max = 3) String salePriceCurrency,
+            @Size(max = 128) String reference,
             String notes
     ) {}
 
     public record UpdateSalesOrderLineCommand(
+            @NotNull(message = "quantity is required")
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal quantity,
+            @PositiveOrZero(message = "salePrice must be >= 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal salePrice,
             String notes
     ) {}
 
     public record CreateShipmentCommand(
-            String reference,
-            String trackingNumber,
-            String carrier,
+            @Size(max = 64) String reference,
+            @Size(max = 128) String trackingNumber,
+            @Size(max = 128) String carrier,
             String notes
     ) {}
 
     public record AllocateSalesStockCommand(
-            UUID lineItemId,
+            @NotNull(message = "lineItemId is required") UUID lineItemId,
             UUID shipmentId,
-            UUID stockItemId,
+            @NotNull(message = "stockItemId is required") UUID stockItemId,
+            @NotNull(message = "quantity is required")
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal quantity
     ) {}
 
     public record CompleteShipmentCommand(
-            String trackingNumber,
-            String invoiceNumber,
+            @Size(max = 128) String trackingNumber,
+            @Size(max = 128) String invoiceNumber,
             LocalDate shipmentDate
     ) {}
 
@@ -184,7 +203,7 @@ public class SalesOrderService {
     }
 
     @Transactional(readOnly = true)
-    public Page<SalesOrderView> searchSalesOrders(String q, String status, Pageable pageable) {
+    public Page<SalesOrderView> searchSalesOrders(String q, String status, UUID customerId, Pageable pageable) {
         Specification<SalesOrder> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (q != null && !q.isBlank()) {
@@ -198,9 +217,22 @@ public class SalesOrderService {
             if (status != null && !status.isBlank()) {
                 predicates.add(cb.equal(root.get("status"), status.trim().toUpperCase(Locale.ROOT)));
             }
+            if (customerId != null) {
+                predicates.add(cb.equal(root.get("customerId"), customerId));
+            }
             return cb.and(predicates.toArray(Predicate[]::new));
         };
-        return salesOrderRepository.findAll(spec, pageable).map(so -> toView(so, false));
+        Page<SalesOrder> page = salesOrderRepository.findAll(spec, pageable);
+        List<SalesOrder> content = page.getContent();
+        if (content.isEmpty()) {
+            return page.map(so -> toView(so, false, Map.of()));
+        }
+        Set<UUID> customerIds = new HashSet<>();
+        for (SalesOrder so : content) {
+            if (so.getCustomerId() != null) customerIds.add(so.getCustomerId());
+        }
+        Map<UUID, PartnerReadPort.CompanySummary> customersById = partnerReadPort.getCompanySummaries(customerIds);
+        return page.map(so -> toView(so, false, customersById));
     }
 
     @Transactional(readOnly = true)
@@ -304,10 +336,30 @@ public class SalesOrderService {
         boolean hasAllocations = allocationRepository.findByLineItemIdOrderByCreatedAtAsc(line.getId()).stream()
                 .anyMatch(a -> !a.isShipped());
         if (hasAllocations) {
-            throw new BusinessRuleException("Cannot delete a line with allocated stock; cancel the order to release allocations");
+            throw new BusinessRuleException("Cannot delete a line with allocated stock; deallocate stock first");
         }
         lineItemRepository.delete(line);
         lineItemRepository.flush();
+        return toView(so, true);
+    }
+
+    @Transactional
+    public SalesOrderView deallocateAllocation(UUID salesOrderId, UUID allocationId) {
+        SalesOrder so = requireSalesOrder(salesOrderId);
+        if (!"PENDING".equals(so.getStatus()) && !"IN_PROGRESS".equals(so.getStatus())) {
+            throw new BusinessRuleException("Cannot deallocate stock on order in status " + so.getStatus());
+        }
+        SalesOrderAllocation alloc = allocationRepository.findById(allocationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Allocation not found: " + allocationId));
+        SalesOrderLineItem line = lineItemRepository.findById(alloc.getLineItemId())
+                .filter(l -> l.getSalesOrderId().equals(so.getId()))
+                .orElseThrow(() -> new ResourceNotFoundException("Allocation does not belong to sales order " + so.getReference()));
+        if (alloc.isShipped()) {
+            throw new BusinessRuleException("Cannot deallocate an already shipped allocation");
+        }
+        stockOperationsPort.adjustAllocatedToSalesDelta(line.getPartId(), alloc.getQuantity().negate());
+        allocationRepository.delete(alloc);
+        allocationRepository.flush();
         return toView(so, true);
     }
 
@@ -316,6 +368,9 @@ public class SalesOrderService {
         SalesOrder so = requireSalesOrder(salesOrderId);
         if (!"PENDING".equals(so.getStatus())) {
             throw new BusinessRuleException("Only PENDING sales orders can be issued");
+        }
+        if (lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId()).isEmpty()) {
+            throw new BusinessRuleException("Cannot issue a sales order with no line items");
         }
         so.setStatus("IN_PROGRESS");
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
@@ -370,6 +425,16 @@ public class SalesOrderService {
         }
         if (cmd.quantity() == null || cmd.quantity().compareTo(BigDecimal.ZERO) <= 0 || cmd.quantity().compareTo(item.quantity()) > 0) {
             throw new BusinessRuleException("Invalid allocation quantity");
+        }
+        BigDecimal alreadyAllocated = allocationRepository.findByLineItemIdOrderByCreatedAtAsc(line.getId()).stream()
+                .filter(a -> !a.isShipped())
+                .map(SalesOrderAllocation::getQuantity)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal remainingToAllocate = line.getQuantity().subtract(line.getShipped()).subtract(alreadyAllocated);
+        if (cmd.quantity().compareTo(remainingToAllocate) > 0) {
+            throw new BusinessRuleException(
+                    "Cannot allocate more than remaining ordered quantity (" + remainingToAllocate + ")"
+            );
         }
 
         SalesOrderAllocation alloc = new SalesOrderAllocation();
@@ -471,7 +536,15 @@ public class SalesOrderService {
     }
 
     private SalesOrderView toView(SalesOrder so, boolean includeDetails) {
-        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(so.getCustomerId());
+        Map<UUID, PartnerReadPort.CompanySummary> customers = so.getCustomerId() != null
+                ? partnerReadPort.getCompanySummaries(List.of(so.getCustomerId()))
+                : Map.of();
+        return toView(so, includeDetails, customers);
+    }
+
+    private SalesOrderView toView(SalesOrder so, boolean includeDetails, Map<UUID, PartnerReadPort.CompanySummary> customersById) {
+        PartnerReadPort.CompanySummary customer = Optional.ofNullable(customersById.get(so.getCustomerId()))
+                .orElseGet(() -> partnerReadPort.requireCompanySummary(so.getCustomerId()));
         List<SalesOrderLineView> lineViews = List.of();
         List<SalesOrderShipmentView> shipmentViews = List.of();
         if (includeDetails) {

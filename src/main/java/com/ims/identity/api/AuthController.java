@@ -5,6 +5,7 @@ import com.ims.identity.spi.TenantProvisioningPort;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import com.ims.common.idempotency.IdempotencyExempt;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -21,20 +22,20 @@ import java.util.Map;
 public class AuthController {
 
     public record TenantOnboardingDto(
-            @NotBlank String tenantName,
-            @NotBlank String tenantSlug,
-            @NotBlank @Email String adminEmail,
-            @NotBlank String adminFullName,
-            @NotBlank String adminPassword,
-            String baseCurrency,
-            String timezone
+            @NotBlank @Size(max = 200) String tenantName,
+            @NotBlank @Size(min = 2, max = 80) String tenantSlug,
+            @NotBlank @Email @Size(max = 255) String adminEmail,
+            @NotBlank @Size(max = 200) String adminFullName,
+            @NotBlank @Size(min = 8, max = 72) String adminPassword,
+            @Size(min = 3, max = 3) String baseCurrency,
+            @Size(max = 64) String timezone
     ) {}
 
-    public record CredentialsDto(@NotBlank @Email String email, @NotBlank String password) {}
+    public record CredentialsDto(@NotBlank @Email @Size(max = 255) String email, @NotBlank @Size(max = 72) String password) {}
     public record TokenRotationDto(@NotBlank String refreshToken) {}
-    public record InviteCompletionDto(@NotBlank String inviteToken, @NotBlank String fullName, @NotBlank String password) {}
-    public record RecoveryInitDto(@NotBlank @Email String email) {}
-    public record RecoveryFinishDto(@NotBlank String resetToken, @NotBlank String newPassword) {}
+    public record InviteCompletionDto(@NotBlank @Size(max = 128) String inviteToken, @NotBlank @Size(max = 200) String fullName, @NotBlank @Size(min = 8, max = 72) String password) {}
+    public record RecoveryInitDto(@NotBlank @Email @Size(max = 255) String email) {}
+    public record RecoveryFinishDto(@NotBlank String resetToken, @NotBlank @Size(min = 8, max = 72) String newPassword) {}
 
     private final TenantProvisioningPort tenantProvisioningPort;
     private final AuthenticationService authenticationService;

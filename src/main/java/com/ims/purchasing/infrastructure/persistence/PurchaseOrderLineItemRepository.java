@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -15,6 +16,8 @@ import java.util.UUID;
 public interface PurchaseOrderLineItemRepository extends JpaRepository<PurchaseOrderLineItem, UUID> {
 
     List<PurchaseOrderLineItem> findByPurchaseOrderIdOrderByCreatedAtAsc(UUID purchaseOrderId);
+
+    List<PurchaseOrderLineItem> findByPurchaseOrderIdInOrderByCreatedAtAsc(Collection<UUID> purchaseOrderIds);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select l from PurchaseOrderLineItem l where l.id = :id and l.purchaseOrderId = :poId")
