@@ -1,5 +1,6 @@
 package com.ims.identity.api;
 
+import com.ims.shared.PaginationUtils;
 import com.ims.common.audit.AuditEvent;
 import com.ims.common.sequence.ReferenceSequence;
 import com.ims.config.security.TenantUserPrincipal;
@@ -69,8 +70,12 @@ public class TenantSettingsController {
 
     @GetMapping("/settings/users")
     @PreAuthorize("hasAuthority('ADMIN:VIEW')")
-    public List<TenantManagementService.UserWithRolesView> listUsers() {
-        return managementService.listUsers();
+    public Page<TenantManagementService.UserWithRolesView> listUsers(
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size
+    ) {
+        return managementService.listUsers(q, PaginationUtils.pageable(page, size, 100, org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.ASC, "createdAt")));
     }
 
     @PostMapping("/settings/users/invite")
@@ -126,8 +131,11 @@ public class TenantSettingsController {
     @GetMapping("/settings/api-tokens")
     @PreAuthorize("hasAuthority('ADMIN:VIEW')")
     @RequiresFeature(Feature.API_ACCESS)
-    public List<ApiToken> listApiTokens() {
-        return managementService.listApiTokens();
+    public Page<ApiToken> listApiTokens(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size
+    ) {
+        return managementService.listApiTokens(PaginationUtils.pageable(page, size, 100, org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "createdAt")));
     }
 
     @PostMapping("/settings/api-tokens")
@@ -191,7 +199,8 @@ public class TenantSettingsController {
             @RequestParam(defaultValue = "25") int size
     ) {
         return managementService.searchAuditEvents(
-                entityType, entityId, actorId, action, from, to, PageRequest.of(page, Math.min(100, size))
+                entityType, entityId, actorId, action, from, to,
+                PaginationUtils.pageable(page, size, 100, org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "occurredAt"))
         );
     }
 

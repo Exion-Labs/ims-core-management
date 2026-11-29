@@ -30,6 +30,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -127,7 +128,18 @@ public class TransferOrderService {
             }
             return cb.and(predicates.toArray(Predicate[]::new));
         };
-        return transferOrderRepository.findAll(spec, pageable).map(to -> toView(to, false));
+        Page<TransferOrder> page = transferOrderRepository.findAll(spec, pageable);
+        List<TransferOrder> content = page.getContent();
+        if (content.isEmpty()) {
+            return page.map(to -> toView(to, false, Map.of()));
+        }
+        Set<UUID> locIds = new HashSet<>();
+        for (TransferOrder to : content) {
+            locIds.add(to.getSourceLocationId());
+            locIds.add(to.getDestinationLocationId());
+        }
+        Map<UUID, StockReadPort.LocationView> locsById = stockReadPort.getLocations(locIds);
+        return page.map(to -> toView(to, false, locsById));
     }
 
     @Transactional(readOnly = true)
@@ -233,8 +245,14 @@ public class TransferOrderService {
 
     private TransferOrderView toView(TransferOrder to, boolean includeLines) {
         Map<UUID, StockReadPort.LocationView> locs = stockReadPort.getLocations(List.of(to.getSourceLocationId(), to.getDestinationLocationId()));
-        StockReadPort.LocationView src = locs.getOrDefault(to.getSourceLocationId(), stockReadPort.requireLocation(to.getSourceLocationId()));
-        StockReadPort.LocationView dest = locs.getOrDefault(to.getDestinationLocationId(), stockReadPort.requireLocation(to.getDestinationLocationId()));
+        return toView(to, includeLines, locs);
+    }
+
+    private TransferOrderView toView(TransferOrder to, boolean includeLines, Map<UUID, StockReadPort.LocationView> locs) {
+        StockReadPort.LocationView src = Optional.ofNullable(locs.get(to.getSourceLocationId()))
+                .orElseGet(() -> stockReadPort.requireLocation(to.getSourceLocationId()));
+        StockReadPort.LocationView dest = Optional.ofNullable(locs.get(to.getDestinationLocationId()))
+                .orElseGet(() -> stockReadPort.requireLocation(to.getDestinationLocationId()));
         List<TransferOrderLineView> lineViews = List.of();
         if (includeLines) {
             List<TransferOrderLineItem> lines = lineItemRepository.findByTransferOrderIdOrderByCreatedAtAsc(to.getId());

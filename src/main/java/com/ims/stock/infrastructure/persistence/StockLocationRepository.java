@@ -2,6 +2,8 @@ package com.ims.stock.infrastructure.persistence;
 
 import com.ims.stock.domain.model.*;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -31,5 +33,8 @@ public interface StockLocationRepository extends JpaRepository<StockLocation, UU
     );
 
     @Query("select l from StockLocation l where lower(l.name) like lower(concat('%', :q, '%')) or lower(l.pathString) like lower(concat('%', :q, '%')) order by l.pathString asc")
-    List<StockLocation> searchByKeyword(@Param("q") String q);
+    List<StockLocation> searchByKeyword(@Param("q") String q, Pageable pageable);
+
+    @Query("select l from StockLocation l where (:q is null or :q = '' or lower(l.name) like lower(concat('%', :q, '%')) or lower(l.pathString) like lower(concat('%', :q, '%'))) order by l.pathString asc")
+    Page<StockLocation> searchPage(@Param("q") String q, Pageable pageable);
 }

@@ -33,6 +33,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -119,6 +120,12 @@ public class SalesOrderService {
             String notes
     ) {}
 
+    public record UpdateSalesOrderLineCommand(
+            BigDecimal quantity,
+            BigDecimal salePrice,
+            String notes
+    ) {}
+
     public record CreateShipmentCommand(
             String reference,
             String trackingNumber,
@@ -178,7 +185,7 @@ public class SalesOrderService {
     }
 
     @Transactional(readOnly = true)
-    public Page<SalesOrderView> searchSalesOrders(String q, String status, Pageable pageable) {
+    public Page<SalesOrderView> searchSalesOrders(String q, String status, UUID customerId, Pageable pageable) {
         Specification<SalesOrder> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (q != null && !q.isBlank()) {
@@ -192,9 +199,22 @@ public class SalesOrderService {
             if (status != null && !status.isBlank()) {
                 predicates.add(cb.equal(root.get("status"), status.trim().toUpperCase(Locale.ROOT)));
             }
+            if (customerId != null) {
+                predicates.add(cb.equal(root.get("customerId"), customerId));
+            }
             return cb.and(predicates.toArray(Predicate[]::new));
         };
-        return salesOrderRepository.findAll(spec, pageable).map(so -> toView(so, false));
+        Page<SalesOrder> page = salesOrderRepository.findAll(spec, pageable);
+        List<SalesOrder> content = page.getContent();
+        if (content.isEmpty()) {
+            return page.map(so -> toView(so, false, Map.of()));
+        }
+        Set<UUID> customerIds = new HashSet<>();
+        for (SalesOrder so : content) {
+            if (so.getCustomerId() != null) customerIds.add(so.getCustomerId());
+        }
+        Map<UUID, PartnerReadPort.CompanySummary> customersById = partnerReadPort.getCompanySummaries(customerIds);
+        return page.map(so -> toView(so, false, customersById));
     }
 
     @Transactional(readOnly = true)
@@ -496,7 +516,15 @@ public class SalesOrderService {
     }
 
     private SalesOrderView toView(SalesOrder so, boolean includeDetails) {
-        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(so.getCustomerId());
+        Map<UUID, PartnerReadPort.CompanySummary> customers = so.getCustomerId() != null
+                ? partnerReadPort.getCompanySummaries(List.of(so.getCustomerId()))
+                : Map.of();
+        return toView(so, includeDetails, customers);
+    }
+
+    private SalesOrderView toView(SalesOrder so, boolean includeDetails, Map<UUID, PartnerReadPort.CompanySummary> customersById) {
+        PartnerReadPort.CompanySummary customer = Optional.ofNullable(customersById.get(so.getCustomerId()))
+                .orElseGet(() -> partnerReadPort.requireCompanySummary(so.getCustomerId()));
         List<SalesOrderLineView> lineViews = List.of();
         List<SalesOrderShipmentView> shipmentViews = List.of();
         if (includeDetails) {

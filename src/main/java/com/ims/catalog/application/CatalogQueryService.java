@@ -6,6 +6,7 @@ import com.ims.catalog.infrastructure.persistence.BomItemRepository;
 import com.ims.catalog.infrastructure.persistence.PartRepository;
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.shared.exception.ResourceNotFoundException;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -70,6 +71,16 @@ public class CatalogQueryService implements CatalogReadPort {
 
     @Override
     @Transactional(readOnly = true)
+    public List<PartSummary> listPartSummariesPage(int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.clamp(size, 1, 500);
+        return partRepository.findAll(PageRequest.of(safePage, safeSize)).getContent().stream()
+                .map(this::toSummary)
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public long countParts() {
         return partRepository.count();
     }
@@ -77,8 +88,8 @@ public class CatalogQueryService implements CatalogReadPort {
     @Override
     @Transactional(readOnly = true)
     public List<PartSummary> searchPartsByKeyword(String query, int limit) {
-        return partRepository.searchByKeyword(query).stream()
-                .limit(limit)
+        int safeLimit = Math.clamp(limit, 1, 100);
+        return partRepository.searchByKeyword(query, PageRequest.of(0, safeLimit)).stream()
                 .map(this::toSummary)
                 .toList();
     }

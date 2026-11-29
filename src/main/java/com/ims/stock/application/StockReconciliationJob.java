@@ -82,29 +82,39 @@ public class StockReconciliationJob {
         UUID tenantId = TenantContext.require();
         deltaAccumulator.flushCurrentTransactionDeltas();
 
-        var parts = catalogReadPort.getPartSummaries(catalogReadPort.listAllPartIds()).values();
-
         List<DriftEntry> drifts = new ArrayList<>();
         int checked = 0;
+        int page = 0;
+        final int batchSize = 500;
 
-        for (CatalogReadPort.PartSummary part : parts) {
-            checked++;
-            BigDecimal actualInStock = stockItemRepository.computeActualInStockForPart(part.id());
-            PartStockSummary summary = summaryRepository.findByPartId(part.id()).orElseGet(() -> {
-                PartStockSummary created = new PartStockSummary();
-                created.setPartId(part.id());
-                created.setInStock(actualInStock);
-                return summaryRepository.saveAndFlush(created);
-            });
-
-            if (summary.getInStock().compareTo(actualInStock) != 0) {
-                drifts.add(new DriftEntry(part.id(), part.ipn(), summary.getInStock(), actualInStock));
-                summary.setInStock(actualInStock);
-                summaryRepository.saveAndFlush(summary);
-                driftCounter.increment();
-                log.warn("Detected & corrected stock summary drift on tenant={} part={} ({}): summary={} actual={}",
-                        tenantId, part.id(), part.ipn(), summary.getInStock(), actualInStock);
+        while (true) {
+            List<CatalogReadPort.PartSummary> batch = catalogReadPort.listPartSummariesPage(page, batchSize);
+            if (batch.isEmpty()) {
+                break;
             }
+            for (CatalogReadPort.PartSummary part : batch) {
+                checked++;
+                BigDecimal actualInStock = stockItemRepository.computeActualInStockForPart(part.id());
+                PartStockSummary summary = summaryRepository.findByPartId(part.id()).orElseGet(() -> {
+                    PartStockSummary created = new PartStockSummary();
+                    created.setPartId(part.id());
+                    created.setInStock(actualInStock);
+                    return summaryRepository.saveAndFlush(created);
+                });
+
+                if (summary.getInStock().compareTo(actualInStock) != 0) {
+                    drifts.add(new DriftEntry(part.id(), part.ipn(), summary.getInStock(), actualInStock));
+                    summary.setInStock(actualInStock);
+                    summaryRepository.saveAndFlush(summary);
+                    driftCounter.increment();
+                    log.warn("Detected & corrected stock summary drift on tenant={} part={} ({}): summary={} actual={}",
+                            tenantId, part.id(), part.ipn(), summary.getInStock(), actualInStock);
+                }
+            }
+            if (batch.size() < batchSize) {
+                break;
+            }
+            page++;
         }
 
         return new ReconciliationReport(tenantId, checked, drifts.size(), drifts);

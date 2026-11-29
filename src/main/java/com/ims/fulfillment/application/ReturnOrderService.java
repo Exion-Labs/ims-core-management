@@ -31,6 +31,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -137,7 +138,17 @@ public class ReturnOrderService {
             }
             return cb.and(predicates.toArray(Predicate[]::new));
         };
-        return returnOrderRepository.findAll(spec, pageable).map(ro -> toView(ro, false));
+        Page<ReturnOrder> page = returnOrderRepository.findAll(spec, pageable);
+        List<ReturnOrder> content = page.getContent();
+        if (content.isEmpty()) {
+            return page.map(ro -> toView(ro, false, Map.of()));
+        }
+        Set<UUID> customerIds = new HashSet<>();
+        for (ReturnOrder ro : content) {
+            if (ro.getCustomerId() != null) customerIds.add(ro.getCustomerId());
+        }
+        Map<UUID, PartnerReadPort.CompanySummary> customersById = partnerReadPort.getCompanySummaries(customerIds);
+        return page.map(ro -> toView(ro, false, customersById));
     }
 
     @Transactional(readOnly = true)
@@ -232,7 +243,15 @@ public class ReturnOrderService {
     }
 
     private ReturnOrderView toView(ReturnOrder ro, boolean includeLines) {
-        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(ro.getCustomerId());
+        Map<UUID, PartnerReadPort.CompanySummary> customers = ro.getCustomerId() != null
+                ? partnerReadPort.getCompanySummaries(List.of(ro.getCustomerId()))
+                : Map.of();
+        return toView(ro, includeLines, customers);
+    }
+
+    private ReturnOrderView toView(ReturnOrder ro, boolean includeLines, Map<UUID, PartnerReadPort.CompanySummary> customersById) {
+        PartnerReadPort.CompanySummary customer = Optional.ofNullable(customersById.get(ro.getCustomerId()))
+                .orElseGet(() -> partnerReadPort.requireCompanySummary(ro.getCustomerId()));
         List<ReturnOrderLineView> lineViews = List.of();
         if (includeLines) {
             List<ReturnOrderLineItem> lines = lineItemRepository.findByReturnOrderIdOrderByCreatedAtAsc(ro.getId());

@@ -2,6 +2,7 @@ package com.ims.common.outbox;
 
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.QueryHint;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -33,4 +34,6 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> 
     );
 
     List<OutboxEvent> findByTenantIdOrderByCreatedAtDesc(UUID tenantId);
+
+    Page<OutboxEvent> findByStatusNotOrderByCreatedAtDesc(String status, Pageable pageable);
 }

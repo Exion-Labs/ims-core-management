@@ -57,6 +57,11 @@ public class GlobalExceptionHandler {
         return errorBody(HttpStatus.BAD_REQUEST, ex.getCode(), ex.getMessage());
     }
 
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, Object>> handleIllegalArgument(IllegalArgumentException ex) {
+        return errorBody(HttpStatus.BAD_REQUEST, "INVALID_ARGUMENT", ex.getMessage());
+    }
+
     @ExceptionHandler(UnauthorizedException.class)
     public ResponseEntity<Map<String, Object>> handleUnauthorized(UnauthorizedException ex) {
         return errorBody(HttpStatus.UNAUTHORIZED, ex.getCode(), ex.getMessage());

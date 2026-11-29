@@ -2,6 +2,7 @@ package com.ims.catalog.api;
 
 import com.ims.catalog.application.*;
 
+import com.ims.shared.PaginationUtils;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import jakarta.validation.Valid;
@@ -25,6 +26,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -50,6 +52,19 @@ public class PartController {
     @PreAuthorize("hasAuthority('PART:VIEW')")
     public List<PartCategoryService.CategoryView> listCategories() {
         return categoryService.listCategories();
+    }
+
+    @GetMapping("/part-categories/search")
+    @PreAuthorize("hasAuthority('PART:VIEW')")
+    public Page<PartCategoryService.CategoryView> searchCategories(
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size
+    ) {
+        return categoryService.searchCategoriesPage(
+                q,
+                PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.ASC, "pathString"))
+        );
     }
 
     @GetMapping("/part-categories/{id}")
@@ -118,17 +133,21 @@ public class PartController {
             @RequestParam(required = false) String paramMin,
             @RequestParam(required = false) String paramMax,
             @RequestParam(required = false) String paramValueText,
+            @RequestParam(required = false) Boolean lowStock,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "25") int size
+            @RequestParam(defaultValue = "25") int size,
+            @RequestParam(required = false) String sort
     ) {
         PartService.PartSearchFilter filter = new PartService.PartSearchFilter(
                 q, categoryId, includeSubcategories, active, assembly, component,
                 trackable, purchaseable, salable, virtual, variantOfId, revisionOfId,
-                paramTemplateId, paramMin, paramMax, paramValueText
+                paramTemplateId, paramMin, paramMax, paramValueText, lowStock
         );
         return partService.searchParts(
                 filter,
-                PageRequest.of(page, Math.min(size, 200), Sort.by(Sort.Direction.ASC, "ipn"))
+                PaginationUtils.pageable(page, size, 200, sort,
+                        Map.of("ipn", "ipn", "name", "name", "revision", "revision", "minimumStock", "minimumStock", "createdAt", "createdAt"),
+                        Sort.by(Sort.Direction.ASC, "ipn"))
         );
     }
 
@@ -163,8 +182,12 @@ public class PartController {
 
     @GetMapping("/parts/{id}/variants")
     @PreAuthorize("hasAuthority('PART:VIEW')")
-    public List<PartService.PartView> listVariants(@PathVariable UUID id) {
-        return partService.listVariants(id);
+    public Page<PartService.PartView> listVariants(
+            @PathVariable UUID id,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size
+    ) {
+        return partService.listVariants(id, PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.ASC, "ipn")));
     }
 
     @GetMapping("/parts/{id}/revisions")

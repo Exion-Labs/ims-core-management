@@ -7,6 +7,8 @@ import com.ims.shared.exception.*;
 
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -79,40 +81,101 @@ public class BomService {
     }
 
     @Transactional(readOnly = true)
-    public List<BomItemView> listBomItems(UUID partId) {
+    public Page<BomItemView> listBomItems(UUID partId, Pageable pageable) {
         partService.requirePart(partId);
-        return bomItemRepository.findByPartIdOrderByCreatedAtAsc(partId).stream()
-                .map(this::toView)
-                .toList();
+        Page<BomItem> page = bomItemRepository.findByPartIdOrderByCreatedAtAsc(partId, pageable);
+        List<BomItem> items = page.getContent();
+        if (items.isEmpty()) {
+            return page.map(this::toView);
+        }
+        List<UUID> bomIds = items.stream().map(BomItem::getId).toList();
+        List<BomItemSubstitute> allSubs = substituteRepository.findByBomItemIdInOrderByCreatedAtAsc(bomIds);
+
+        Set<UUID> partIds = new HashSet<>();
+        for (BomItem i : items) {
+            partIds.add(i.getSubPartId());
+        }
+        for (BomItemSubstitute s : allSubs) {
+            partIds.add(s.getPartId());
+        }
+        Map<UUID, Part> partsById = new java.util.HashMap<>();
+        for (Part p : partService.findPartsByIds(partIds)) {
+            partsById.put(p.getId(), p);
+        }
+
+        Map<UUID, List<BomSubstituteView>> subsByBomId = new java.util.HashMap<>();
+        for (BomItemSubstitute s : allSubs) {
+            Part sp = partsById.get(s.getPartId());
+            if (sp != null) {
+                subsByBomId.computeIfAbsent(s.getBomItemId(), k -> new ArrayList<>())
+                        .add(new BomSubstituteView(s.getId(), s.getBomItemId(), sp.getId(), sp.getIpn(), sp.getName()));
+            }
+        }
+
+        return page.map(item -> {
+            Part sub = partsById.get(item.getSubPartId());
+            return new BomItemView(
+                    item.getId(),
+                    item.getPartId(),
+                    item.getSubPartId(),
+                    sub != null ? sub.getIpn() : "",
+                    sub != null ? sub.getName() : "",
+                    sub != null ? sub.getUnit() : "pcs",
+                    sub != null && sub.isAssembly(),
+                    sub != null && sub.isTrackable(),
+                    item.getQuantity(),
+                    item.getReference(),
+                    item.isOptional(),
+                    item.isConsumable(),
+                    item.isAllowVariants(),
+                    item.isInherited(),
+                    item.getNotes(),
+                    subsByBomId.getOrDefault(item.getId(), List.of()),
+                    item.getCreatedAt()
+            );
+        });
     }
 
     @Transactional(readOnly = true)
-    public List<BomItemView> listWhereUsed(UUID subPartId) {
+    public Page<BomItemView> listWhereUsed(UUID subPartId, Pageable pageable) {
         partService.requirePart(subPartId);
-        return bomItemRepository.findBySubPartIdOrderByCreatedAtAsc(subPartId).stream()
-                .map(item -> {
-                    Part parent = partService.requirePart(item.getPartId());
-                    return new BomItemView(
-                            item.getId(),
-                            item.getPartId(),
-                            item.getSubPartId(),
-                            parent.getIpn(),
-                            parent.getName(),
-                            parent.getUnit(),
-                            parent.isAssembly(),
-                            parent.isTrackable(),
-                            item.getQuantity(),
-                            item.getReference(),
-                            item.isOptional(),
-                            item.isConsumable(),
-                            item.isAllowVariants(),
-                            item.isInherited(),
-                            item.getNotes(),
-                            List.of(),
-                            item.getCreatedAt()
-                    );
-                })
-                .toList();
+        Page<BomItem> page = bomItemRepository.findBySubPartIdOrderByCreatedAtAsc(subPartId, pageable);
+        List<BomItem> items = page.getContent();
+        if (items.isEmpty()) {
+            return page.map(item -> new BomItemView(
+                    item.getId(), item.getPartId(), item.getSubPartId(), "", "", "pcs",
+                    false, false, item.getQuantity(), item.getReference(), item.isOptional(),
+                    item.isConsumable(), item.isAllowVariants(), item.isInherited(), item.getNotes(),
+                    List.of(), item.getCreatedAt()
+            ));
+        }
+        List<UUID> parentIds = items.stream().map(BomItem::getPartId).distinct().toList();
+        Map<UUID, Part> parentsById = new java.util.HashMap<>();
+        for (Part p : partService.findPartsByIds(parentIds)) {
+            parentsById.put(p.getId(), p);
+        }
+        return page.map(item -> {
+            Part parent = parentsById.get(item.getPartId());
+            return new BomItemView(
+                    item.getId(),
+                    item.getPartId(),
+                    item.getSubPartId(),
+                    parent != null ? parent.getIpn() : "",
+                    parent != null ? parent.getName() : "",
+                    parent != null ? parent.getUnit() : "pcs",
+                    parent != null && parent.isAssembly(),
+                    parent != null && parent.isTrackable(),
+                    item.getQuantity(),
+                    item.getReference(),
+                    item.isOptional(),
+                    item.isConsumable(),
+                    item.isAllowVariants(),
+                    item.isInherited(),
+                    item.getNotes(),
+                    List.of(),
+                    item.getCreatedAt()
+            );
+        });
     }
 
     @Transactional

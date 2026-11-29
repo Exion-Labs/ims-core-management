@@ -203,7 +203,20 @@ public class BuildService {
             }
             return cb.and(preds.toArray(new Predicate[0]));
         };
-        return buildOrderRepository.findAll(spec, pageable).map(this::toView);
+        Page<BuildOrder> page = buildOrderRepository.findAll(spec, pageable);
+        List<BuildOrder> content = page.getContent();
+        if (content.isEmpty()) {
+            return page.map(b -> toSummaryView(b, Map.of(), Map.of()));
+        }
+        Set<UUID> partIds = new HashSet<>();
+        Set<UUID> locIds = new HashSet<>();
+        for (BuildOrder b : content) {
+            partIds.add(b.getPartId());
+            if (b.getDestinationLocationId() != null) locIds.add(b.getDestinationLocationId());
+        }
+        Map<UUID, CatalogReadPort.PartSummary> partsById = catalogReadPort.getPartSummaries(partIds);
+        Map<UUID, StockReadPort.LocationView> locsById = stockReadPort.getLocations(locIds);
+        return page.map(b -> toSummaryView(b, partsById, locsById));
     }
 
     @Transactional(readOnly = true)
@@ -495,6 +508,40 @@ public class BuildService {
     private BuildOrder requireBuildOrderForUpdate(UUID id) {
         return buildOrderRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Build order not found: " + id));
+    }
+
+    private BuildOrderView toSummaryView(
+            BuildOrder b,
+            Map<UUID, CatalogReadPort.PartSummary> partsById,
+            Map<UUID, StockReadPort.LocationView> locsById
+    ) {
+        CatalogReadPort.PartSummary part = partsById.get(b.getPartId());
+        StockReadPort.LocationView destLoc = b.getDestinationLocationId() != null
+                ? locsById.get(b.getDestinationLocationId())
+                : null;
+        return new BuildOrderView(
+                b.getId(),
+                b.getReference(),
+                b.getTitle(),
+                b.getPartId(),
+                part != null ? part.ipn() : "",
+                part != null ? part.name() : "",
+                part != null ? part.unit() : "pcs",
+                part != null && part.trackable(),
+                b.getQuantity(),
+                b.getCompleted(),
+                b.getParentBuildId(),
+                b.getStatus(),
+                b.getSourceLocationId(),
+                b.getDestinationLocationId(),
+                destLoc != null ? destLoc.pathString() : null,
+                b.getTargetDate(),
+                b.getCompletionDate(),
+                b.getNotes(),
+                List.of(),
+                b.getCreatedAt(),
+                b.getUpdatedAt()
+        );
     }
 
     private BuildOrderView toView(BuildOrder b) {

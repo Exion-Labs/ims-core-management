@@ -52,6 +52,8 @@ public interface CatalogReadPort {
 
     List<UUID> listAllPartIds();
 
+    List<PartSummary> listPartSummariesPage(int page, int size);
+
     long countParts();
 
     List<PartSummary> searchPartsByKeyword(String query, int limit);

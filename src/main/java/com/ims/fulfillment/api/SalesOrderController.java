@@ -2,6 +2,7 @@ package com.ims.fulfillment.api;
 
 import com.ims.fulfillment.application.*;
 
+import com.ims.shared.PaginationUtils;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import jakarta.validation.Valid;
@@ -10,6 +11,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -37,11 +39,16 @@ public class SalesOrderController {
     public Page<SalesOrderService.SalesOrderView> search(
             @RequestParam(required = false) String q,
             @RequestParam(required = false) String status,
+            @RequestParam(required = false) UUID customerId,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "25") int size
+            @RequestParam(defaultValue = "25") int size,
+            @RequestParam(required = false) String sort
     ) {
         return salesOrderService.searchSalesOrders(
-                q, status, PageRequest.of(page, Math.min(size, 200), Sort.by(Sort.Direction.DESC, "createdAt"))
+                q, status, customerId,
+                PaginationUtils.pageable(page, size, 200, sort,
+                        java.util.Map.of("reference", "reference", "status", "status", "targetDate", "targetDate", "orderDate", "orderDate", "createdAt", "createdAt"),
+                        Sort.by(Sort.Direction.DESC, "createdAt"))
         );
     }
 

@@ -18,7 +18,9 @@ import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -168,8 +170,31 @@ public class PartService {
             UUID paramTemplateId,
             String paramMin,
             String paramMax,
-            String paramValueText
-    ) {}
+            String paramValueText,
+            Boolean lowStock
+    ) {
+        public PartSearchFilter(
+                String q,
+                UUID categoryId,
+                boolean includeSubcategories,
+                Boolean active,
+                Boolean assembly,
+                Boolean component,
+                Boolean trackable,
+                Boolean purchaseable,
+                Boolean salable,
+                Boolean virtual,
+                UUID variantOfId,
+                UUID revisionOfId,
+                UUID paramTemplateId,
+                String paramMin,
+                String paramMax,
+                String paramValueText
+        ) {
+            this(q, categoryId, includeSubcategories, active, assembly, component, trackable, purchaseable, salable, virtual,
+                    variantOfId, revisionOfId, paramTemplateId, paramMin, paramMax, paramValueText, null);
+        }
+    }
 
     private final PartRepository partRepository;
     private final PartCategoryRepository categoryRepository;
@@ -307,6 +332,30 @@ public class PartService {
                 }
                 paramSub.select(paramRoot.get("partId")).where(paramPreds.toArray(new Predicate[0]));
                 predicates.add(cb.exists(paramSub));
+            }
+
+            if (Boolean.TRUE.equals(filter.lowStock()) && query != null) {
+                Subquery<UUID> anySummarySub = query.subquery(UUID.class);
+                Root<com.ims.stock.domain.model.PartStockSummary> anySummaryRoot =
+                        anySummarySub.from(com.ims.stock.domain.model.PartStockSummary.class);
+                anySummarySub.select(anySummaryRoot.get("id"))
+                        .where(cb.equal(anySummaryRoot.get("partId"), root.get("id")));
+
+                Subquery<UUID> lowSummarySub = query.subquery(UUID.class);
+                Root<com.ims.stock.domain.model.PartStockSummary> lowSummaryRoot =
+                        lowSummarySub.from(com.ims.stock.domain.model.PartStockSummary.class);
+                lowSummarySub.select(lowSummaryRoot.get("id"))
+                        .where(
+                                cb.equal(lowSummaryRoot.get("partId"), root.get("id")),
+                                cb.or(
+                                        cb.lessThanOrEqualTo(lowSummaryRoot.get("inStock"), BigDecimal.ZERO),
+                                        cb.and(
+                                                cb.greaterThan(root.get("minimumStock"), BigDecimal.ZERO),
+                                                cb.lessThan(lowSummaryRoot.get("inStock"), root.get("minimumStock"))
+                                        )
+                                )
+                        );
+                predicates.add(cb.or(cb.not(cb.exists(anySummarySub)), cb.exists(lowSummarySub)));
             }
 
             return cb.and(predicates.toArray(new Predicate[0]));
@@ -513,11 +562,17 @@ public class PartService {
     }
 
     @Transactional(readOnly = true)
-    public List<PartView> listVariants(UUID templatePartId) {
+    public List<Part> findPartsByIds(Collection<UUID> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return partRepository.findAllById(ids);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<PartView> listVariants(UUID templatePartId, Pageable pageable) {
         requirePart(templatePartId);
-        return partRepository.findByVariantOfIdOrderByIpnAsc(templatePartId).stream()
-                .map(this::enrichSinglePart)
-                .toList();
+        return enrichPartsPage(partRepository.findByVariantOfIdOrderByIpnAsc(templatePartId, pageable));
     }
 
     @Transactional(readOnly = true)
@@ -527,9 +582,7 @@ public class PartService {
         List<Part> list = new ArrayList<>();
         partRepository.findById(rootId).ifPresent(list::add);
         list.addAll(partRepository.findByRevisionOfIdOrderByRevisionAsc(rootId));
-        return list.stream()
-                .map(this::enrichSinglePart)
-                .toList();
+        return enrichPartsList(list);
     }
 
     @Transactional(readOnly = true)
@@ -542,9 +595,8 @@ public class PartService {
         if (q == null || q.isBlank()) {
             return List.of();
         }
-        return partRepository.searchByKeyword(q.trim()).stream()
-                .limit(limit)
-                .toList();
+        int safeLimit = Math.clamp(limit, 1, 100);
+        return partRepository.searchByKeyword(q.trim(), PageRequest.of(0, safeLimit));
     }
 
     @Transactional(readOnly = true)
@@ -552,9 +604,8 @@ public class PartService {
         if (q == null || q.isBlank()) {
             return List.of();
         }
-        return categoryRepository.searchByKeyword(q.trim()).stream()
-                .limit(limit)
-                .toList();
+        int safeLimit = Math.clamp(limit, 1, 100);
+        return categoryRepository.searchByKeyword(q.trim(), PageRequest.of(0, safeLimit));
     }
 
     // =========================================================================
@@ -567,9 +618,16 @@ public class PartService {
                 ? templateRepository.findByDefaultCategoryIdOrderByNameAsc(categoryId)
                 : templateRepository.findAllByOrderByNameAsc();
 
+        List<UUID> categoryIds = templates.stream()
+                .map(ParameterTemplate::getDefaultCategoryId)
+                .filter(id -> id != null)
+                .distinct()
+                .toList();
         Map<UUID, String> categoryPaths = new HashMap<>();
-        for (PartCategory c : categoryRepository.findAllByOrderByPathStringAsc()) {
-            categoryPaths.put(c.getId(), c.getPathString());
+        if (!categoryIds.isEmpty()) {
+            for (PartCategory c : categoryRepository.findAllById(categoryIds)) {
+                categoryPaths.put(c.getId(), c.getPathString());
+            }
         }
 
         return templates.stream()
@@ -636,9 +694,12 @@ public class PartService {
     public List<PartParameterView> listPartParameters(UUID partId) {
         requirePart(partId);
         List<PartParameter> params = parameterRepository.findByPartIdOrderByCreatedAtAsc(partId);
+        List<UUID> templateIds = params.stream().map(PartParameter::getTemplateId).distinct().toList();
         Map<UUID, ParameterTemplate> templatesById = new HashMap<>();
-        for (ParameterTemplate t : templateRepository.findAllByOrderByNameAsc()) {
-            templatesById.put(t.getId(), t);
+        if (!templateIds.isEmpty()) {
+            for (ParameterTemplate t : templateRepository.findAllById(templateIds)) {
+                templatesById.put(t.getId(), t);
+            }
         }
         return params.stream()
                 .map(p -> toParameterView(p, templatesById.get(p.getTemplateId())))
@@ -754,7 +815,7 @@ public class PartService {
         } else {
             String categoryName = mappedRow.getOrDefault("category", "").trim();
             if (!categoryName.isEmpty()) {
-                List<PartCategory> matches = categoryRepository.searchByKeyword(categoryName);
+                List<PartCategory> matches = categoryRepository.searchByKeyword(categoryName, PageRequest.of(0, 20));
                 Optional<PartCategory> nonStructural = matches.stream()
                         .filter(c -> !c.isStructural() && (c.getName().equalsIgnoreCase(categoryName) || c.getPathString().equalsIgnoreCase(categoryName)))
                         .findFirst();
@@ -809,7 +870,6 @@ public class PartService {
     @Transactional(readOnly = true)
     @RequiresFeature(Feature.IMPORT_EXPORT)
     public byte[] exportParts(String format) {
-        List<Part> parts = partRepository.findAll();
         Map<UUID, PartCategory> categoriesById = new HashMap<>();
         for (PartCategory c : categoryRepository.findAllByOrderByPathStringAsc()) {
             categoriesById.put(c.getId(), c);
@@ -819,27 +879,33 @@ public class PartService {
                 "ipn", "revision", "name", "description", "category", "unit", "minimumStock",
                 "active", "assembly", "component", "trackable", "purchaseable", "salable", "virtual"
         );
-        List<List<String>> rows = parts.stream()
-                .map(p -> {
-                    PartCategory cat = p.getCategoryId() != null ? categoriesById.get(p.getCategoryId()) : null;
-                    return List.of(
-                            p.getIpn(),
-                            p.getRevision(),
-                            p.getName(),
-                            p.getDescription() != null ? p.getDescription() : "",
-                            cat != null ? cat.getPathString() : "",
-                            p.getUnit(),
-                            p.getMinimumStock().toPlainString(),
-                            String.valueOf(p.isActive()),
-                            String.valueOf(p.isAssembly()),
-                            String.valueOf(p.isComponent()),
-                            String.valueOf(p.isTrackable()),
-                            String.valueOf(p.isPurchaseable()),
-                            String.valueOf(p.isSalable()),
-                            String.valueOf(p.isVirtual())
-                    );
-                })
-                .toList();
+        List<List<String>> rows = new ArrayList<>();
+        int pageNum = 0;
+        final int batchSize = 500;
+        Page<Part> batch;
+        do {
+            batch = partRepository.findAll(PageRequest.of(pageNum, batchSize, Sort.by(Sort.Direction.ASC, "ipn")));
+            for (Part p : batch.getContent()) {
+                PartCategory cat = p.getCategoryId() != null ? categoriesById.get(p.getCategoryId()) : null;
+                rows.add(List.of(
+                        p.getIpn(),
+                        p.getRevision(),
+                        p.getName(),
+                        p.getDescription() != null ? p.getDescription() : "",
+                        cat != null ? cat.getPathString() : "",
+                        p.getUnit(),
+                        p.getMinimumStock().toPlainString(),
+                        String.valueOf(p.isActive()),
+                        String.valueOf(p.isAssembly()),
+                        String.valueOf(p.isComponent()),
+                        String.valueOf(p.isTrackable()),
+                        String.valueOf(p.isPurchaseable()),
+                        String.valueOf(p.isSalable()),
+                        String.valueOf(p.isVirtual())
+                ));
+            }
+            pageNum++;
+        } while (batch.hasNext());
 
         if ("xlsx".equalsIgnoreCase(format)) {
             return tabularExportPort.exportXlsx("Parts", headers, rows, "Part");
@@ -868,40 +934,67 @@ public class PartService {
         if (content.isEmpty()) {
             return page.map(p -> toPartView(p, null, List.of()));
         }
-
-        Map<UUID, PartCategory> categoriesById = new HashMap<>();
-        for (PartCategory c : categoryRepository.findAllByOrderByPathStringAsc()) {
-            categoriesById.put(c.getId(), c);
+        Map<UUID, PartView> enrichedById = new HashMap<>(content.size());
+        for (PartView view : enrichPartsList(content)) {
+            enrichedById.put(view.id(), view);
         }
+        return page.map(p -> enrichedById.get(p.getId()));
+    }
 
-        Map<UUID, ParameterTemplate> templatesById = new HashMap<>();
-        for (ParameterTemplate t : templateRepository.findAllByOrderByNameAsc()) {
-            templatesById.put(t.getId(), t);
+    private List<PartView> enrichPartsList(List<Part> content) {
+        if (content.isEmpty()) {
+            return List.of();
+        }
+        List<UUID> categoryIds = content.stream()
+                .map(Part::getCategoryId)
+                .filter(id -> id != null)
+                .distinct()
+                .toList();
+        Map<UUID, PartCategory> categoriesById = new HashMap<>();
+        if (!categoryIds.isEmpty()) {
+            for (PartCategory c : categoryRepository.findAllById(categoryIds)) {
+                categoriesById.put(c.getId(), c);
+            }
         }
 
         Collection<UUID> partIds = content.stream().map(Part::getId).toList();
+        List<PartParameter> allParams = parameterRepository.findByPartIdIn(partIds);
+        List<UUID> templateIds = allParams.stream().map(PartParameter::getTemplateId).distinct().toList();
+        Map<UUID, ParameterTemplate> templatesById = new HashMap<>();
+        if (!templateIds.isEmpty()) {
+            for (ParameterTemplate t : templateRepository.findAllById(templateIds)) {
+                templatesById.put(t.getId(), t);
+            }
+        }
+
         Map<UUID, List<PartParameterView>> paramsByPartId = new HashMap<>();
-        for (PartParameter pp : parameterRepository.findByPartIdIn(partIds)) {
+        for (PartParameter pp : allParams) {
             paramsByPartId.computeIfAbsent(pp.getPartId(), k -> new ArrayList<>())
                     .add(toParameterView(pp, templatesById.get(pp.getTemplateId())));
         }
 
-        return page.map(p -> toPartView(
-                p,
-                p.getCategoryId() != null ? categoriesById.get(p.getCategoryId()) : null,
-                paramsByPartId.getOrDefault(p.getId(), List.of())
-        ));
+        return content.stream()
+                .map(p -> toPartView(
+                        p,
+                        p.getCategoryId() != null ? categoriesById.get(p.getCategoryId()) : null,
+                        paramsByPartId.getOrDefault(p.getId(), List.of())
+                ))
+                .toList();
     }
 
     private PartView enrichSinglePart(Part part) {
         PartCategory cat = part.getCategoryId() != null
                 ? categoryRepository.findById(part.getCategoryId()).orElse(null)
                 : null;
+        List<PartParameter> rawParams = parameterRepository.findByPartIdOrderByCreatedAtAsc(part.getId());
+        List<UUID> templateIds = rawParams.stream().map(PartParameter::getTemplateId).distinct().toList();
         Map<UUID, ParameterTemplate> templatesById = new HashMap<>();
-        for (ParameterTemplate t : templateRepository.findAllByOrderByNameAsc()) {
-            templatesById.put(t.getId(), t);
+        if (!templateIds.isEmpty()) {
+            for (ParameterTemplate t : templateRepository.findAllById(templateIds)) {
+                templatesById.put(t.getId(), t);
+            }
         }
-        List<PartParameterView> params = parameterRepository.findByPartIdOrderByCreatedAtAsc(part.getId()).stream()
+        List<PartParameterView> params = rawParams.stream()
                 .map(p -> toParameterView(p, templatesById.get(p.getTemplateId())))
                 .toList();
         return toPartView(part, cat, params);
