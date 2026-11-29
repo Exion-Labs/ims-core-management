@@ -979,23 +979,126 @@ public class StockService {
 
     @Transactional
     public StockItemView returnStockItemFromCustomer(UUID stockItemId, UUID quarantineLocationId, String status, String notes) {
+        return returnStockItemFromCustomer(stockItemId, null, quarantineLocationId, status, notes);
+    }
+
+    @Transactional
+    public StockItemView returnStockItemFromCustomer(
+            UUID stockItemId,
+            BigDecimal quantity,
+            UUID quarantineLocationId,
+            String status,
+            String notes
+    ) {
         StockItem item = requireStockItemForUpdate(stockItemId);
+        if (item.getCustomerId() == null) {
+            throw new BusinessRuleException("Stock item is not currently assigned to a customer");
+        }
+        BigDecimal returnQty = quantity != null ? quantity : item.getQuantity();
+        if (returnQty.compareTo(BigDecimal.ZERO) <= 0 || returnQty.compareTo(item.getQuantity()) > 0) {
+            throw new BusinessRuleException("Invalid customer return quantity (" + returnQty + "); shipped quantity is " + item.getQuantity());
+        }
         if (quarantineLocationId != null) {
             StockLocation loc = locationService.requireLocation(quarantineLocationId);
             if (loc.isStructural()) {
                 throw new BusinessRuleException("Quarantine location cannot be structural");
             }
         }
+        String targetStatus = status != null ? status : StockItem.Status.QUARANTINED.name();
         boolean wasInStock = item.countsTowardInStock();
-        item.setCustomerId(null);
-        item.setLocationId(quarantineLocationId);
-        item.setStatus(status != null ? status : StockItem.Status.QUARANTINED.name());
-        StockItem saved = stockItemRepository.saveAndFlush(item);
-        recordTracking(saved, "RETURNED_FROM_CUSTOMER", saved.getQuantity(), saved.getQuantity(), quarantineLocationId, notes);
-        if (!wasInStock && saved.countsTowardInStock()) {
-            deltaAccumulator.addInStockDelta(saved.getPartId(), saved.getQuantity());
+        if (returnQty.compareTo(item.getQuantity()) == 0) {
+            item.setCustomerId(null);
+            item.setLocationId(quarantineLocationId);
+            item.setStatus(targetStatus);
+            StockItem saved = stockItemRepository.saveAndFlush(item);
+            recordTracking(saved, "RETURNED_FROM_CUSTOMER", saved.getQuantity(), saved.getQuantity(), quarantineLocationId, notes);
+            if (!wasInStock && saved.countsTowardInStock()) {
+                deltaAccumulator.addInStockDelta(saved.getPartId(), saved.getQuantity());
+            }
+            return enrichSingleStockItem(saved);
         }
-        return enrichSingleStockItem(saved);
+
+        // Partial batch return: decrement customer-held lot and spawn returned warehouse child item
+        BigDecimal remaining = item.getQuantity().subtract(returnQty);
+        item.setQuantity(remaining);
+        stockItemRepository.saveAndFlush(item);
+        recordTracking(item, "RETURNED_FROM_CUSTOMER", returnQty.negate(), remaining, null, notes);
+
+        StockItem returned = new StockItem();
+        returned.setPartId(item.getPartId());
+        returned.setLocationId(quarantineLocationId);
+        returned.setCustomerId(null);
+        returned.setParentItemId(item.getId());
+        returned.setQuantity(returnQty);
+        returned.setBatchCode(item.getBatchCode());
+        returned.setStatus(targetStatus);
+        returned.setExpiryDate(item.getExpiryDate());
+        returned.setPurchasePrice(item.getPurchasePrice());
+        returned.setCurrency(item.getCurrency());
+        returned.setPackaging(item.getPackaging());
+        StockItem savedReturned = stockItemRepository.saveAndFlush(returned);
+        recordTracking(savedReturned, "RETURNED_FROM_CUSTOMER", returnQty, returnQty, quarantineLocationId, notes);
+        if (savedReturned.countsTowardInStock()) {
+            deltaAccumulator.addInStockDelta(savedReturned.getPartId(), returnQty);
+        }
+        return enrichSingleStockItem(savedReturned);
+    }
+
+    @Transactional
+    public StockItemView returnStockToSupplier(UUID stockItemId, BigDecimal quantity, UUID supplierId, String notes) {
+        StockItem item = requireStockItemForUpdate(stockItemId);
+        if (item.getCustomerId() != null) {
+            throw new BusinessRuleException("Cannot return customer-held stock directly to supplier; receive customer return first");
+        }
+        if (item.getInstalledInId() != null || item.isBuilding()) {
+            throw new BusinessRuleException("Cannot return stock installed in an assembly or in-production build");
+        }
+        if (StockItem.Status.RETURNED.name().equals(item.getStatus())) {
+            throw new ConflictException("Stock item has already been returned to supplier");
+        }
+        BigDecimal returnQty = quantity != null ? quantity : item.getQuantity();
+        if (returnQty.compareTo(BigDecimal.ZERO) <= 0 || returnQty.compareTo(item.getQuantity()) > 0) {
+            throw new BusinessRuleException("Invalid supplier return quantity (" + returnQty + "); available lot quantity is " + item.getQuantity());
+        }
+
+        boolean wasInStock = item.countsTowardInStock();
+        String trackingNote = notes != null ? notes : "Returned to supplier " + supplierId;
+
+        if (returnQty.compareTo(item.getQuantity()) == 0) {
+            item.setLocationId(null);
+            item.setStatus(StockItem.Status.RETURNED.name());
+            StockItem saved = stockItemRepository.saveAndFlush(item);
+            recordTracking(saved, "RETURNED_TO_SUPPLIER", saved.getQuantity().negate(), BigDecimal.ZERO, null, trackingNote);
+            if (wasInStock) {
+                deltaAccumulator.addInStockDelta(saved.getPartId(), saved.getQuantity().negate());
+            }
+            return enrichSingleStockItem(saved);
+        }
+
+        // Partial lot return to supplier: decrement source lot and create RETURNED child record
+        BigDecimal remaining = item.getQuantity().subtract(returnQty);
+        item.setQuantity(remaining);
+        stockItemRepository.saveAndFlush(item);
+        recordTracking(item, "RETURNED_TO_SUPPLIER", returnQty.negate(), remaining, item.getLocationId(), trackingNote);
+
+        StockItem returned = new StockItem();
+        returned.setPartId(item.getPartId());
+        returned.setLocationId(null);
+        returned.setCustomerId(null);
+        returned.setParentItemId(item.getId());
+        returned.setQuantity(returnQty);
+        returned.setBatchCode(item.getBatchCode());
+        returned.setStatus(StockItem.Status.RETURNED.name());
+        returned.setExpiryDate(item.getExpiryDate());
+        returned.setPurchasePrice(item.getPurchasePrice());
+        returned.setCurrency(item.getCurrency());
+        returned.setPackaging(item.getPackaging());
+        StockItem savedReturned = stockItemRepository.saveAndFlush(returned);
+        recordTracking(savedReturned, "RETURNED_TO_SUPPLIER", returnQty, returnQty, null, trackingNote);
+        if (wasInStock) {
+            deltaAccumulator.addInStockDelta(item.getPartId(), returnQty.negate());
+        }
+        return enrichSingleStockItem(savedReturned);
     }
 
     @Transactional

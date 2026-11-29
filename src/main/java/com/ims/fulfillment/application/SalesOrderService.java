@@ -577,13 +577,14 @@ public class SalesOrderService {
             if (alloc.isShipped()) continue;
             SalesOrderLineItem line = lineItemRepository.findById(alloc.getLineItemId())
                     .orElseThrow(() -> new ResourceNotFoundException("Line item not found"));
-            stockOperationsPort.shipAllocatedStockToCustomer(
+            StockReadPort.StockItemSnapshot shippedItem = stockOperationsPort.shipAllocatedStockToCustomer(
                     alloc.getStockItemId(),
                     alloc.getQuantity(),
                     so.getCustomerId(),
                     "Shipped via " + shipment.getReference()
             );
             stockOperationsPort.adjustAllocatedToSalesDelta(line.getPartId(), alloc.getQuantity().negate());
+            alloc.setStockItemId(shippedItem.id());
             alloc.setShipped(true);
             allocationRepository.saveAndFlush(alloc);
             line.setShipped(line.getShipped().add(alloc.getQuantity()));
