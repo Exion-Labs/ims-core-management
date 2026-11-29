@@ -21,6 +21,7 @@ import com.ims.fulfillment.infrastructure.persistence.SalesOrderRepository;
 import com.ims.partner.spi.CurrencyConversionPort;
 import com.ims.partner.spi.PartnerReadPort;
 import com.ims.purchasing.spi.PurchaseReturnReadPort;
+import com.ims.shared.HtmlDocumentBuilder;
 import com.ims.shared.OrderDiscountCalculator;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
@@ -649,14 +650,15 @@ public class ReturnOrderService {
 
         ReturnOrderSettlement settlement = new ReturnOrderSettlement();
         settlement.setReturnOrderId(ro.getId());
-        settlement.setSettlementType(settlementType);
-        settlement.setAmount(amount);
-        settlement.setCurrency(ro.getCurrency());
-        settlement.setPaymentMethod(method);
-        settlement.setReference(cmd.reference());
-        settlement.setSettledAt(Instant.now());
-        settlement.setRemainingCreditAmount("STORE_CREDIT".equals(settlementType) ? amount : null);
-        settlement.setNotes(cmd.notes());
+        settlement.populate(
+                settlementType,
+                amount,
+                ro.getCurrency(),
+                method,
+                cmd.reference(),
+                "STORE_CREDIT".equals(settlementType) ? amount : null,
+                cmd.notes()
+        );
         settlementRepository.saveAndFlush(settlement);
 
         auditService.record("ReturnOrder", ro.getId(), "SETTLEMENT_RECORDED",
@@ -689,61 +691,46 @@ public class ReturnOrderService {
     @Transactional(readOnly = true)
     public String renderBasicDocumentHtml(UUID returnOrderId) {
         ReturnOrderView ro = getReturnOrder(returnOrderId);
+        String escCurrency = HtmlDocumentBuilder.escape(ro.currency());
         StringBuilder rows = new StringBuilder();
         for (ReturnOrderLineView l : ro.lines()) {
             rows.append("<tr>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7'>").append(escapeHtml(l.partIpn())).append(" — ").append(escapeHtml(l.partName())).append("</td>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7'>").append(escapeHtml(l.outcome())).append("</td>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right'>").append(l.quantity()).append(" ").append(escapeHtml(l.partUnit())).append("</td>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right'>").append(l.unitCreditPrice()).append(" ").append(escapeHtml(ro.currency())).append("</td>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right;font-weight:600'>").append(l.lineCreditTotal()).append(" ").append(escapeHtml(ro.currency())).append("</td>")
+                    .append(HtmlDocumentBuilder.tdLeft(HtmlDocumentBuilder.escape(l.partIpn()) + " — " + HtmlDocumentBuilder.escape(l.partName())))
+                    .append(HtmlDocumentBuilder.tdLeft(HtmlDocumentBuilder.escape(l.outcome())))
+                    .append(HtmlDocumentBuilder.tdRight(l.quantity() + " " + HtmlDocumentBuilder.escape(l.partUnit())))
+                    .append(HtmlDocumentBuilder.tdRight(l.unitCreditPrice() + " " + escCurrency))
+                    .append(HtmlDocumentBuilder.tdRightBold(l.lineCreditTotal() + " " + escCurrency))
                     .append("</tr>");
         }
-        return """
-                <!DOCTYPE html>
-                <html><head><meta charset="utf-8"><title>%s</title></head>
-                <body style="font-family:Inter,system-ui,sans-serif;color:#18181B;padding:32px;max-width:860px;margin:auto">
-                  <div style="display:flex;justify-content:space-between;border-bottom:2px solid #18181B;padding-bottom:16px">
-                    <div>
-                      <h1 style="margin:0;font-size:22px">RETURN CREDIT / EXCHANGE %s</h1>
-                      <p style="margin:4px 0;color:#52525B">Customer: <strong>%s</strong></p>
-                    </div>
-                    <div style="text-align:right;font-size:13px">
-                      <div>Status: <strong>%s</strong></div>
-                      <div>Resolution: <strong>%s</strong></div>
-                      <div>Currency: <strong>%s</strong></div>
-                    </div>
-                  </div>
-                  <table style="width:100%%;border-collapse:collapse;margin-top:24px;font-size:13px">
-                    <thead>
-                      <tr style="background:#f7f7f8;text-align:left">
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7">Part</th>
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7">Outcome</th>
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Qty</th>
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Unit Credit</th>
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Line Credit</th>
-                      </tr>
-                    </thead>
-                    <tbody>%s</tbody>
-                  </table>
-                  <div style="margin-top:24px;text-align:right;font-size:14px;line-height:1.7">
-                    <div>Return Credit Total: <strong>%s %s</strong></div>
-                    <div>Replacement Order Total: %s %s</div>
-                    <div style="font-size:16px;margin-top:6px">Remaining Balance: <strong>%s %s</strong> (%s)</div>
-                  </div>
-                </body></html>
+        String totalsHtml = """
+                <div>Return Credit Total: <strong>%s %s</strong></div>
+                <div>Replacement Order Total: %s %s</div>
+                <div style="font-size:16px;margin-top:6px">Remaining Balance: <strong>%s %s</strong> (%s)</div>
                 """.formatted(
-                escapeHtml(ro.reference()),
-                escapeHtml(ro.reference()),
-                escapeHtml(ro.customerName()),
-                escapeHtml(ro.status()),
-                escapeHtml(ro.resolutionType()),
-                escapeHtml(ro.currency()),
-                rows.toString(),
-                ro.returnCreditTotal(), escapeHtml(ro.currency()),
-                ro.replacementOrderTotal(), escapeHtml(ro.currency()),
-                ro.remainingBalance(), escapeHtml(ro.currency()), escapeHtml(ro.settlementStatus())
+                ro.returnCreditTotal(), escCurrency,
+                ro.replacementOrderTotal(), escCurrency,
+                ro.remainingBalance(), escCurrency, HtmlDocumentBuilder.escape(ro.settlementStatus())
         );
+        return HtmlDocumentBuilder.renderDocument(new HtmlDocumentBuilder.DocumentSpec(
+                new HtmlDocumentBuilder.DocumentHeader(
+                        ro.reference(),
+                        "RETURN CREDIT / EXCHANGE " + ro.reference(),
+                        "Customer",
+                        ro.customerName(),
+                        ro.status(),
+                        ro.resolutionType(),
+                        ro.currency()
+                ),
+                List.of(
+                        new HtmlDocumentBuilder.TableColumn("Part", false),
+                        new HtmlDocumentBuilder.TableColumn("Outcome", false),
+                        new HtmlDocumentBuilder.TableColumn("Qty", true),
+                        new HtmlDocumentBuilder.TableColumn("Unit Credit", true),
+                        new HtmlDocumentBuilder.TableColumn("Line Credit", true)
+                ),
+                rows.toString(),
+                totalsHtml
+        ));
     }
 
     private SalesOrderLineItem resolveSalesOrderLine(
@@ -1051,13 +1038,5 @@ public class ReturnOrderService {
                 ro.getCreatedAt(),
                 ro.getUpdatedAt()
         );
-    }
-
-    private String escapeHtml(String s) {
-        if (s == null) return "";
-        return s.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace("\"", "&quot;");
     }
 }

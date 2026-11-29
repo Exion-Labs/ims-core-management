@@ -19,6 +19,7 @@ import com.ims.purchasing.infrastructure.persistence.PurchaseReturnLineItemRepos
 import com.ims.purchasing.infrastructure.persistence.PurchaseReturnOrderRepository;
 import com.ims.purchasing.infrastructure.persistence.PurchaseReturnSettlementRepository;
 import com.ims.purchasing.spi.PurchaseReturnReadPort;
+import com.ims.shared.HtmlDocumentBuilder;
 import com.ims.shared.OrderDiscountCalculator;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
@@ -606,14 +607,15 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
 
         PurchaseReturnSettlement settlement = new PurchaseReturnSettlement();
         settlement.setPurchaseReturnOrderId(rtv.getId());
-        settlement.setSettlementType(settlementType);
-        settlement.setAmount(amount);
-        settlement.setCurrency(rtv.getCurrency());
-        settlement.setPaymentMethod(method);
-        settlement.setReference(cmd.reference());
-        settlement.setSettledAt(Instant.now());
-        settlement.setRemainingCreditAmount("SUPPLIER_CREDIT_NOTE".equals(settlementType) ? amount : null);
-        settlement.setNotes(cmd.notes());
+        settlement.populate(
+                settlementType,
+                amount,
+                rtv.getCurrency(),
+                method,
+                cmd.reference(),
+                "SUPPLIER_CREDIT_NOTE".equals(settlementType) ? amount : null,
+                cmd.notes()
+        );
         settlementRepository.saveAndFlush(settlement);
 
         List<PurchaseReturnSettlement> updatedSettlements = new ArrayList<>(existing);
@@ -644,67 +646,58 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
     @Transactional(readOnly = true)
     public String renderBasicDocumentHtml(UUID rtvId) {
         PurchaseReturnOrderView rtv = getPurchaseReturnOrder(rtvId);
+        String escCurrency = HtmlDocumentBuilder.escape(rtv.currency());
         StringBuilder rows = new StringBuilder();
         for (PurchaseReturnLineView l : rtv.lines()) {
+            String lotOrSerial = "—";
+            if (l.serialNumber() != null) {
+                lotOrSerial = l.serialNumber();
+            } else if (l.batchCode() != null) {
+                lotOrSerial = l.batchCode();
+            }
             rows.append("<tr>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7'>").append(escapeHtml(l.partIpn())).append(" — ").append(escapeHtml(l.partName())).append("</td>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;font-family:monospace'>").append(escapeHtml(l.serialNumber() != null ? l.serialNumber() : (l.batchCode() != null ? l.batchCode() : "—"))).append("</td>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right'>").append(l.quantity()).append(" ").append(escapeHtml(l.partUnit())).append("</td>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right'>").append(l.unitDebitPrice()).append(" ").append(escapeHtml(rtv.currency())).append("</td>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right'>").append(l.expectedReplacementQty()).append("</td>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right;font-weight:600'>").append(l.lineDebitTotal()).append(" ").append(escapeHtml(rtv.currency())).append("</td>")
+                    .append(HtmlDocumentBuilder.tdLeft(HtmlDocumentBuilder.escape(l.partIpn()) + " — " + HtmlDocumentBuilder.escape(l.partName())))
+                    .append(HtmlDocumentBuilder.tdMono(HtmlDocumentBuilder.escape(lotOrSerial)))
+                    .append(HtmlDocumentBuilder.tdRight(l.quantity() + " " + HtmlDocumentBuilder.escape(l.partUnit())))
+                    .append(HtmlDocumentBuilder.tdRight(l.unitDebitPrice() + " " + escCurrency))
+                    .append(HtmlDocumentBuilder.tdRight(String.valueOf(l.expectedReplacementQty())))
+                    .append(HtmlDocumentBuilder.tdRightBold(l.lineDebitTotal() + " " + escCurrency))
                     .append("</tr>");
         }
-        return """
-                <!DOCTYPE html>
-                <html><head><meta charset="utf-8"><title>%s</title></head>
-                <body style="font-family:Inter,system-ui,sans-serif;color:#18181B;padding:32px;max-width:860px;margin:auto">
-                  <div style="display:flex;justify-content:space-between;border-bottom:2px solid #18181B;padding-bottom:16px">
-                    <div>
-                      <h1 style="margin:0;font-size:22px">SUPPLIER RETURN / DEBIT NOTE %s</h1>
-                      <p style="margin:4px 0;color:#52525B">Supplier: <strong>%s</strong></p>
-                    </div>
-                    <div style="text-align:right;font-size:13px">
-                      <div>Status: <strong>%s</strong></div>
-                      <div>Resolution: <strong>%s</strong></div>
-                      <div>Currency: <strong>%s</strong></div>
-                    </div>
-                  </div>
-                  <table style="width:100%%;border-collapse:collapse;margin-top:24px;font-size:13px">
-                    <thead>
-                      <tr style="background:#f7f7f8;text-align:left">
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7">Part</th>
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7">Serial / Lot</th>
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Qty</th>
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Unit Debit</th>
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Repl. Expected</th>
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Line Total</th>
-                      </tr>
-                    </thead>
-                    <tbody>%s</tbody>
-                  </table>
-                  <div style="margin-top:24px;text-align:right;font-size:14px;line-height:1.7">
-                    <div>Total Return Value: <strong>%s %s</strong></div>
-                    <div>Replacement Offset: -%s %s</div>
-                    <div>Expected Financial Debit: <strong>%s %s</strong></div>
-                    <div>Settled Amount: %s %s</div>
-                    <div style="font-size:16px;margin-top:6px">Remaining Debit Balance: <strong>%s %s</strong></div>
-                  </div>
-                </body></html>
+        String totalsHtml = """
+                <div>Total Return Value: <strong>%s %s</strong></div>
+                <div>Replacement Offset: -%s %s</div>
+                <div>Expected Financial Debit: <strong>%s %s</strong></div>
+                <div>Settled Amount: %s %s</div>
+                <div style="font-size:16px;margin-top:6px">Remaining Debit Balance: <strong>%s %s</strong></div>
                 """.formatted(
-                escapeHtml(rtv.reference()),
-                escapeHtml(rtv.reference()),
-                escapeHtml(rtv.supplierName()),
-                escapeHtml(rtv.status()),
-                escapeHtml(rtv.resolutionType()),
-                escapeHtml(rtv.currency()),
-                rows.toString(),
-                rtv.totalReturnValue(), escapeHtml(rtv.currency()),
-                rtv.expectedReplacementValue(), escapeHtml(rtv.currency()),
-                rtv.expectedFinancialDebitTotal(), escapeHtml(rtv.currency()),
-                rtv.settledFinancialTotal(), escapeHtml(rtv.currency()),
-                rtv.remainingDebitBalance(), escapeHtml(rtv.currency())
+                rtv.totalReturnValue(), escCurrency,
+                rtv.expectedReplacementValue(), escCurrency,
+                rtv.expectedFinancialDebitTotal(), escCurrency,
+                rtv.settledFinancialTotal(), escCurrency,
+                rtv.remainingDebitBalance(), escCurrency
         );
+        return HtmlDocumentBuilder.renderDocument(new HtmlDocumentBuilder.DocumentSpec(
+                new HtmlDocumentBuilder.DocumentHeader(
+                        rtv.reference(),
+                        "SUPPLIER RETURN / DEBIT NOTE " + rtv.reference(),
+                        "Supplier",
+                        rtv.supplierName(),
+                        rtv.status(),
+                        rtv.resolutionType(),
+                        rtv.currency()
+                ),
+                List.of(
+                        new HtmlDocumentBuilder.TableColumn("Part", false),
+                        new HtmlDocumentBuilder.TableColumn("Serial / Lot", false),
+                        new HtmlDocumentBuilder.TableColumn("Qty", true),
+                        new HtmlDocumentBuilder.TableColumn("Unit Debit", true),
+                        new HtmlDocumentBuilder.TableColumn("Repl. Expected", true),
+                        new HtmlDocumentBuilder.TableColumn("Line Total", true)
+                ),
+                rows.toString(),
+                totalsHtml
+        ));
     }
 
     private void addLineItemInternal(PurchaseReturnOrder rtv, AddReturnLineRequest cmd) {
@@ -1016,13 +1009,5 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 rtv.getCreatedAt(),
                 rtv.getUpdatedAt()
         );
-    }
-
-    private String escapeHtml(String s) {
-        if (s == null) return "";
-        return s.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace("\"", "&quot;");
     }
 }
