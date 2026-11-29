@@ -9,6 +9,13 @@ import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -121,14 +128,14 @@ public class CompanyService {
     ) {}
 
     public record CreateCompanyCommand(
-            String name,
-            String code,
-            String description,
-            String website,
-            String email,
-            String phone,
-            String taxId,
-            String defaultCurrency,
+            @NotBlank(message = "name is required") @Size(max = 200) String name,
+            @Size(max = 64) String code,
+            @Size(max = 500) String description,
+            @Size(max = 300) String website,
+            @Email @Size(max = 255) String email,
+            @Size(max = 80) String phone,
+            @Size(max = 100) String taxId,
+            @Size(min = 3, max = 3) String defaultCurrency,
             Boolean supplier,
             Boolean manufacturer,
             Boolean customer,
@@ -137,51 +144,64 @@ public class CompanyService {
     ) {}
 
     public record CreateContactCommand(
-            String name,
-            String roleTitle,
-            String email,
-            String phone,
+            @NotBlank(message = "name is required") @Size(max = 150) String name,
+            @Size(max = 120) String roleTitle,
+            @Email @Size(max = 255) String email,
+            @Size(max = 80) String phone,
             Boolean primaryContact
     ) {}
 
     public record CreateAddressCommand(
-            String label,
-            String line1,
-            String line2,
-            String city,
-            String stateRegion,
-            String postalCode,
-            String country,
+            @NotBlank(message = "label is required") @Size(max = 100) String label,
+            @NotBlank(message = "line1 is required") @Size(max = 250) String line1,
+            @Size(max = 250) String line2,
+            @Size(max = 120) String city,
+            @Size(max = 120) String stateRegion,
+            @Size(max = 40) String postalCode,
+            @Size(max = 80) String country,
             Boolean primaryShipping,
             Boolean primaryBilling
     ) {}
 
     public record CreateManufacturerPartCommand(
-            UUID partId,
-            UUID manufacturerId,
-            String mpn,
-            String description,
-            String datasheetUrl
+            @NotNull(message = "partId is required") UUID partId,
+            @NotNull(message = "manufacturerId is required") UUID manufacturerId,
+            @NotBlank(message = "mpn is required") @Size(max = 120) String mpn,
+            @Size(max = 500) String description,
+            @Size(max = 500) String datasheetUrl
     ) {}
 
     public record CreateSupplierPartCommand(
-            UUID partId,
-            UUID supplierId,
+            @NotNull(message = "partId is required") UUID partId,
+            @NotNull(message = "supplierId is required") UUID supplierId,
             UUID manufacturerPartId,
-            String sku,
-            String description,
+            @NotBlank(message = "sku is required") @Size(max = 120) String sku,
+            @Size(max = 500) String description,
+            @Positive(message = "packQuantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal packQuantity,
+            @Positive(message = "moq must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal moq,
+            @Positive(message = "multiple must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal multiple,
+            @PositiveOrZero(message = "leadTimeDays must be >= 0")
             Integer leadTimeDays,
-            String currency,
-            String customBarcode
+            @Size(min = 3, max = 3) String currency,
+            @Size(max = 128) String customBarcode
     ) {}
 
     public record UpsertPriceBreakCommand(
+            @NotNull(message = "minQuantity is required")
+            @Positive(message = "minQuantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal minQuantity,
+            @NotNull(message = "unitPrice is required")
+            @PositiveOrZero(message = "unitPrice must be >= 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal unitPrice,
-            String currency
+            @Size(min = 3, max = 3) String currency
     ) {}
 
     private final CompanyRepository companyRepository;

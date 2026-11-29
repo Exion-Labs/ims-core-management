@@ -16,6 +16,10 @@ import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
 import com.ims.stock.spi.StockReadPort;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -70,15 +74,17 @@ public class TransferOrderService {
     ) {}
 
     public record CreateTransferOrderCommand(
-            UUID sourceLocationId,
-            UUID destinationLocationId,
-            String description,
+            @NotNull(message = "sourceLocationId is required") UUID sourceLocationId,
+            @NotNull(message = "destinationLocationId is required") UUID destinationLocationId,
+            @Size(max = 500) String description,
             LocalDate targetDate,
             String notes
     ) {}
 
     public record AddTransferLineCommand(
-            UUID stockItemId,
+            @NotNull(message = "stockItemId is required") UUID stockItemId,
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal quantity,
             String notes
     ) {}

@@ -21,6 +21,11 @@ import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
 import com.ims.stock.spi.StockReadPort;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -103,46 +108,59 @@ public class SalesOrderService {
     ) {}
 
     public record CreateSalesOrderCommand(
-            UUID customerId,
-            String customerReference,
-            String description,
-            String currency,
+            @NotNull(message = "customerId is required") UUID customerId,
+            @Size(max = 128) String customerReference,
+            @Size(max = 500) String description,
+            @Size(min = 3, max = 3) String currency,
             LocalDate targetDate,
             String notes
     ) {}
 
     public record AddSalesOrderLineCommand(
-            UUID partId,
+            @NotNull(message = "partId is required") UUID partId,
+            @NotNull(message = "quantity is required")
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal quantity,
+            @PositiveOrZero(message = "salePrice must be >= 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal salePrice,
-            String salePriceCurrency,
-            String reference,
+            @Size(min = 3, max = 3) String salePriceCurrency,
+            @Size(max = 128) String reference,
             String notes
     ) {}
 
     public record UpdateSalesOrderLineCommand(
+            @NotNull(message = "quantity is required")
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal quantity,
+            @PositiveOrZero(message = "salePrice must be >= 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal salePrice,
             String notes
     ) {}
 
     public record CreateShipmentCommand(
-            String reference,
-            String trackingNumber,
-            String carrier,
+            @Size(max = 64) String reference,
+            @Size(max = 128) String trackingNumber,
+            @Size(max = 128) String carrier,
             String notes
     ) {}
 
     public record AllocateSalesStockCommand(
-            UUID lineItemId,
+            @NotNull(message = "lineItemId is required") UUID lineItemId,
             UUID shipmentId,
-            UUID stockItemId,
+            @NotNull(message = "stockItemId is required") UUID stockItemId,
+            @NotNull(message = "quantity is required")
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal quantity
     ) {}
 
     public record CompleteShipmentCommand(
-            String trackingNumber,
-            String invoiceNumber,
+            @Size(max = 128) String trackingNumber,
+            @Size(max = 128) String invoiceNumber,
             LocalDate shipmentDate
     ) {}
 

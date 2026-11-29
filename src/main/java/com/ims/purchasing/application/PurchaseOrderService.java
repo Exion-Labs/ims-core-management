@@ -22,6 +22,12 @@ import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
 import com.ims.stock.spi.StockReadPort;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -108,39 +114,51 @@ public class PurchaseOrderService {
     ) {}
 
     public record CreatePurchaseOrderCommand(
-            UUID supplierId,
-            String description,
-            String supplierReference,
-            String currency,
+            @NotNull(message = "supplierId is required") UUID supplierId,
+            @Size(max = 500) String description,
+            @Size(max = 120) String supplierReference,
+            @Size(min = 3, max = 3) String currency,
             UUID destinationLocationId,
             LocalDate targetDate,
             String notes
     ) {}
 
     public record AddLineItemCommand(
-            UUID supplierPartId,
+            @NotNull(message = "supplierPartId is required") UUID supplierPartId,
+            @NotNull(message = "quantity is required")
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantity,
+            @PositiveOrZero(message = "unitPrice must be >= 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal unitPrice,
             UUID destinationLocationId,
             LocalDate targetDate,
-            String reference,
-            String notes
+            @Size(max = 120) String reference,
+            @Size(max = 500) String notes
     ) {}
 
     public record AddExtraLineCommand(
-            String reference,
-            String description,
+            @Size(max = 120) String reference,
+            @NotBlank(message = "description is required") @Size(max = 500) String description,
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantity,
+            @PositiveOrZero(message = "unitPrice must be >= 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal unitPrice
     ) {}
 
     public record ReceiveLineRequest(
-            UUID lineItemId,
+            @NotNull(message = "lineItemId is required") UUID lineItemId,
+            @NotNull(message = "quantityPacks is required")
+            @Positive(message = "quantityPacks must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantityPacks,
             UUID locationId,
-            String batchCode,
-            List<String> serialNumbers,
-            String notes
+            @Size(max = 100) String batchCode,
+            List<@NotBlank @Size(max = 100) String> serialNumbers,
+            @Size(max = 500) String notes
     ) {}
 
     public record ReceiveLineResult(

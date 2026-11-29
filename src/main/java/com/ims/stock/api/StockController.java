@@ -233,6 +233,15 @@ public class StockController {
         return stockService.serializeStock(id, command);
     }
 
+    @PostMapping("/stock-items/{id}/status")
+    @PreAuthorize("hasAuthority('STOCK:UPDATE')")
+    public StockService.StockItemView updateStockStatus(
+            @PathVariable UUID id,
+            @Valid @RequestBody StockService.UpdateStockStatusCommand command
+    ) {
+        return stockService.updateStockStatus(id, command.status(), command.targetLocationId(), command.notes());
+    }
+
     @GetMapping("/stock-items/{id}/tracking")
     @PreAuthorize("hasAuthority('STOCK:VIEW')")
     public Page<StockService.StockTrackingView> listTrackingHistory(

@@ -19,6 +19,11 @@ import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
 import com.ims.stock.spi.StockReadPort;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -94,8 +99,11 @@ public class BuildService {
     ) {}
 
     public record CreateBuildOrderCommand(
-            UUID partId,
-            String title,
+            @NotNull(message = "partId is required") UUID partId,
+            @Size(max = 250) String title,
+            @NotNull(message = "quantity is required")
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantity,
             UUID parentBuildId,
             UUID sourceLocationId,
@@ -106,17 +114,23 @@ public class BuildService {
     ) {}
 
     public record AllocateStockCommand(
-            UUID buildLineId,
-            UUID stockItemId,
+            @NotNull(message = "buildLineId is required") UUID buildLineId,
+            @NotNull(message = "stockItemId is required") UUID stockItemId,
+            @NotNull(message = "quantity is required")
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantity,
             UUID installIntoId
     ) {}
 
     public record CreateBuildOutputCommand(
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantity,
-            String serialNumber,
+            @Size(max = 100) String serialNumber,
+            List<@NotBlank @Size(max = 100) String> serialNumbers,
             UUID locationId,
-            String batchCode
+            @Size(max = 100) String batchCode
     ) {}
 
     public record CompleteBuildOutputCommand(
@@ -405,6 +419,32 @@ public class BuildService {
         }
         BigDecimal qty = cmd.quantity() != null ? cmd.quantity() : BigDecimal.ONE;
         UUID locId = cmd.locationId() != null ? cmd.locationId() : build.getDestinationLocationId();
+
+        if (cmd.serialNumbers() != null && !cmd.serialNumbers().isEmpty()) {
+            List<String> serials = cmd.serialNumbers().stream()
+                    .map(s -> s == null ? "" : s.trim())
+                    .filter(s -> !s.isEmpty())
+                    .toList();
+            if (serials.size() != new HashSet<>(serials).size()) {
+                throw new ValidationException("serialNumbers must be unique");
+            }
+            if (qty.stripTrailingZeros().scale() > 0 || qty.intValue() != serials.size()) {
+                throw new ValidationException("Number of serial numbers (" + serials.size() + ") must match integer output quantity (" + qty + ")");
+            }
+            if (BuildOrder.Status.PENDING.name().equals(build.getStatus())) {
+                build.setStatus(BuildOrder.Status.PRODUCTION.name());
+                buildOrderRepository.saveAndFlush(build);
+            }
+            StockReadPort.StockItemView lastCreated = null;
+            for (String sn : serials) {
+                lastCreated = stockOperationsPort.createStock(new StockOperationsPort.CreateStockSpec(
+                        build.getPartId(), locId, BigDecimal.ONE, sn, cmd.batchCode(), "OK",
+                        null, null, null, null, true, null,
+                        "In-progress build output for " + build.getReference()
+                ));
+            }
+            return lastCreated;
+        }
 
         if (BuildOrder.Status.PENDING.name().equals(build.getStatus())) {
             build.setStatus(BuildOrder.Status.PRODUCTION.name());

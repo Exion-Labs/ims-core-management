@@ -78,6 +78,9 @@ public class ImportExportService {
 
     public ImportModels.ImportSessionView createSession(String targetType, String fileName, byte[] fileBytes) {
         UUID tenantId = TenantContext.require();
+        if (findHandler(targetType) == null) {
+            throw new ValidationException("Unsupported import target type: " + targetType);
+        }
         if (fileBytes == null || fileBytes.length == 0) {
             throw new ValidationException("Uploaded import file is empty");
         }
@@ -219,10 +222,13 @@ public class ImportExportService {
         }
 
         ImportTargetHandler handler = findHandler(session.targetType());
+        if (handler == null) {
+            throw new ValidationException("Unsupported import target type: " + session.targetType());
+        }
         int committed = 0;
         for (Map<String, String> rawRow : session.rows()) {
             Map<String, String> mapped = applyMapping(rawRow, columnMapping);
-            boolean didCommit = handler == null || handler.commitRow(mapped);
+            boolean didCommit = handler.commitRow(mapped);
             if (didCommit) {
                 committed++;
             }

@@ -38,14 +38,14 @@ public class PlatformController {
     public record PlanFeaturePayload(boolean enabled, Long limitValue) {}
     public record SupportSessionPayload(String reason) {}
     public record CreateTenantPayload(
-            @NotBlank String tenantName,
-            @NotBlank String tenantSlug,
-            @NotBlank @Email String adminEmail,
-            @NotBlank String adminFullName,
-            @NotBlank @Size(min = 8) String adminPassword,
-            String baseCurrency,
-            String timezone,
-            String planCode
+            @NotBlank @Size(max = 200) String tenantName,
+            @NotBlank @Size(min = 2, max = 80) String tenantSlug,
+            @NotBlank @Email @Size(max = 255) String adminEmail,
+            @NotBlank @Size(max = 200) String adminFullName,
+            @NotBlank @Size(min = 8, max = 72) String adminPassword,
+            @Size(min = 3, max = 3) String baseCurrency,
+            @Size(max = 64) String timezone,
+            @Size(max = 32) String planCode
     ) {}
 
     private final PlatformService platformService;

@@ -13,8 +13,11 @@ import com.ims.identity.domain.model.Tenant;
 import com.ims.identity.domain.model.TenantSetting;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpHeaders;
@@ -43,13 +46,18 @@ import java.util.UUID;
 @RequestMapping("/api/v1")
 public class TenantSettingsController {
 
-    public record OrgProfileUpdateDto(String name, String baseCurrency, String timezone, String logoUrl) {}
-    public record UserInviteDto(@NotBlank @Email String email, @NotBlank String fullName, List<UUID> roleIds) {}
+    public record OrgProfileUpdateDto(
+            @Size(max = 200) String name,
+            @Size(min = 3, max = 3) String baseCurrency,
+            @Size(max = 64) String timezone,
+            @Size(max = 500) String logoUrl
+    ) {}
+    public record UserInviteDto(@NotBlank @Email @Size(max = 255) String email, @NotBlank @Size(max = 200) String fullName, List<UUID> roleIds) {}
     public record UserRoleUpdateDto(@NotNull List<UUID> roleIds) {}
-    public record RoleUpsertDto(@NotBlank String name, String description, @NotNull List<String> permissions) {}
-    public record ApiTokenCreateDto(@NotBlank String name, List<String> scopes, Instant expiresAt) {}
-    public record SettingUpsertDto(@NotBlank String settingKey, @NotNull String settingValue, String valueType) {}
-    public record SequenceUpdateDto(@NotBlank String prefix, int padding, long nextValue) {}
+    public record RoleUpsertDto(@NotBlank @Size(max = 100) String name, @Size(max = 300) String description, @NotNull List<String> permissions) {}
+    public record ApiTokenCreateDto(@NotBlank @Size(max = 150) String name, List<String> scopes, Instant expiresAt) {}
+    public record SettingUpsertDto(@NotBlank @Size(max = 120) String settingKey, @NotNull String settingValue, @Size(max = 32) String valueType) {}
+    public record SequenceUpdateDto(@NotBlank @Size(max = 20) String prefix, @Min(1) @Max(12) int padding, @Min(1) long nextValue) {}
 
     private final TenantManagementService managementService;
 

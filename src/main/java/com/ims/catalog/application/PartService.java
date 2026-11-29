@@ -16,6 +16,11 @@ import com.ims.config.tenant.TenantContext;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -98,14 +103,16 @@ public class PartService {
     ) {}
 
     public record CreatePartCommand(
-            String ipn,
-            String name,
+            @NotBlank(message = "ipn is required") @Size(max = 100) String ipn,
+            @NotBlank(message = "name is required") @Size(max = 200) String name,
             String description,
             UUID categoryId,
-            String revision,
+            @Size(max = 32) String revision,
             UUID revisionOfId,
             UUID variantOfId,
-            String unit,
+            @Size(max = 32) String unit,
+            @PositiveOrZero(message = "minimumStock must be >= 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal minimumStock,
             Boolean active,
             Boolean locked,
@@ -120,14 +127,16 @@ public class PartService {
     ) {}
 
     public record UpdatePartCommand(
-            String ipn,
-            String name,
+            @Size(max = 100) String ipn,
+            @Size(max = 200) String name,
             String description,
             UUID categoryId,
-            String revision,
+            @Size(max = 32) String revision,
             UUID revisionOfId,
             UUID variantOfId,
-            String unit,
+            @Size(max = 32) String unit,
+            @PositiveOrZero(message = "minimumStock must be >= 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal minimumStock,
             Boolean active,
             Boolean locked,
@@ -141,17 +150,17 @@ public class PartService {
     ) {}
 
     public record CreateParameterTemplateCommand(
-            String name,
-            String units,
-            String description,
-            String choices,
+            @NotBlank(message = "name is required") @Size(max = 150) String name,
+            @Size(max = 50) String units,
+            @Size(max = 500) String description,
+            @Size(max = 1000) String choices,
             Boolean checkbox,
             UUID defaultCategoryId
     ) {}
 
     public record UpsertPartParameterCommand(
-            UUID templateId,
-            String value
+            @NotNull(message = "templateId is required") UUID templateId,
+            @NotBlank(message = "value is required") @Size(max = 500) String value
     ) {}
 
     public record PartSearchFilter(
@@ -525,6 +534,9 @@ public class PartService {
             part.setUnit(cmd.unit().trim());
         }
         if (cmd.minimumStock() != null) {
+            if (cmd.minimumStock().compareTo(BigDecimal.ZERO) < 0) {
+                throw new ValidationException("minimumStock must be >= 0");
+            }
             part.setMinimumStock(cmd.minimumStock());
         }
         if (cmd.active() != null) {

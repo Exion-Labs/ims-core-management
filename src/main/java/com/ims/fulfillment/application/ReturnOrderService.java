@@ -17,6 +17,10 @@ import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
 import com.ims.stock.spi.StockReadPort;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -71,22 +75,24 @@ public class ReturnOrderService {
     ) {}
 
     public record CreateReturnOrderCommand(
-            UUID customerId,
+            @NotNull(message = "customerId is required") UUID customerId,
             UUID salesOrderId,
-            String description,
+            @Size(max = 500) String description,
             LocalDate targetDate,
             String notes
     ) {}
 
     public record AddReturnLineCommand(
-            UUID stockItemId,
+            @NotNull(message = "stockItemId is required") UUID stockItemId,
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 13, fraction = 6)
             BigDecimal quantity,
             String notes
     ) {}
 
     public record ReceiveReturnLineCommand(
             UUID quarantineLocationId,
-            String outcome,
+            @Size(max = 32) String outcome,
             String notes
     ) {}
 
@@ -183,10 +189,20 @@ public class ReturnOrderService {
             throw new BusinessRuleException("Cannot modify return order in status " + ro.getStatus());
         }
         StockReadPort.StockItemSnapshot item = stockReadPort.requireStockItemSnapshot(cmd.stockItemId());
+        if (item.customerId() == null || !item.customerId().equals(ro.getCustomerId())) {
+            throw new BusinessRuleException("Stock item is not assigned to this customer");
+        }
+        BigDecimal qty = cmd.quantity() != null ? cmd.quantity() : item.quantity();
+        if (qty.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new ValidationException("quantity must be > 0");
+        }
+        if (qty.compareTo(item.quantity()) > 0) {
+            throw new BusinessRuleException("Return quantity cannot exceed shipped stock quantity (" + item.quantity() + ")");
+        }
         ReturnOrderLineItem line = new ReturnOrderLineItem();
         line.setReturnOrderId(ro.getId());
         line.setStockItemId(item.id());
-        line.setQuantity(cmd.quantity() != null ? cmd.quantity() : item.quantity());
+        line.setQuantity(qty);
         line.setOutcome("PENDING");
         line.setNotes(cmd.notes());
         lineItemRepository.saveAndFlush(line);
@@ -206,7 +222,7 @@ public class ReturnOrderService {
 
         String outcome = cmd.outcome() != null ? cmd.outcome().trim().toUpperCase(Locale.ROOT) : "QUARANTINED";
         String targetStatus = switch (outcome) {
-            case "RESTOCK", "RETURN" -> "OK";
+            case "OK", "RESTOCK", "RETURN" -> "OK";
             case "SCRAP", "DAMAGED" -> "DAMAGED";
             case "REJECTED" -> "REJECTED";
             default -> "QUARANTINED";

@@ -12,6 +12,13 @@ import com.ims.entitlement.spi.RequiresFeature;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -112,54 +119,76 @@ public class StockService {
     ) {}
 
     public record CreateStockCommand(
-            UUID partId,
+            @NotNull(message = "partId is required") UUID partId,
             UUID locationId,
+            @NotNull(message = "quantity is required")
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantity,
-            String serialNumber,
-            String batchCode,
-            String status,
+            @Size(max = 100) String serialNumber,
+            @Size(max = 100) String batchCode,
+            @Size(max = 32) String status,
             LocalDate expiryDate,
+            @PositiveOrZero(message = "purchasePrice must be >= 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal purchasePrice,
-            String currency,
-            String packaging,
+            @Size(min = 3, max = 3) String currency,
+            @Size(max = 120) String packaging,
             Boolean building,
-            String customBarcode,
-            String notes
+            @Size(max = 128) String customBarcode,
+            @Size(max = 500) String notes
     ) {}
 
     public record StockQuantityOperationCommand(
+            @NotNull(message = "quantity is required")
+            @PositiveOrZero(message = "quantity must be >= 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantity,
-            String notes
+            @Size(max = 500) String notes
     ) {}
 
     public record TransferStockCommand(
-            UUID targetLocationId,
+            @NotNull(message = "targetLocationId is required") UUID targetLocationId,
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal quantity,
-            String notes
+            @Size(max = 500) String notes
     ) {}
 
     public record SplitStockCommand(
+            @NotNull(message = "splitQuantity is required")
+            @Positive(message = "splitQuantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
             BigDecimal splitQuantity,
             UUID targetLocationId,
-            String batchCode,
-            String notes
+            @Size(max = 100) String batchCode,
+            @Size(max = 500) String notes
     ) {}
 
     public record MergeStockCommand(
-            List<UUID> stockItemIds,
+            @NotEmpty(message = "stockItemIds is required")
+            @Size(min = 2, message = "At least 2 stock items are required to merge")
+            List<@NotNull UUID> stockItemIds,
             UUID targetLocationId,
-            String notes
+            @Size(max = 500) String notes
     ) {}
 
     public record SerializeStockCommand(
-            List<String> serialNumbers,
+            @NotEmpty(message = "serialNumbers is required")
+            List<@NotBlank @Size(max = 100) String> serialNumbers,
             UUID targetLocationId,
-            String notes
+            @Size(max = 500) String notes
+    ) {}
+
+    public record UpdateStockStatusCommand(
+            @NotBlank(message = "status is required") @Size(max = 32) String status,
+            UUID targetLocationId,
+            @Size(max = 500) String notes
     ) {}
 
     public record CreateTestTemplateCommand(
-            String testName,
-            String description,
+            @NotBlank(message = "testName is required") @Size(max = 150) String testName,
+            @Size(max = 500) String description,
             Boolean required,
             Boolean requiresValue,
             Boolean requiresAttachment
@@ -167,10 +196,10 @@ public class StockService {
 
     public record RecordTestResultCommand(
             UUID templateId,
-            String testName,
-            Boolean passed,
-            String value,
-            String notes,
+            @Size(max = 150) String testName,
+            @NotNull(message = "passed is required") Boolean passed,
+            @Size(max = 500) String value,
+            @Size(max = 500) String notes,
             UUID attachmentId
     ) {}
 
@@ -966,9 +995,18 @@ public class StockService {
 
     @Transactional
     public StockItemView updateStockStatus(UUID stockItemId, String newStatus, UUID newLocationId, String notes) {
+        if (newStatus == null || newStatus.isBlank()) {
+            throw new ValidationException("status is required");
+        }
+        String normalizedStatus;
+        try {
+            normalizedStatus = StockItem.Status.valueOf(newStatus.trim().toUpperCase(Locale.ROOT)).name();
+        } catch (IllegalArgumentException e) {
+            throw new ValidationException("Invalid stock status: " + newStatus);
+        }
         StockItem item = requireStockItemForUpdate(stockItemId);
         boolean wasInStock = item.countsTowardInStock();
-        item.setStatus(newStatus);
+        item.setStatus(normalizedStatus);
         if (newLocationId != null) {
             StockLocation loc = locationService.requireLocation(newLocationId);
             if (loc.isStructural()) {
