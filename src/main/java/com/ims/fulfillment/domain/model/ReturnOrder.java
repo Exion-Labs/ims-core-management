@@ -5,12 +5,20 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.UUID;
 
 @Entity
 @Table(name = "return_orders")
 public class ReturnOrder extends VersionedTenantEntity {
+
+    public enum ResolutionType {
+        REFUND,
+        EXCHANGE,
+        MIXED,
+        STORE_CREDIT
+    }
 
     @Column(nullable = false, length = 64)
     private String reference;
@@ -23,6 +31,18 @@ public class ReturnOrder extends VersionedTenantEntity {
 
     @Column(nullable = false, length = 32)
     private String status = "PENDING";
+
+    @Column(nullable = false, length = 3)
+    private String currency = "USD";
+
+    @Column(name = "resolution_type", nullable = false, length = 24)
+    private String resolutionType = ResolutionType.REFUND.name();
+
+    @Column(name = "replacement_sales_order_id")
+    private UUID replacementSalesOrderId;
+
+    @Column(name = "restocking_fee", nullable = false, precision = 19, scale = 4)
+    private BigDecimal restockingFee = BigDecimal.ZERO;
 
     @Column(length = 500)
     private String description;
@@ -44,6 +64,14 @@ public class ReturnOrder extends VersionedTenantEntity {
     public void setSalesOrderId(UUID salesOrderId) { this.salesOrderId = salesOrderId; }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+    public String getCurrency() { return currency; }
+    public void setCurrency(String currency) { this.currency = currency; }
+    public String getResolutionType() { return resolutionType; }
+    public void setResolutionType(String resolutionType) { this.resolutionType = resolutionType; }
+    public UUID getReplacementSalesOrderId() { return replacementSalesOrderId; }
+    public void setReplacementSalesOrderId(UUID replacementSalesOrderId) { this.replacementSalesOrderId = replacementSalesOrderId; }
+    public BigDecimal getRestockingFee() { return restockingFee; }
+    public void setRestockingFee(BigDecimal restockingFee) { this.restockingFee = restockingFee; }
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }
     public LocalDate getTargetDate() { return targetDate; }

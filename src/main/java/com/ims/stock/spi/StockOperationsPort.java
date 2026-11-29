@@ -44,9 +44,22 @@ public interface StockOperationsPort {
 
     void installStockItemIntoAssembly(UUID componentStockItemId, UUID assemblyStockItemId, String notes);
 
-    void shipAllocatedStockToCustomer(UUID stockItemId, BigDecimal quantity, UUID customerId, String notes);
+    StockReadPort.StockItemSnapshot shipAllocatedStockToCustomer(UUID stockItemId, BigDecimal quantity, UUID customerId, String notes);
 
-    void returnStockItemFromCustomer(UUID stockItemId, UUID quarantineLocationId, String status, String notes);
+    StockReadPort.StockItemSnapshot returnStockItemFromCustomer(
+            UUID stockItemId,
+            BigDecimal quantity,
+            UUID quarantineLocationId,
+            String status,
+            String notes
+    );
+
+    StockReadPort.StockItemSnapshot returnStockToSupplier(
+            UUID stockItemId,
+            BigDecimal quantity,
+            UUID supplierId,
+            String notes
+    );
 
     void updateStockStatus(UUID stockItemId, String newStatus, UUID newLocationId, String notes);
 

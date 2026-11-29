@@ -169,14 +169,31 @@ public class StockPortAdapter implements StockReadPort, StockOperationsPort {
 
     @Override
     @Transactional
-    public void shipAllocatedStockToCustomer(UUID stockItemId, BigDecimal quantity, UUID customerId, String notes) {
-        stockService.shipAllocatedStockToCustomer(stockItemId, quantity, customerId, notes);
+    public StockItemSnapshot shipAllocatedStockToCustomer(UUID stockItemId, BigDecimal quantity, UUID customerId, String notes) {
+        return toSnapshot(stockService.shipAllocatedStockToCustomer(stockItemId, quantity, customerId, notes));
     }
 
     @Override
     @Transactional
-    public void returnStockItemFromCustomer(UUID stockItemId, UUID quarantineLocationId, String status, String notes) {
-        stockService.returnStockItemFromCustomer(stockItemId, quarantineLocationId, status, notes);
+    public StockItemSnapshot returnStockItemFromCustomer(
+            UUID stockItemId,
+            BigDecimal quantity,
+            UUID quarantineLocationId,
+            String status,
+            String notes
+    ) {
+        return toSnapshot(stockService.returnStockItemFromCustomer(stockItemId, quantity, quarantineLocationId, status, notes));
+    }
+
+    @Override
+    @Transactional
+    public StockItemSnapshot returnStockToSupplier(
+            UUID stockItemId,
+            BigDecimal quantity,
+            UUID supplierId,
+            String notes
+    ) {
+        return toSnapshot(stockService.returnStockToSupplier(stockItemId, quantity, supplierId, notes));
     }
 
     @Override
@@ -193,10 +210,23 @@ public class StockPortAdapter implements StockReadPort, StockOperationsPort {
 
     private StockItemSnapshot toSnapshot(StockItem s) {
         return new StockItemSnapshot(
-                s.getId(), s.getPartId(), s.getLocationId(), s.getQuantity(),
-                s.getSerialNumber(), s.getBatchCode(), s.getStatus(),
+                s.getId(), s.getPartId(), s.getLocationId(), s.getParentItemId(), s.getQuantity(),
+                s.getSerialNumber(), s.getBatchCode(), s.getStatus(), s.getPurchasePrice(), s.getCurrency(),
                 s.isBuilding(), s.getCustomerId(), s.getInstalledInId(),
                 s.countsTowardInStock()
+        );
+    }
+
+    private StockItemSnapshot toSnapshot(StockService.StockItemView v) {
+        boolean countsTowardInStock = !v.building()
+                && v.customerId() == null
+                && v.installedInId() == null
+                && (StockItem.Status.OK.name().equals(v.status()) || StockItem.Status.ATTENTION.name().equals(v.status()));
+        return new StockItemSnapshot(
+                v.id(), v.partId(), v.locationId(), v.parentItemId(), v.quantity(),
+                v.serialNumber(), v.batchCode(), v.status(), v.purchasePrice(), v.currency(),
+                v.building(), v.customerId(), v.installedInId(),
+                countsTowardInStock
         );
     }
 
