@@ -28,7 +28,9 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -209,6 +211,116 @@ class PurchaseOrderIntegrationTest {
         // 8. Verify zero reconciliation drift
         StockReconciliationJob.ReconciliationReport report = reconciliationJob.reconcileTenant(tenant.tenantId());
         assertThat(report.driftsFoundAndCorrected()).isZero();
+    }
+
+    @Test
+    void lineAndOrderDiscountsProRateIntoSixDecimalStockCostAndLockAfterReceipt() throws Exception {
+        UUID partId = createPart("CAP-0402-100N", "Capacitor 100nF 0402");
+        UUID binId = createLocation("Receiving Bin D1");
+        UUID supplierId = createSupplier("Discount Supply Co", "USD");
+        UUID spId = createSupplierPart(partId, supplierId, "DSC-CAP-100N", new BigDecimal("5000"), "USD");
+
+        // Create PO with 10% order-level discount
+        MvcResult poRes = mockMvc.perform(post("/api/v1/purchase-orders")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenant.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "supplierId", supplierId,
+                                "currency", "USD",
+                                "destinationLocationId", binId,
+                                "discountType", "PERCENT",
+                                "discountValue", new BigDecimal("10")
+                        ))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.discountType").value("PERCENT"))
+                .andExpect(jsonPath("$.discountValue").value(10.0))
+                .andReturn();
+        UUID poId = UUID.fromString(objectMapper.readTree(poRes.getResponse().getContentAsString()).get("id").asText());
+
+        // Add line: 2 reels @ $100.00/reel with 20% line discount -> net $80/reel ($160 subtotal), then 10% PO discount -> $144.00 total
+        // Effective unit price per reel = $72.00; per internal unit (5000/reel) = 72 / 5000 = 0.014400
+        MvcResult addLineRes = mockMvc.perform(post("/api/v1/purchase-orders/" + poId + "/lines")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenant.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "supplierPartId", spId,
+                                "quantity", 2,
+                                "unitPrice", new BigDecimal("100.00"),
+                                "discountPercent", new BigDecimal("20")
+                        ))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.grossSubtotal").value(200.0))
+                .andExpect(jsonPath("$.lineDiscountTotal").value(40.0))
+                .andExpect(jsonPath("$.subtotal").value(160.0))
+                .andExpect(jsonPath("$.orderDiscountAmount").value(16.0))
+                .andExpect(jsonPath("$.totalDiscountAmount").value(56.0))
+                .andExpect(jsonPath("$.totalAmount").value(144.0))
+                .andExpect(jsonPath("$.lines[0].effectiveUnitPrice").value(72.0))
+                .andExpect(jsonPath("$.lines[0].effectiveInternalUnitCost").value(0.0144))
+                .andReturn();
+        UUID lineId = UUID.fromString(objectMapper.readTree(addLineRes.getResponse().getContentAsString())
+                .get("lines").get(0).get("id").asText());
+
+        // Update line discount before receiving: 25% line discount -> subtotal 150, 10% PO discount -> total 135, internal cost = 67.5 / 5000 = 0.013500
+        mockMvc.perform(put("/api/v1/purchase-orders/" + poId + "/lines/" + lineId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenant.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "quantity", 2,
+                                "unitPrice", new BigDecimal("100.00"),
+                                "discountPercent", new BigDecimal("25")
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.subtotal").value(150.0))
+                .andExpect(jsonPath("$.totalAmount").value(135.0))
+                .andExpect(jsonPath("$.lines[0].effectiveInternalUnitCost").value(0.0135));
+
+        // Update PO header discount to 5% -> total = 150 - 7.50 = 142.50 -> effective/reel = 71.25 -> 71.25 / 5000 = 0.014250
+        mockMvc.perform(patch("/api/v1/purchase-orders/" + poId + "/discount")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenant.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "discountType", "PERCENT",
+                                "discountValue", new BigDecimal("5")
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalAmount").value(142.5))
+                .andExpect(jsonPath("$.lines[0].effectiveInternalUnitCost").value(0.01425));
+
+        // Place & receive 1 pack -> StockItem.purchasePrice must be 0.014250
+        mockMvc.perform(post("/api/v1/purchase-orders/" + poId + "/place")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenant.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/purchase-orders/" + poId + "/receive")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenant.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lines", List.of(Map.of(
+                                        "lineItemId", lineId,
+                                        "quantityPacks", 1,
+                                        "locationId", binId
+                                ))
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.createdStockItems[0].purchasePrice").value(0.01425));
+
+        // Editing PO order discount after partial receipt must fail with 409 Conflict
+        mockMvc.perform(patch("/api/v1/purchase-orders/" + poId + "/discount")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenant.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "discountType", "NONE",
+                                "discountValue", 0
+                        ))))
+                .andExpect(status().isConflict());
     }
 
     private UUID createPart(String ipn, String name) throws Exception {

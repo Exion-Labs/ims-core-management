@@ -15,6 +15,7 @@ import com.ims.purchasing.domain.model.PurchaseOrderLineItem;
 import com.ims.purchasing.infrastructure.persistence.PurchaseOrderExtraLineRepository;
 import com.ims.purchasing.infrastructure.persistence.PurchaseOrderLineItemRepository;
 import com.ims.purchasing.infrastructure.persistence.PurchaseOrderRepository;
+import com.ims.shared.OrderDiscountCalculator;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
 import com.ims.shared.exception.ResourceNotFoundException;
@@ -22,6 +23,7 @@ import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
 import com.ims.stock.spi.StockReadPort;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -67,6 +69,12 @@ public class PurchaseOrderService {
             BigDecimal packQuantity,
             BigDecimal internalQuantityTotal,
             BigDecimal unitPrice,
+            BigDecimal discountPercent,
+            BigDecimal grossLineTotal,
+            BigDecimal lineDiscountAmount,
+            BigDecimal netUnitPrice,
+            BigDecimal effectiveUnitPrice,
+            BigDecimal effectiveInternalUnitCost,
             String currency,
             BigDecimal lineTotal,
             BigDecimal lineTotalInBase,
@@ -99,6 +107,14 @@ public class PurchaseOrderService {
             String status,
             String currency,
             String tenantBaseCurrency,
+            BigDecimal grossSubtotal,
+            BigDecimal lineDiscountTotal,
+            BigDecimal subtotal,
+            String discountType,
+            BigDecimal discountValue,
+            BigDecimal orderDiscountAmount,
+            BigDecimal extraLinesTotal,
+            BigDecimal totalDiscountAmount,
             BigDecimal totalAmount,
             BigDecimal totalAmountInBase,
             UUID destinationLocationId,
@@ -120,7 +136,11 @@ public class PurchaseOrderService {
             @Size(min = 3, max = 3) String currency,
             UUID destinationLocationId,
             LocalDate targetDate,
-            String notes
+            String notes,
+            @Size(max = 16) String discountType,
+            @PositiveOrZero(message = "discountValue must be >= 0")
+            @Digits(integer = 13, fraction = 6)
+            BigDecimal discountValue
     ) {}
 
     public record AddLineItemCommand(
@@ -132,10 +152,36 @@ public class PurchaseOrderService {
             @PositiveOrZero(message = "unitPrice must be >= 0")
             @Digits(integer = 13, fraction = 6)
             BigDecimal unitPrice,
+            @PositiveOrZero(message = "discountPercent must be >= 0")
+            @DecimalMax(value = "100", message = "discountPercent must be <= 100")
+            @Digits(integer = 3, fraction = 4)
+            BigDecimal discountPercent,
             UUID destinationLocationId,
             LocalDate targetDate,
             @Size(max = 120) String reference,
             @Size(max = 500) String notes
+    ) {}
+
+    public record UpdateLineItemCommand(
+            @NotNull(message = "quantity is required")
+            @Positive(message = "quantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
+            BigDecimal quantity,
+            @PositiveOrZero(message = "unitPrice must be >= 0")
+            @Digits(integer = 13, fraction = 6)
+            BigDecimal unitPrice,
+            @PositiveOrZero(message = "discountPercent must be >= 0")
+            @DecimalMax(value = "100", message = "discountPercent must be <= 100")
+            @Digits(integer = 3, fraction = 4)
+            BigDecimal discountPercent,
+            @Size(max = 500) String notes
+    ) {}
+
+    public record UpdateOrderDiscountCommand(
+            @Size(max = 16) String discountType,
+            @PositiveOrZero(message = "discountValue must be >= 0")
+            @Digits(integer = 13, fraction = 6)
+            BigDecimal discountValue
     ) {}
 
     public record AddExtraLineCommand(
@@ -309,6 +355,9 @@ public class PurchaseOrderService {
             entitlementFacade.requireFeature(Feature.MULTI_CURRENCY);
         }
 
+        OrderDiscountCalculator.NormalizedHeaderDiscount headerDiscount =
+                OrderDiscountCalculator.normalizeHeaderDiscount(cmd.discountType(), cmd.discountValue());
+
         PurchaseOrder po = new PurchaseOrder();
         po.setReference(sequenceService.nextReference("PO"));
         po.setSupplierId(supplier.id());
@@ -316,6 +365,8 @@ public class PurchaseOrderService {
         po.setSupplierReference(cmd.supplierReference());
         po.setStatus(PurchaseOrder.Status.PENDING.name());
         po.setCurrency(currency);
+        po.setDiscountType(headerDiscount.type().name());
+        po.setDiscountValue(headerDiscount.value());
         po.setDestinationLocationId(cmd.destinationLocationId());
         po.setTargetDate(cmd.targetDate());
         po.setNotes(cmd.notes());
@@ -357,6 +408,8 @@ public class PurchaseOrderService {
                     .orElse(BigDecimal.ZERO);
         }
 
+        BigDecimal discountPct = OrderDiscountCalculator.normalizeDiscountPercent(cmd.discountPercent());
+
         PurchaseOrderLineItem line = new PurchaseOrderLineItem();
         line.setPurchaseOrderId(po.getId());
         line.setSupplierPartId(sp.id());
@@ -365,6 +418,7 @@ public class PurchaseOrderService {
         line.setReceived(BigDecimal.ZERO);
         line.setPackQuantity(sp.packQuantity());
         line.setUnitPrice(unitPrice);
+        line.setDiscountPercent(discountPct);
         line.setCurrency(po.getCurrency());
         line.setDestinationLocationId(cmd.destinationLocationId() != null ? cmd.destinationLocationId() : po.getDestinationLocationId());
         line.setTargetDate(cmd.targetDate() != null ? cmd.targetDate() : po.getTargetDate());
@@ -378,6 +432,101 @@ public class PurchaseOrderService {
         }
 
         return toPurchaseOrderView(po);
+    }
+
+    @Transactional
+    public PurchaseOrderView updateLineItem(UUID poId, UUID lineId, UpdateLineItemCommand cmd) {
+        PurchaseOrder po = requirePoForUpdate(poId);
+        if (PurchaseOrder.Status.COMPLETE.name().equals(po.getStatus())
+                || PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())) {
+            throw new ConflictException("Cannot update line items on a completed or cancelled PO");
+        }
+        PurchaseOrderLineItem line = lineRepository.findByIdAndPurchaseOrderIdForUpdate(lineId, poId)
+                .orElseThrow(() -> new ResourceNotFoundException("PO line item not found"));
+        if (line.getReceived().compareTo(BigDecimal.ZERO) > 0) {
+            throw new ConflictException("Cannot edit a PO line item that has already received stock");
+        }
+        if (cmd.quantity() == null || cmd.quantity().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new ValidationException("Order quantity (packs) must be positive");
+        }
+
+        BigDecimal oldQty = line.getQuantity();
+        BigDecimal unitPrice = cmd.unitPrice();
+        if (unitPrice == null) {
+            Optional<PartnerReadPort.SupplierPriceBreakSummary> best =
+                    partnerReadPort.resolveBestPriceBreak(line.getSupplierPartId(), cmd.quantity());
+            unitPrice = best.map(pb -> currencyConversionPort.convert(pb.unitPrice(), pb.currency(), po.getCurrency()))
+                    .orElse(BigDecimal.ZERO);
+        }
+        BigDecimal discountPct = OrderDiscountCalculator.normalizeDiscountPercent(cmd.discountPercent());
+
+        line.setQuantity(cmd.quantity());
+        line.setUnitPrice(unitPrice);
+        line.setDiscountPercent(discountPct);
+        if (cmd.notes() != null) {
+            line.setNotes(cmd.notes());
+        }
+        lineRepository.saveAndFlush(line);
+
+        List<PurchaseOrderLineItem> allLines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+        var breakdown = computeBreakdown(po, allLines);
+        OrderDiscountCalculator.validateFixedDiscountWithinSubtotal(
+                breakdown.discountType(),
+                breakdown.discountValue(),
+                breakdown.subtotal(),
+                !allLines.isEmpty()
+        );
+
+        if (PurchaseOrder.Status.PLACED.name().equals(po.getStatus())
+                || PurchaseOrder.Status.IN_PROGRESS.name().equals(po.getStatus())) {
+            BigDecimal qtyDelta = cmd.quantity().subtract(oldQty);
+            if (qtyDelta.compareTo(BigDecimal.ZERO) != 0) {
+                stockOperationsPort.adjustOnOrderDelta(line.getPartId(), qtyDelta.multiply(line.getPackQuantity()));
+            }
+        }
+
+        return toPurchaseOrderView(po);
+    }
+
+    @Transactional
+    public PurchaseOrderView updateOrderDiscount(UUID poId, UpdateOrderDiscountCommand cmd) {
+        PurchaseOrder po = requirePoForUpdate(poId);
+        if (PurchaseOrder.Status.COMPLETE.name().equals(po.getStatus())
+                || PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())) {
+            throw new ConflictException("Cannot update discount on a completed or cancelled PO");
+        }
+        List<PurchaseOrderLineItem> allLines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+        boolean anyReceived = allLines.stream().anyMatch(l -> l.getReceived().compareTo(BigDecimal.ZERO) > 0);
+        if (anyReceived) {
+            throw new ConflictException("Cannot change order discount after stock has been received");
+        }
+
+        OrderDiscountCalculator.NormalizedHeaderDiscount header =
+                OrderDiscountCalculator.normalizeHeaderDiscount(cmd.discountType(), cmd.discountValue());
+        var breakdown = OrderDiscountCalculator.compute(
+                toLineInputs(allLines),
+                header.type().name(),
+                header.value()
+        );
+        OrderDiscountCalculator.validateFixedDiscountWithinSubtotal(
+                header.type(),
+                header.value(),
+                breakdown.subtotal(),
+                !allLines.isEmpty()
+        );
+
+        String oldType = po.getDiscountType();
+        BigDecimal oldVal = po.getDiscountValue();
+        po.setDiscountType(header.type().name());
+        po.setDiscountValue(header.value());
+        PurchaseOrder saved = poRepository.saveAndFlush(po);
+
+        auditService.record("PurchaseOrder", saved.getId(), "DISCOUNT_UPDATE",
+                Map.of(
+                        "discountType", Map.of("from", oldType, "to", saved.getDiscountType()),
+                        "discountValue", Map.of("from", oldVal, "to", saved.getDiscountValue())
+                ), null);
+        return toPurchaseOrderView(saved);
     }
 
     @Transactional
@@ -499,6 +648,9 @@ public class PurchaseOrderService {
             throw new ValidationException("At least one receive line request is required");
         }
 
+        List<PurchaseOrderLineItem> poLinesBeforeReceive = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+        var receiveBreakdown = computeBreakdown(po, poLinesBeforeReceive);
+
         List<StockReadPort.StockItemView> createdStock = new ArrayList<>();
 
         for (ReceiveLineRequest req : requests) {
@@ -518,10 +670,15 @@ public class PurchaseOrderService {
                 throw new ValidationException("Destination locationId is required for receiving");
             }
 
+            var lineBreakdown = receiveBreakdown.linesByKey().get(line.getId());
+            BigDecimal effectiveUnitPrice = lineBreakdown != null && lineBreakdown.effectiveUnitPrice() != null
+                    ? lineBreakdown.effectiveUnitPrice()
+                    : line.getUnitPrice();
+
             BigDecimal internalQty = req.quantityPacks().multiply(line.getPackQuantity());
             BigDecimal internalUnitCost = line.getPackQuantity().compareTo(BigDecimal.ZERO) > 0
-                    ? line.getUnitPrice().divide(line.getPackQuantity(), 4, RoundingMode.HALF_UP)
-                    : line.getUnitPrice();
+                    ? effectiveUnitPrice.divide(line.getPackQuantity(), 6, RoundingMode.HALF_UP)
+                    : effectiveUnitPrice.setScale(6, RoundingMode.HALF_UP);
 
             if (req.serialNumbers() != null && !req.serialNumbers().isEmpty()) {
                 if (BigDecimal.valueOf(req.serialNumbers().size()).compareTo(internalQty) != 0) {
@@ -575,13 +732,31 @@ public class PurchaseOrderService {
         PurchaseOrderView po = getPurchaseOrder(poId);
         StringBuilder rowsHtml = new StringBuilder();
         for (PurchaseOrderLineView line : po.lines()) {
+            String discLabel = line.discountPercent() != null && line.discountPercent().compareTo(BigDecimal.ZERO) > 0
+                    ? line.discountPercent().stripTrailingZeros().toPlainString() + "%"
+                    : "—";
             rowsHtml.append("<tr>")
                     .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;font-family:monospace'>").append(escapeHtml(line.supplierSku())).append("</td>")
                     .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7'>").append(escapeHtml(line.partIpn())).append(" — ").append(escapeHtml(line.partName())).append("</td>")
                     .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right'>").append(line.quantity()).append(" (×").append(line.packQuantity()).append(" ").append(escapeHtml(line.partUnit())).append(")</td>")
                     .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right'>").append(line.unitPrice()).append(" ").append(escapeHtml(line.currency())).append("</td>")
+                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right'>").append(discLabel).append("</td>")
                     .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right;font-weight:600'>").append(line.lineTotal()).append(" ").append(escapeHtml(line.currency())).append("</td>")
                     .append("</tr>");
+        }
+        StringBuilder summaryRows = new StringBuilder();
+        summaryRows.append("<div>Subtotal: <strong>").append(po.subtotal()).append(" ").append(escapeHtml(po.currency())).append("</strong></div>");
+        if (po.lineDiscountTotal() != null && po.lineDiscountTotal().compareTo(BigDecimal.ZERO) > 0) {
+            summaryRows.append("<div style='color:#15803d'>Line Discounts: -").append(po.lineDiscountTotal()).append(" ").append(escapeHtml(po.currency())).append("</div>");
+        }
+        if (po.orderDiscountAmount() != null && po.orderDiscountAmount().compareTo(BigDecimal.ZERO) > 0) {
+            String label = "PERCENT".equals(po.discountType())
+                    ? "Order Discount (" + po.discountValue().stripTrailingZeros().toPlainString() + "%)"
+                    : "Order Discount";
+            summaryRows.append("<div style='color:#15803d'>").append(label).append(": -").append(po.orderDiscountAmount()).append(" ").append(escapeHtml(po.currency())).append("</div>");
+        }
+        if (po.extraLinesTotal() != null && po.extraLinesTotal().compareTo(BigDecimal.ZERO) > 0) {
+            summaryRows.append("<div>Extra Charges: +").append(po.extraLinesTotal()).append(" ").append(escapeHtml(po.currency())).append("</div>");
         }
         return """
                 <!DOCTYPE html>
@@ -605,13 +780,17 @@ public class PurchaseOrderService {
                         <th style="padding:8px;border-bottom:1px solid #e4e4e7">Part</th>
                         <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Qty (Packs)</th>
                         <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Unit Price</th>
+                        <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Disc %%</th>
                         <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Line Total</th>
                       </tr>
                     </thead>
                     <tbody>%s</tbody>
                   </table>
-                  <div style="margin-top:24px;text-align:right;font-size:16px">
-                    Total: <strong>%s %s</strong> (≈ %s %s)
+                  <div style="margin-top:20px;text-align:right;font-size:13px;line-height:1.7">
+                    %s
+                    <div style="margin-top:8px;font-size:16px;border-top:2px solid #18181B;padding-top:8px">
+                      Total: <strong>%s %s</strong> (≈ %s %s)
+                    </div>
                   </div>
                 </body></html>
                 """.formatted(
@@ -622,6 +801,7 @@ public class PurchaseOrderService {
                 escapeHtml(po.currency()),
                 po.issueDate() != null ? po.issueDate().toString() : "Draft",
                 rowsHtml.toString(),
+                summaryRows.toString(),
                 po.totalAmount(),
                 escapeHtml(po.currency()),
                 po.totalAmountInBase(),
@@ -689,8 +869,8 @@ public class PurchaseOrderService {
                 ? locsById.get(po.getDestinationLocationId()).pathString()
                 : null;
 
+        var breakdown = computeBreakdown(po, lines);
         List<PurchaseOrderLineView> lineViews = new ArrayList<>();
-        BigDecimal total = BigDecimal.ZERO;
 
         for (PurchaseOrderLineItem l : lines) {
             CatalogReadPort.PartSummary part = partsById.get(l.getPartId());
@@ -698,9 +878,12 @@ public class PurchaseOrderService {
             String lineLocPath = l.getDestinationLocationId() != null && locsById.containsKey(l.getDestinationLocationId())
                     ? locsById.get(l.getDestinationLocationId()).pathString()
                     : null;
-            BigDecimal lineTotal = l.getQuantity().multiply(l.getUnitPrice()).setScale(4, RoundingMode.HALF_UP);
+            var lb = breakdown.linesByKey().get(l.getId());
+            BigDecimal lineTotal = lb.lineTotal();
             BigDecimal lineTotalInBase = currencyConversionPort.convert(lineTotal, l.getCurrency(), baseCurrency);
-            total = total.add(lineTotal);
+            BigDecimal effInternalCost = l.getPackQuantity().compareTo(BigDecimal.ZERO) > 0
+                    ? lb.effectiveUnitPrice().divide(l.getPackQuantity(), 6, RoundingMode.HALF_UP)
+                    : lb.effectiveUnitPrice().setScale(6, RoundingMode.HALF_UP);
 
             lineViews.add(new PurchaseOrderLineView(
                     l.getId(),
@@ -717,6 +900,12 @@ public class PurchaseOrderService {
                     l.getPackQuantity(),
                     l.getQuantity().multiply(l.getPackQuantity()),
                     l.getUnitPrice(),
+                    lb.discountPercent(),
+                    lb.grossLineTotal(),
+                    lb.lineDiscountAmount(),
+                    lb.netUnitPrice(),
+                    lb.effectiveUnitPrice(),
+                    effInternalCost,
                     l.getCurrency(),
                     lineTotal,
                     lineTotalInBase,
@@ -730,9 +919,10 @@ public class PurchaseOrderService {
         }
 
         List<PurchaseOrderExtraLineView> extraViews = new ArrayList<>();
+        BigDecimal extraLinesTotal = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
         for (PurchaseOrderExtraLine ex : extrasByPo.getOrDefault(po.getId(), List.of())) {
             BigDecimal exTotal = ex.getQuantity().multiply(ex.getUnitPrice()).setScale(4, RoundingMode.HALF_UP);
-            total = total.add(exTotal);
+            extraLinesTotal = extraLinesTotal.add(exTotal);
             extraViews.add(new PurchaseOrderExtraLineView(
                     ex.getId(),
                     ex.getPurchaseOrderId(),
@@ -745,6 +935,7 @@ public class PurchaseOrderService {
             ));
         }
 
+        BigDecimal total = breakdown.netMerchandiseTotal().add(extraLinesTotal).setScale(4, RoundingMode.HALF_UP);
         BigDecimal totalInBase = currencyConversionPort.convert(total, po.getCurrency(), baseCurrency);
 
         return new PurchaseOrderView(
@@ -757,6 +948,14 @@ public class PurchaseOrderService {
                 po.getStatus(),
                 po.getCurrency(),
                 baseCurrency,
+                breakdown.grossSubtotal(),
+                breakdown.lineDiscountTotal(),
+                breakdown.subtotal(),
+                breakdown.discountType().name(),
+                breakdown.discountValue(),
+                breakdown.orderDiscountAmount(),
+                extraLinesTotal,
+                breakdown.totalDiscountAmount(),
                 total,
                 totalInBase,
                 po.getDestinationLocationId(),
@@ -770,6 +969,28 @@ public class PurchaseOrderService {
                 po.getCreatedAt(),
                 po.getUpdatedAt()
         );
+    }
+
+    private static OrderDiscountCalculator.OrderBreakdown<UUID> computeBreakdown(
+            PurchaseOrder po,
+            List<PurchaseOrderLineItem> lines
+    ) {
+        return OrderDiscountCalculator.compute(
+                toLineInputs(lines),
+                po.getDiscountType(),
+                po.getDiscountValue()
+        );
+    }
+
+    private static List<OrderDiscountCalculator.LineInput<UUID>> toLineInputs(List<PurchaseOrderLineItem> lines) {
+        return lines.stream()
+                .map(l -> new OrderDiscountCalculator.LineInput<>(
+                        l.getId(),
+                        l.getQuantity(),
+                        l.getUnitPrice(),
+                        l.getDiscountPercent()
+                ))
+                .toList();
     }
 
     private static String escapeHtml(String s) {
