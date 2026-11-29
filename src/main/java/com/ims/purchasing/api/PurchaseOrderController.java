@@ -15,8 +15,10 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -81,6 +83,25 @@ public class PurchaseOrderController {
             @Valid @RequestBody PurchaseOrderService.AddLineItemCommand command
     ) {
         return purchaseOrderService.addLineItem(id, command);
+    }
+
+    @PutMapping("/{id}/lines/{lineId}")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public PurchaseOrderService.PurchaseOrderView updateLineItem(
+            @PathVariable UUID id,
+            @PathVariable UUID lineId,
+            @Valid @RequestBody PurchaseOrderService.UpdateLineItemCommand command
+    ) {
+        return purchaseOrderService.updateLineItem(id, lineId, command);
+    }
+
+    @PatchMapping("/{id}/discount")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public PurchaseOrderService.PurchaseOrderView updateOrderDiscount(
+            @PathVariable UUID id,
+            @Valid @RequestBody PurchaseOrderService.UpdateOrderDiscountCommand command
+    ) {
+        return purchaseOrderService.updateOrderDiscount(id, command);
     }
 
     @DeleteMapping("/{id}/lines/{lineId}")

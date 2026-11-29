@@ -59,7 +59,7 @@ public class StockItem extends VersionedTenantEntity {
     @Column(name = "expiry_date")
     private LocalDate expiryDate;
 
-    @Column(name = "purchase_price", precision = 19, scale = 4)
+    @Column(name = "purchase_price", precision = 19, scale = 6)
     private BigDecimal purchasePrice;
 
     @Column(name = "currency", length = 3)

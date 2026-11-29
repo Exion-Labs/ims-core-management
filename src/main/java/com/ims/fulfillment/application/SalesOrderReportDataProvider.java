@@ -30,6 +30,13 @@ public class SalesOrderReportDataProvider implements ReportDataProvider {
         model.put("customerName", so.customerName());
         model.put("status", so.status());
         model.put("currency", so.currency());
+        model.put("subtotal", so.subtotal());
+        model.put("lineDiscountTotal", so.lineDiscountTotal());
+        model.put("discountType", so.discountType());
+        model.put("discountValue", so.discountValue());
+        model.put("orderDiscountAmount", so.orderDiscountAmount());
+        model.put("totalDiscountAmount", so.totalDiscountAmount());
+        model.put("totalAmount", so.totalAmount());
         return model;
     }
 }

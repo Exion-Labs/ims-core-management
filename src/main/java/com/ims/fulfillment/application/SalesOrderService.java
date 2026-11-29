@@ -14,13 +14,17 @@ import com.ims.fulfillment.infrastructure.persistence.SalesOrderAllocationReposi
 import com.ims.fulfillment.infrastructure.persistence.SalesOrderLineItemRepository;
 import com.ims.fulfillment.infrastructure.persistence.SalesOrderRepository;
 import com.ims.fulfillment.infrastructure.persistence.SalesOrderShipmentRepository;
+import com.ims.partner.spi.CurrencyConversionPort;
 import com.ims.partner.spi.PartnerReadPort;
+import com.ims.shared.OrderDiscountCalculator;
 import com.ims.shared.exception.BusinessRuleException;
+import com.ims.shared.exception.ConflictException;
 import com.ims.shared.exception.ResourceNotFoundException;
 import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
 import com.ims.stock.spi.StockReadPort;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -33,9 +37,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -71,6 +77,12 @@ public class SalesOrderService {
             BigDecimal allocated,
             BigDecimal salePrice,
             String salePriceCurrency,
+            BigDecimal discountPercent,
+            BigDecimal grossLineTotal,
+            BigDecimal lineDiscountAmount,
+            BigDecimal netSalePrice,
+            BigDecimal lineTotal,
+            BigDecimal effectiveUnitPrice,
             String reference,
             List<SalesOrderAllocationView> allocations
     ) {}
@@ -97,6 +109,16 @@ public class SalesOrderService {
             String description,
             String status,
             String currency,
+            String tenantBaseCurrency,
+            BigDecimal grossSubtotal,
+            BigDecimal lineDiscountTotal,
+            BigDecimal subtotal,
+            String discountType,
+            BigDecimal discountValue,
+            BigDecimal orderDiscountAmount,
+            BigDecimal totalDiscountAmount,
+            BigDecimal totalAmount,
+            BigDecimal totalAmountInBase,
             LocalDate orderDate,
             LocalDate targetDate,
             LocalDate shipmentDate,
@@ -113,7 +135,11 @@ public class SalesOrderService {
             @Size(max = 500) String description,
             @Size(min = 3, max = 3) String currency,
             LocalDate targetDate,
-            String notes
+            String notes,
+            @Size(max = 16) String discountType,
+            @PositiveOrZero(message = "discountValue must be >= 0")
+            @Digits(integer = 13, fraction = 6)
+            BigDecimal discountValue
     ) {}
 
     public record AddSalesOrderLineCommand(
@@ -126,6 +152,10 @@ public class SalesOrderService {
             @Digits(integer = 13, fraction = 6)
             BigDecimal salePrice,
             @Size(min = 3, max = 3) String salePriceCurrency,
+            @PositiveOrZero(message = "discountPercent must be >= 0")
+            @DecimalMax(value = "100", message = "discountPercent must be <= 100")
+            @Digits(integer = 3, fraction = 4)
+            BigDecimal discountPercent,
             @Size(max = 128) String reference,
             String notes
     ) {}
@@ -138,7 +168,18 @@ public class SalesOrderService {
             @PositiveOrZero(message = "salePrice must be >= 0")
             @Digits(integer = 13, fraction = 6)
             BigDecimal salePrice,
+            @PositiveOrZero(message = "discountPercent must be >= 0")
+            @DecimalMax(value = "100", message = "discountPercent must be <= 100")
+            @Digits(integer = 3, fraction = 4)
+            BigDecimal discountPercent,
             String notes
+    ) {}
+
+    public record UpdateSalesOrderDiscountCommand(
+            @Size(max = 16) String discountType,
+            @PositiveOrZero(message = "discountValue must be >= 0")
+            @Digits(integer = 13, fraction = 6)
+            BigDecimal discountValue
     ) {}
 
     public record CreateShipmentCommand(
@@ -169,6 +210,7 @@ public class SalesOrderService {
     private final SalesOrderShipmentRepository shipmentRepository;
     private final SalesOrderAllocationRepository allocationRepository;
     private final PartnerReadPort partnerReadPort;
+    private final CurrencyConversionPort currencyConversionPort;
     private final CatalogReadPort catalogReadPort;
     private final StockReadPort stockReadPort;
     private final StockOperationsPort stockOperationsPort;
@@ -182,6 +224,7 @@ public class SalesOrderService {
             SalesOrderShipmentRepository shipmentRepository,
             SalesOrderAllocationRepository allocationRepository,
             PartnerReadPort partnerReadPort,
+            CurrencyConversionPort currencyConversionPort,
             CatalogReadPort catalogReadPort,
             StockReadPort stockReadPort,
             StockOperationsPort stockOperationsPort,
@@ -194,6 +237,7 @@ public class SalesOrderService {
         this.shipmentRepository = shipmentRepository;
         this.allocationRepository = allocationRepository;
         this.partnerReadPort = partnerReadPort;
+        this.currencyConversionPort = currencyConversionPort;
         this.catalogReadPort = catalogReadPort;
         this.stockReadPort = stockReadPort;
         this.stockOperationsPort = stockOperationsPort;
@@ -224,15 +268,22 @@ public class SalesOrderService {
         };
         Page<SalesOrder> page = salesOrderRepository.findAll(spec, pageable);
         List<SalesOrder> content = page.getContent();
+        String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
         if (content.isEmpty()) {
-            return page.map(so -> toView(so, false, Map.of()));
+            return page.map(so -> toView(so, false, Map.of(), Map.of(), baseCurrency));
         }
         Set<UUID> customerIds = new HashSet<>();
+        Set<UUID> soIds = new HashSet<>();
         for (SalesOrder so : content) {
+            soIds.add(so.getId());
             if (so.getCustomerId() != null) customerIds.add(so.getCustomerId());
         }
+        Map<UUID, List<SalesOrderLineItem>> linesBySo = new HashMap<>();
+        for (SalesOrderLineItem l : lineItemRepository.findBySalesOrderIdInOrderByCreatedAtAsc(soIds)) {
+            linesBySo.computeIfAbsent(l.getSalesOrderId(), k -> new ArrayList<>()).add(l);
+        }
         Map<UUID, PartnerReadPort.CompanySummary> customersById = partnerReadPort.getCompanySummaries(customerIds);
-        return page.map(so -> toView(so, false, customersById));
+        return page.map(so -> toView(so, false, customersById, linesBySo, baseCurrency));
     }
 
     @Transactional(readOnly = true)
@@ -249,6 +300,9 @@ public class SalesOrderService {
         if (!customer.customer()) {
             throw new BusinessRuleException("Company is not marked as a customer");
         }
+        OrderDiscountCalculator.NormalizedHeaderDiscount headerDiscount =
+                OrderDiscountCalculator.normalizeHeaderDiscount(cmd.discountType(), cmd.discountValue());
+
         SalesOrder so = new SalesOrder();
         so.setReference(sequenceService.nextReference("SO"));
         so.setCustomerId(customer.id());
@@ -256,6 +310,8 @@ public class SalesOrderService {
         so.setDescription(cmd.description());
         so.setStatus("PENDING");
         so.setCurrency(cmd.currency() != null && !cmd.currency().isBlank() ? cmd.currency().toUpperCase(Locale.ROOT) : "USD");
+        so.setDiscountType(headerDiscount.type().name());
+        so.setDiscountValue(headerDiscount.value());
         so.setOrderDate(LocalDate.now());
         so.setTargetDate(cmd.targetDate());
         so.setNotes(cmd.notes());
@@ -278,12 +334,16 @@ public class SalesOrderService {
         if (!part.salable()) {
             throw new BusinessRuleException("Part is not marked as salable");
         }
+        BigDecimal discountPct = OrderDiscountCalculator.normalizeDiscountPercent(cmd.discountPercent());
         SalesOrderLineItem line = new SalesOrderLineItem();
         line.setSalesOrderId(so.getId());
         line.setPartId(part.id());
         line.setQuantity(cmd.quantity());
         line.setSalePrice(cmd.salePrice());
-        line.setSalePriceCurrency(cmd.salePriceCurrency() != null ? cmd.salePriceCurrency() : so.getCurrency());
+        line.setSalePriceCurrency(cmd.salePriceCurrency() != null && !cmd.salePriceCurrency().isBlank()
+                ? cmd.salePriceCurrency().trim().toUpperCase(Locale.ROOT)
+                : so.getCurrency());
+        line.setDiscountPercent(discountPct);
         line.setReference(cmd.reference());
         line.setNotes(cmd.notes());
         lineItemRepository.saveAndFlush(line);
@@ -314,11 +374,60 @@ public class SalesOrderService {
         }
         line.setQuantity(cmd.quantity());
         line.setSalePrice(cmd.salePrice());
+        line.setDiscountPercent(OrderDiscountCalculator.normalizeDiscountPercent(cmd.discountPercent()));
         if (cmd.notes() != null) {
             line.setNotes(cmd.notes());
         }
         lineItemRepository.saveAndFlush(line);
+
+        List<SalesOrderLineItem> allLines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        var breakdown = computeBreakdown(so, allLines);
+        OrderDiscountCalculator.validateFixedDiscountWithinSubtotal(
+                breakdown.discountType(),
+                breakdown.discountValue(),
+                breakdown.subtotal(),
+                !allLines.isEmpty()
+        );
         return toView(so, true);
+    }
+
+    @Transactional
+    public SalesOrderView updateOrderDiscount(UUID salesOrderId, UpdateSalesOrderDiscountCommand cmd) {
+        SalesOrder so = requireSalesOrder(salesOrderId);
+        if (!"PENDING".equals(so.getStatus()) && !"IN_PROGRESS".equals(so.getStatus())) {
+            throw new ConflictException("Cannot update discount on order in status " + so.getStatus());
+        }
+        List<SalesOrderLineItem> allLines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        boolean anyShipped = allLines.stream().anyMatch(l -> l.getShipped().compareTo(BigDecimal.ZERO) > 0);
+        if (anyShipped) {
+            throw new ConflictException("Cannot change order discount after items have been shipped");
+        }
+
+        OrderDiscountCalculator.NormalizedHeaderDiscount header =
+                OrderDiscountCalculator.normalizeHeaderDiscount(cmd.discountType(), cmd.discountValue());
+        var breakdown = OrderDiscountCalculator.compute(
+                toLineInputs(so, allLines),
+                header.type().name(),
+                header.value()
+        );
+        OrderDiscountCalculator.validateFixedDiscountWithinSubtotal(
+                header.type(),
+                header.value(),
+                breakdown.subtotal(),
+                !allLines.isEmpty()
+        );
+
+        String oldType = so.getDiscountType();
+        BigDecimal oldVal = so.getDiscountValue();
+        so.setDiscountType(header.type().name());
+        so.setDiscountValue(header.value());
+        SalesOrder saved = salesOrderRepository.saveAndFlush(so);
+        auditService.record("SalesOrder", saved.getId(), "DISCOUNT_UPDATE",
+                Map.of(
+                        "discountType", Map.of("from", oldType, "to", saved.getDiscountType()),
+                        "discountValue", Map.of("from", oldVal, "to", saved.getDiscountValue())
+                ), null);
+        return toView(saved, true);
     }
 
     @Transactional
@@ -539,16 +648,27 @@ public class SalesOrderService {
         Map<UUID, PartnerReadPort.CompanySummary> customers = so.getCustomerId() != null
                 ? partnerReadPort.getCompanySummaries(List.of(so.getCustomerId()))
                 : Map.of();
-        return toView(so, includeDetails, customers);
+        String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
+        return toView(so, includeDetails, customers, null, baseCurrency);
     }
 
-    private SalesOrderView toView(SalesOrder so, boolean includeDetails, Map<UUID, PartnerReadPort.CompanySummary> customersById) {
+    private SalesOrderView toView(
+            SalesOrder so,
+            boolean includeDetails,
+            Map<UUID, PartnerReadPort.CompanySummary> customersById,
+            Map<UUID, List<SalesOrderLineItem>> preloadedLinesBySo,
+            String baseCurrency
+    ) {
         PartnerReadPort.CompanySummary customer = Optional.ofNullable(customersById.get(so.getCustomerId()))
                 .orElseGet(() -> partnerReadPort.requireCompanySummary(so.getCustomerId()));
+        List<SalesOrderLineItem> lines = preloadedLinesBySo != null
+                ? preloadedLinesBySo.getOrDefault(so.getId(), List.of())
+                : lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        var breakdown = computeBreakdown(so, lines);
+
         List<SalesOrderLineView> lineViews = List.of();
         List<SalesOrderShipmentView> shipmentViews = List.of();
         if (includeDetails) {
-            List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
             Set<UUID> partIds = new HashSet<>();
             for (SalesOrderLineItem line : lines) {
                 partIds.add(line.getPartId());
@@ -571,6 +691,7 @@ public class SalesOrderService {
                 List<SalesOrderAllocationView> allocViews = allocs.stream()
                         .map(a -> toAllocationView(a, stockById.get(a.getStockItemId())))
                         .toList();
+                var lb = breakdown.linesByKey().get(line.getId());
                 return new SalesOrderLineView(
                         line.getId(),
                         line.getSalesOrderId(),
@@ -583,6 +704,12 @@ public class SalesOrderService {
                         allocated,
                         line.getSalePrice(),
                         line.getSalePriceCurrency(),
+                        lb.discountPercent(),
+                        lb.grossLineTotal(),
+                        lb.lineDiscountAmount(),
+                        lb.netUnitPrice(),
+                        lb.lineTotal(),
+                        lb.effectiveUnitPrice(),
                         line.getReference(),
                         allocViews
                 );
@@ -591,6 +718,9 @@ public class SalesOrderService {
                     .map(this::toShipmentView)
                     .toList();
         }
+        BigDecimal totalAmount = breakdown.netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+        BigDecimal totalAmountInBase = currencyConversionPort.convert(totalAmount, so.getCurrency(), baseCurrency);
+
         return new SalesOrderView(
                 so.getId(),
                 so.getReference(),
@@ -600,6 +730,16 @@ public class SalesOrderService {
                 so.getDescription(),
                 so.getStatus(),
                 so.getCurrency(),
+                baseCurrency,
+                breakdown.grossSubtotal(),
+                breakdown.lineDiscountTotal(),
+                breakdown.subtotal(),
+                breakdown.discountType().name(),
+                breakdown.discountValue(),
+                breakdown.orderDiscountAmount(),
+                breakdown.totalDiscountAmount(),
+                totalAmount,
+                totalAmountInBase,
                 so.getOrderDate(),
                 so.getTargetDate(),
                 so.getShipmentDate(),
@@ -609,6 +749,35 @@ public class SalesOrderService {
                 so.getCreatedAt(),
                 so.getUpdatedAt()
         );
+    }
+
+    private OrderDiscountCalculator.OrderBreakdown<UUID> computeBreakdown(SalesOrder so, List<SalesOrderLineItem> lines) {
+        return OrderDiscountCalculator.compute(
+                toLineInputs(so, lines),
+                so.getDiscountType(),
+                so.getDiscountValue()
+        );
+    }
+
+    private List<OrderDiscountCalculator.LineInput<UUID>> toLineInputs(SalesOrder so, List<SalesOrderLineItem> lines) {
+        return lines.stream().map(line -> {
+            BigDecimal normalizedPrice = line.getSalePrice();
+            if (normalizedPrice != null
+                    && line.getSalePriceCurrency() != null
+                    && !line.getSalePriceCurrency().equalsIgnoreCase(so.getCurrency())) {
+                normalizedPrice = currencyConversionPort.convert(
+                        normalizedPrice,
+                        line.getSalePriceCurrency(),
+                        so.getCurrency()
+                );
+            }
+            return new OrderDiscountCalculator.LineInput<>(
+                    line.getId(),
+                    line.getQuantity(),
+                    normalizedPrice,
+                    line.getDiscountPercent()
+            );
+        }).toList();
     }
 
     private SalesOrderShipmentView toShipmentView(SalesOrderShipment s) {
