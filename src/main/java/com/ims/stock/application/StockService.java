@@ -183,8 +183,13 @@ public class StockService {
     public record UpdateStockStatusCommand(
             @NotBlank(message = "status is required") @Size(max = 32) String status,
             UUID targetLocationId,
+            UUID locationId,
             @Size(max = 500) String notes
-    ) {}
+    ) {
+        public UUID resolvedLocationId() {
+            return targetLocationId != null ? targetLocationId : locationId;
+        }
+    }
 
     public record CreateTestTemplateCommand(
             @NotBlank(message = "testName is required") @Size(max = 150) String testName,

@@ -239,7 +239,7 @@ public class StockController {
             @PathVariable UUID id,
             @Valid @RequestBody StockService.UpdateStockStatusCommand command
     ) {
-        return stockService.updateStockStatus(id, command.status(), command.targetLocationId(), command.notes());
+        return stockService.updateStockStatus(id, command.status(), command.resolvedLocationId(), command.notes());
     }
 
     @GetMapping("/stock-items/{id}/tracking")

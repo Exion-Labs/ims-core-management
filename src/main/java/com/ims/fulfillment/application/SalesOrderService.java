@@ -302,13 +302,15 @@ public class SalesOrderService {
         if (cmd.quantity() == null || cmd.quantity().compareTo(BigDecimal.ZERO) <= 0) {
             throw new ValidationException("quantity must be > 0");
         }
-        if (line.getShipped().compareTo(BigDecimal.ZERO) > 0) {
-            throw new BusinessRuleException("Cannot edit a line that already has shipped items");
-        }
-        boolean hasAllocations = allocationRepository.findByLineItemIdOrderByCreatedAtAsc(line.getId()).stream()
-                .anyMatch(a -> !a.isShipped());
-        if (hasAllocations) {
-            throw new BusinessRuleException("Cannot edit a line with allocated stock; deallocate stock first");
+        BigDecimal allocated = allocationRepository.findByLineItemIdOrderByCreatedAtAsc(line.getId()).stream()
+                .filter(a -> !a.isShipped())
+                .map(SalesOrderAllocation::getQuantity)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal minAllowed = line.getShipped().add(allocated);
+        if (cmd.quantity().compareTo(minAllowed) < 0) {
+            throw new BusinessRuleException(
+                    "Cannot reduce quantity below already allocated/shipped amount (" + minAllowed + ")"
+            );
         }
         line.setQuantity(cmd.quantity());
         line.setSalePrice(cmd.salePrice());
