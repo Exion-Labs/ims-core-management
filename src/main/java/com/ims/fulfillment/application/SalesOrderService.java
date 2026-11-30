@@ -6,17 +6,27 @@ import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
+import com.ims.fulfillment.domain.model.CustomerPaymentReceipt;
+import com.ims.fulfillment.domain.model.ReturnOrder;
+import com.ims.fulfillment.domain.model.ReturnOrderSettlement;
 import com.ims.fulfillment.domain.model.SalesOrder;
 import com.ims.fulfillment.domain.model.SalesOrderAllocation;
 import com.ims.fulfillment.domain.model.SalesOrderLineItem;
+import com.ims.fulfillment.domain.model.SalesOrderPayment;
 import com.ims.fulfillment.domain.model.SalesOrderShipment;
+import com.ims.fulfillment.infrastructure.persistence.CustomerPaymentReceiptRepository;
+import com.ims.fulfillment.infrastructure.persistence.ReturnOrderRepository;
+import com.ims.fulfillment.infrastructure.persistence.ReturnOrderSettlementRepository;
 import com.ims.fulfillment.infrastructure.persistence.SalesOrderAllocationRepository;
 import com.ims.fulfillment.infrastructure.persistence.SalesOrderLineItemRepository;
+import com.ims.fulfillment.infrastructure.persistence.SalesOrderPaymentRepository;
 import com.ims.fulfillment.infrastructure.persistence.SalesOrderRepository;
 import com.ims.fulfillment.infrastructure.persistence.SalesOrderShipmentRepository;
 import com.ims.partner.spi.CurrencyConversionPort;
 import com.ims.partner.spi.PartnerReadPort;
+import com.ims.shared.HtmlDocumentBuilder;
 import com.ims.shared.OrderDiscountCalculator;
+import com.ims.shared.PaymentTermsUtils;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
 import com.ims.shared.exception.ResourceNotFoundException;
@@ -24,8 +34,12 @@ import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
 import com.ims.stock.spi.StockReadPort;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
@@ -41,18 +55,28 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Optional;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
 @Service
 @RequiresFeature(Feature.SALES)
 public class SalesOrderService {
+
+    private static final Set<String> DIRECT_PAYMENT_METHODS = Set.of(
+            "CASH", "CARD", "BANK_TRANSFER", "CHECK", "OTHER"
+    );
+    private static final Set<String> ALL_PAYMENT_METHODS = Set.of(
+            "CASH", "CARD", "BANK_TRANSFER", "CHECK", "STORE_CREDIT", "CUSTOMER_ADVANCE", "AUTO_CREDIT", "OTHER"
+    );
 
     public record SalesOrderAllocationView(
             UUID id,
@@ -100,6 +124,24 @@ public class SalesOrderService {
             boolean shipped
     ) {}
 
+    public record SalesOrderPaymentView(
+            UUID id,
+            UUID salesOrderId,
+            BigDecimal amount,
+            String currency,
+            String paymentMethod,
+            UUID customerReceiptId,
+            String receiptNumber,
+            UUID sourceRmaSettlementId,
+            String sourceRmaReference,
+            String reference,
+            Instant paidAt,
+            String notes,
+            boolean voided,
+            Instant voidedAt,
+            String voidReason
+    ) {}
+
     public record SalesOrderView(
             UUID id,
             String reference,
@@ -119,14 +161,155 @@ public class SalesOrderService {
             BigDecimal totalDiscountAmount,
             BigDecimal totalAmount,
             BigDecimal totalAmountInBase,
+            String paymentStatus,
+            String paymentTerms,
+            LocalDate dueDate,
+            boolean overdue,
+            long daysOverdue,
+            BigDecimal paidAmount,
+            BigDecimal appliedRmaOffsetAmount,
+            BigDecimal creditsAppliedAmount,
+            BigDecimal balanceDue,
+            BigDecimal balanceDueInBase,
             LocalDate orderDate,
             LocalDate targetDate,
             LocalDate shipmentDate,
             String notes,
             List<SalesOrderLineView> lines,
             List<SalesOrderShipmentView> shipments,
+            List<SalesOrderPaymentView> payments,
             Instant createdAt,
             Instant updatedAt
+    ) {}
+
+    public record ReceiptAllocationView(
+            UUID salesOrderPaymentId,
+            UUID salesOrderId,
+            String salesOrderReference,
+            BigDecimal amount,
+            boolean voided
+    ) {}
+
+    public record CustomerPaymentReceiptView(
+            UUID id,
+            String receiptNumber,
+            UUID customerId,
+            String customerName,
+            BigDecimal amount,
+            BigDecimal unappliedAmount,
+            String currency,
+            String paymentMethod,
+            String reference,
+            Instant receivedAt,
+            String notes,
+            boolean voided,
+            Instant voidedAt,
+            String voidReason,
+            List<ReceiptAllocationView> allocations
+    ) {}
+
+    public record AvailableCustomerCreditItem(
+            String sourceType,
+            UUID sourceId,
+            String reference,
+            String currency,
+            BigDecimal remainingAmount,
+            BigDecimal remainingAmountInCustomerCurrency,
+            Instant issuedAt
+    ) {}
+
+    public record CustomerFinancialSummaryView(
+            UUID customerId,
+            String customerName,
+            String defaultCurrency,
+            String tenantBaseCurrency,
+            String defaultPaymentTerms,
+            BigDecimal creditLimit,
+            boolean creditHold,
+            String creditHoldReason,
+            BigDecimal openReceivableInCustomerCurrency,
+            BigDecimal overdueReceivableInCustomerCurrency,
+            BigDecimal openReceivableInBase,
+            BigDecimal overdueReceivableInBase,
+            BigDecimal availableStoreCreditInCustomerCurrency,
+            BigDecimal unappliedReceiptAdvanceInCustomerCurrency,
+            BigDecimal totalAvailableCreditInCustomerCurrency,
+            BigDecimal netExposureInCustomerCurrency,
+            BigDecimal remainingCreditHeadroom,
+            boolean creditLimitExceeded,
+            long openOrderCount,
+            long overdueOrderCount,
+            BigDecimal currentBucket,
+            BigDecimal days1To30Bucket,
+            BigDecimal days31To60Bucket,
+            BigDecimal days61PlusBucket,
+            List<AvailableCustomerCreditItem> availableCredits
+    ) {}
+
+    public record CustomerReceivableAgingRow(
+            UUID customerId,
+            String customerName,
+            String customerCode,
+            String defaultCurrency,
+            BigDecimal openReceivableInBase,
+            BigDecimal currentInBase,
+            BigDecimal days1To30InBase,
+            BigDecimal days31To60InBase,
+            BigDecimal days61PlusInBase,
+            BigDecimal availableCreditInBase,
+            BigDecimal netExposureInBase,
+            BigDecimal creditLimitInBase,
+            boolean creditHold,
+            boolean creditLimitExceeded,
+            long openOrderCount,
+            long overdueOrderCount
+    ) {}
+
+    public record ReceivablesOverviewResponse(
+            String tenantBaseCurrency,
+            BigDecimal totalOpenReceivableInBase,
+            BigDecimal totalCurrentInBase,
+            BigDecimal totalDays1To30InBase,
+            BigDecimal totalDays31To60InBase,
+            BigDecimal totalDays61PlusInBase,
+            BigDecimal totalAvailableCreditInBase,
+            long customersWithBalanceCount,
+            long overdueCustomerCount,
+            List<CustomerReceivableAgingRow> rows
+    ) {}
+
+    public record StatementInvoiceLine(
+            UUID salesOrderId,
+            String reference,
+            LocalDate orderDate,
+            LocalDate dueDate,
+            long daysOverdue,
+            String paymentTerms,
+            String paymentStatus,
+            BigDecimal totalAmount,
+            BigDecimal paidOrCreditedAmount,
+            BigDecimal balanceDue
+    ) {}
+
+    public record CustomerStatementView(
+            UUID customerId,
+            String customerName,
+            String customerCode,
+            String currency,
+            LocalDate asOfDate,
+            BigDecimal totalInvoicedOpen,
+            BigDecimal totalPaidOnOpen,
+            BigDecimal totalOpenReceivable,
+            BigDecimal currentBucket,
+            BigDecimal days1To30Bucket,
+            BigDecimal days31To60Bucket,
+            BigDecimal days61PlusBucket,
+            BigDecimal availableStoreCredit,
+            BigDecimal unappliedAdvances,
+            BigDecimal totalAvailableCredit,
+            BigDecimal netBalancePayable,
+            List<StatementInvoiceLine> openInvoices,
+            List<AvailableCustomerCreditItem> availableCredits
     ) {}
 
     public record CreateSalesOrderCommand(
@@ -139,7 +322,14 @@ public class SalesOrderService {
             @Size(max = 16) String discountType,
             @PositiveOrZero(message = "discountValue must be >= 0")
             @Digits(integer = 13, fraction = 6)
-            BigDecimal discountValue
+            BigDecimal discountValue,
+            @Size(max = 24) String paymentTerms,
+            LocalDate dueDate
+    ) {}
+
+    public record UpdateSalesOrderPaymentTermsCommand(
+            @Size(max = 24) String paymentTerms,
+            LocalDate dueDate
     ) {}
 
     public record AddSalesOrderLineCommand(
@@ -205,10 +395,53 @@ public class SalesOrderService {
             LocalDate shipmentDate
     ) {}
 
+    public record RecordSalesOrderPaymentCommand(
+            @NotNull(message = "amount is required")
+            @Positive(message = "amount must be > 0")
+            @Digits(integer = 15, fraction = 4)
+            BigDecimal amount,
+            @Size(max = 32) String paymentMethod,
+            UUID sourceRmaSettlementId,
+            UUID sourceReceiptId,
+            @Size(max = 128) String reference,
+            Instant paidAt,
+            @Size(max = 500) String notes
+    ) {}
+
+    public record VoidPaymentCommand(
+            @Size(max = 250) String reason
+    ) {}
+
+    public record ReceiptInvoiceAllocationInput(
+            @NotNull(message = "salesOrderId is required") UUID salesOrderId,
+            @NotNull(message = "amount is required")
+            @Positive(message = "amount must be > 0")
+            @Digits(integer = 15, fraction = 4)
+            BigDecimal amount
+    ) {}
+
+    public record CreateCustomerPaymentReceiptCommand(
+            @NotNull(message = "customerId is required") UUID customerId,
+            @NotNull(message = "amount is required")
+            @Positive(message = "amount must be > 0")
+            @Digits(integer = 15, fraction = 4)
+            BigDecimal amount,
+            @Size(min = 3, max = 3) String currency,
+            @NotBlank(message = "paymentMethod is required") @Size(max = 32) String paymentMethod,
+            @Size(max = 128) String reference,
+            Instant receivedAt,
+            @Size(max = 500) String notes,
+            List<@Valid ReceiptInvoiceAllocationInput> allocations
+    ) {}
+
     private final SalesOrderRepository salesOrderRepository;
     private final SalesOrderLineItemRepository lineItemRepository;
     private final SalesOrderShipmentRepository shipmentRepository;
     private final SalesOrderAllocationRepository allocationRepository;
+    private final SalesOrderPaymentRepository paymentRepository;
+    private final CustomerPaymentReceiptRepository receiptRepository;
+    private final ReturnOrderSettlementRepository rmaSettlementRepository;
+    private final ReturnOrderRepository returnOrderRepository;
     private final PartnerReadPort partnerReadPort;
     private final CurrencyConversionPort currencyConversionPort;
     private final CatalogReadPort catalogReadPort;
@@ -223,6 +456,10 @@ public class SalesOrderService {
             SalesOrderLineItemRepository lineItemRepository,
             SalesOrderShipmentRepository shipmentRepository,
             SalesOrderAllocationRepository allocationRepository,
+            SalesOrderPaymentRepository paymentRepository,
+            CustomerPaymentReceiptRepository receiptRepository,
+            ReturnOrderSettlementRepository rmaSettlementRepository,
+            ReturnOrderRepository returnOrderRepository,
             PartnerReadPort partnerReadPort,
             CurrencyConversionPort currencyConversionPort,
             CatalogReadPort catalogReadPort,
@@ -236,6 +473,10 @@ public class SalesOrderService {
         this.lineItemRepository = lineItemRepository;
         this.shipmentRepository = shipmentRepository;
         this.allocationRepository = allocationRepository;
+        this.paymentRepository = paymentRepository;
+        this.receiptRepository = receiptRepository;
+        this.rmaSettlementRepository = rmaSettlementRepository;
+        this.returnOrderRepository = returnOrderRepository;
         this.partnerReadPort = partnerReadPort;
         this.currencyConversionPort = currencyConversionPort;
         this.catalogReadPort = catalogReadPort;
@@ -247,7 +488,15 @@ public class SalesOrderService {
     }
 
     @Transactional(readOnly = true)
-    public Page<SalesOrderView> searchSalesOrders(String q, String status, UUID customerId, Pageable pageable) {
+    public Page<SalesOrderView> searchSalesOrders(
+            String q,
+            String status,
+            UUID customerId,
+            String paymentStatus,
+            Boolean overdue,
+            Pageable pageable
+    ) {
+        LocalDate today = LocalDate.now();
         Specification<SalesOrder> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (q != null && !q.isBlank()) {
@@ -264,13 +513,30 @@ public class SalesOrderService {
             if (customerId != null) {
                 predicates.add(cb.equal(root.get("customerId"), customerId));
             }
+            if (paymentStatus != null && !paymentStatus.isBlank()) {
+                predicates.add(cb.equal(root.get("paymentStatus"), paymentStatus.trim().toUpperCase(Locale.ROOT)));
+            }
+            if (overdue != null) {
+                Subquery<Long> hasLinesSub = query.subquery(Long.class);
+                Root<SalesOrderLineItem> lineRoot = hasLinesSub.from(SalesOrderLineItem.class);
+                hasLinesSub.select(cb.literal(1L))
+                        .where(cb.equal(lineRoot.get("salesOrderId"), root.get("id")));
+                Predicate isOverduePred = cb.and(
+                        cb.notEqual(root.get("status"), "CANCELLED"),
+                        cb.notEqual(root.get("paymentStatus"), "PAID"),
+                        cb.isNotNull(root.get("dueDate")),
+                        cb.lessThan(root.get("dueDate"), today),
+                        cb.exists(hasLinesSub)
+                );
+                predicates.add(overdue ? isOverduePred : cb.not(isOverduePred));
+            }
             return cb.and(predicates.toArray(Predicate[]::new));
         };
         Page<SalesOrder> page = salesOrderRepository.findAll(spec, pageable);
         List<SalesOrder> content = page.getContent();
         String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
         if (content.isEmpty()) {
-            return page.map(so -> toView(so, false, Map.of(), Map.of(), baseCurrency));
+            return page.map(so -> toView(so, false, Map.of(), Map.of(), Map.of(), baseCurrency));
         }
         Set<UUID> customerIds = new HashSet<>();
         Set<UUID> soIds = new HashSet<>();
@@ -282,8 +548,12 @@ public class SalesOrderService {
         for (SalesOrderLineItem l : lineItemRepository.findBySalesOrderIdInOrderByCreatedAtAsc(soIds)) {
             linesBySo.computeIfAbsent(l.getSalesOrderId(), k -> new ArrayList<>()).add(l);
         }
+        Map<UUID, List<SalesOrderPayment>> paymentsBySo = new HashMap<>();
+        for (SalesOrderPayment p : paymentRepository.findBySalesOrderIdInOrderByPaidAtAsc(soIds)) {
+            paymentsBySo.computeIfAbsent(p.getSalesOrderId(), k -> new ArrayList<>()).add(p);
+        }
         Map<UUID, PartnerReadPort.CompanySummary> customersById = partnerReadPort.getCompanySummaries(customerIds);
-        return page.map(so -> toView(so, false, customersById, linesBySo, baseCurrency));
+        return page.map(so -> toView(so, false, customersById, linesBySo, paymentsBySo, baseCurrency));
     }
 
     @Transactional(readOnly = true)
@@ -300,8 +570,25 @@ public class SalesOrderService {
         if (!customer.customer()) {
             throw new BusinessRuleException("Company is not marked as a customer");
         }
+        if (customer.creditHold()) {
+            throw new BusinessRuleException("Customer is on Credit Hold"
+                    + (customer.creditHoldReason() != null && !customer.creditHoldReason().isBlank()
+                    ? ": " + customer.creditHoldReason() : ""));
+        }
         OrderDiscountCalculator.NormalizedHeaderDiscount headerDiscount =
                 OrderDiscountCalculator.normalizeHeaderDiscount(cmd.discountType(), cmd.discountValue());
+
+        LocalDate orderDate = LocalDate.now();
+        PaymentTermsUtils.ResolvedTerms resolvedTerms = PaymentTermsUtils.resolveTermsAndDueDate(
+                cmd.paymentTerms(),
+                cmd.dueDate(),
+                customer.defaultPaymentTerms(),
+                orderDate
+        );
+
+        String currency = cmd.currency() != null && !cmd.currency().isBlank()
+                ? cmd.currency().trim().toUpperCase(Locale.ROOT)
+                : (customer.defaultCurrency() != null ? customer.defaultCurrency().toUpperCase(Locale.ROOT) : "USD");
 
         SalesOrder so = new SalesOrder();
         so.setReference(sequenceService.nextReference("SO"));
@@ -309,11 +596,14 @@ public class SalesOrderService {
         so.setCustomerReference(cmd.customerReference());
         so.setDescription(cmd.description());
         so.setStatus("PENDING");
-        so.setCurrency(cmd.currency() != null && !cmd.currency().isBlank() ? cmd.currency().toUpperCase(Locale.ROOT) : "USD");
+        so.setCurrency(currency);
         so.setDiscountType(headerDiscount.type().name());
         so.setDiscountValue(headerDiscount.value());
-        so.setOrderDate(LocalDate.now());
+        so.setOrderDate(orderDate);
         so.setTargetDate(cmd.targetDate());
+        so.setPaymentStatus("UNPAID");
+        so.setPaymentTerms(resolvedTerms.terms().name());
+        so.setDueDate(resolvedTerms.dueDate());
         so.setNotes(cmd.notes());
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
         auditService.record("SalesOrder", saved.getId(), "CREATE", Map.of("reference", saved.getReference()), null);
@@ -322,8 +612,29 @@ public class SalesOrderService {
     }
 
     @Transactional
+    public SalesOrderView updatePaymentTerms(UUID salesOrderId, UpdateSalesOrderPaymentTermsCommand cmd) {
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
+        if ("CANCELLED".equals(so.getStatus())) {
+            throw new ConflictException("Cannot update payment terms on a cancelled sales order");
+        }
+        LocalDate anchor = so.getOrderDate() != null ? so.getOrderDate() : LocalDate.now();
+        PaymentTermsUtils.ResolvedTerms resolved = PaymentTermsUtils.resolveTermsAndDueDate(
+                cmd.paymentTerms(),
+                cmd.dueDate(),
+                null,
+                anchor
+        );
+        so.setPaymentTerms(resolved.terms().name());
+        so.setDueDate(resolved.dueDate());
+        SalesOrder saved = salesOrderRepository.saveAndFlush(so);
+        auditService.record("SalesOrder", saved.getId(), "PAYMENT_TERMS_UPDATE",
+                Map.of("paymentTerms", saved.getPaymentTerms(), "dueDate", saved.getDueDate().toString()), null);
+        return toView(saved, true);
+    }
+
+    @Transactional
     public SalesOrderView addLineItem(UUID salesOrderId, AddSalesOrderLineCommand cmd) {
-        SalesOrder so = requireSalesOrder(salesOrderId);
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         if (!"PENDING".equals(so.getStatus()) && !"IN_PROGRESS".equals(so.getStatus())) {
             throw new BusinessRuleException("Cannot add lines to order in status " + so.getStatus());
         }
@@ -347,12 +658,13 @@ public class SalesOrderService {
         line.setReference(cmd.reference());
         line.setNotes(cmd.notes());
         lineItemRepository.saveAndFlush(line);
+        refreshAndSavePaymentStatus(so);
         return toView(so, true);
     }
 
     @Transactional
     public SalesOrderView updateLineItem(UUID salesOrderId, UUID lineId, UpdateSalesOrderLineCommand cmd) {
-        SalesOrder so = requireSalesOrder(salesOrderId);
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         if (!"PENDING".equals(so.getStatus()) && !"IN_PROGRESS".equals(so.getStatus())) {
             throw new BusinessRuleException("Cannot update lines on order in status " + so.getStatus());
         }
@@ -388,12 +700,15 @@ public class SalesOrderService {
                 breakdown.subtotal(),
                 !allLines.isEmpty()
         );
+        BigDecimal newTotal = breakdown.netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+        assertTotalCoversSettled(so.getId(), newTotal);
+        refreshAndSavePaymentStatus(so, allLines, newTotal);
         return toView(so, true);
     }
 
     @Transactional
     public SalesOrderView updateOrderDiscount(UUID salesOrderId, UpdateSalesOrderDiscountCommand cmd) {
-        SalesOrder so = requireSalesOrder(salesOrderId);
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         if (!"PENDING".equals(so.getStatus()) && !"IN_PROGRESS".equals(so.getStatus())) {
             throw new ConflictException("Cannot update discount on order in status " + so.getStatus());
         }
@@ -416,11 +731,15 @@ public class SalesOrderService {
                 breakdown.subtotal(),
                 !allLines.isEmpty()
         );
+        BigDecimal newTotal = breakdown.netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+        assertTotalCoversSettled(so.getId(), newTotal);
 
         String oldType = so.getDiscountType();
         BigDecimal oldVal = so.getDiscountValue();
         so.setDiscountType(header.type().name());
         so.setDiscountValue(header.value());
+        so.setPaymentStatus(PaymentTermsUtils.computePaymentStatus(
+                so.getStatus(), !allLines.isEmpty(), newTotal, computeNetSettled(so.getId())));
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
         auditService.record("SalesOrder", saved.getId(), "DISCOUNT_UPDATE",
                 Map.of(
@@ -432,7 +751,7 @@ public class SalesOrderService {
 
     @Transactional
     public SalesOrderView deleteLineItem(UUID salesOrderId, UUID lineId) {
-        SalesOrder so = requireSalesOrder(salesOrderId);
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         if (!"PENDING".equals(so.getStatus()) && !"IN_PROGRESS".equals(so.getStatus())) {
             throw new BusinessRuleException("Cannot delete lines from order in status " + so.getStatus());
         }
@@ -447,8 +766,15 @@ public class SalesOrderService {
         if (hasAllocations) {
             throw new BusinessRuleException("Cannot delete a line with allocated stock; deallocate stock first");
         }
+        List<SalesOrderLineItem> remainingLines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId()).stream()
+                .filter(l -> !l.getId().equals(line.getId()))
+                .toList();
+        BigDecimal newTotal = computeBreakdown(so, remainingLines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+        assertTotalCoversSettled(so.getId(), newTotal);
+
         lineItemRepository.delete(line);
         lineItemRepository.flush();
+        refreshAndSavePaymentStatus(so, remainingLines, newTotal);
         return toView(so, true);
     }
 
@@ -474,13 +800,15 @@ public class SalesOrderService {
 
     @Transactional
     public SalesOrderView issueSalesOrder(UUID salesOrderId) {
-        SalesOrder so = requireSalesOrder(salesOrderId);
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         if (!"PENDING".equals(so.getStatus())) {
             throw new BusinessRuleException("Only PENDING sales orders can be issued");
         }
-        if (lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId()).isEmpty()) {
+        List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        if (lines.isEmpty()) {
             throw new BusinessRuleException("Cannot issue a sales order with no line items");
         }
+        enforceCreditHoldIfUnpaid(so, lines, "issuing order");
         so.setStatus("IN_PROGRESS");
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
         auditService.record("SalesOrder", saved.getId(), "STATUS_CHANGE", Map.of("from", "PENDING", "to", "IN_PROGRESS"), null);
@@ -560,13 +888,16 @@ public class SalesOrderService {
 
     @Transactional
     public SalesOrderView completeShipment(UUID salesOrderId, UUID shipmentId, CompleteShipmentCommand cmd) {
-        SalesOrder so = requireSalesOrder(salesOrderId);
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         SalesOrderShipment shipment = shipmentRepository.findById(shipmentId)
                 .filter(s -> s.getSalesOrderId().equals(so.getId()))
                 .orElseThrow(() -> new ResourceNotFoundException("Shipment not found"));
         if (shipment.getShipmentDate() != null) {
             throw new BusinessRuleException("Shipment already completed");
         }
+
+        List<SalesOrderLineItem> allLinesBeforeShip = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        enforceCreditHoldIfUnpaid(so, allLinesBeforeShip, "completing shipment");
 
         List<SalesOrderAllocation> allocations = allocationRepository.findByShipmentId(shipment.getId());
         if (allocations.isEmpty()) {
@@ -620,9 +951,13 @@ public class SalesOrderService {
 
     @Transactional
     public SalesOrderView cancelSalesOrder(UUID salesOrderId) {
-        SalesOrder so = requireSalesOrder(salesOrderId);
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         if ("SHIPPED".equals(so.getStatus()) || "CANCELLED".equals(so.getStatus())) {
             throw new BusinessRuleException("Cannot cancel order in status " + so.getStatus());
+        }
+        BigDecimal netSettled = computeNetSettled(so.getId());
+        if (netSettled.compareTo(BigDecimal.ZERO) > 0) {
+            throw new BusinessRuleException("Cannot cancel sales order with active payments or return offsets (" + netSettled + "); void them first");
         }
         List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
         for (SalesOrderLineItem line : lines) {
@@ -635,13 +970,1152 @@ public class SalesOrderService {
             }
         }
         so.setStatus("CANCELLED");
+        so.setPaymentStatus("UNPAID");
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
         auditService.record("SalesOrder", saved.getId(), "STATUS_CHANGE", Map.of("status", "CANCELLED"), null);
         return toView(saved, true);
     }
 
+    // =========================================================================
+    // Order Payments, Credit Redemptions & Voiding
+    // =========================================================================
+
+    @Transactional
+    public SalesOrderView recordPayment(UUID salesOrderId, RecordSalesOrderPaymentCommand cmd) {
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
+        if ("CANCELLED".equals(so.getStatus())) {
+            throw new ConflictException("Cannot record payment on a cancelled sales order");
+        }
+        String method = cmd.paymentMethod() != null && !cmd.paymentMethod().isBlank()
+                ? cmd.paymentMethod().trim().toUpperCase(Locale.ROOT)
+                : "CASH";
+        if (!ALL_PAYMENT_METHODS.contains(method)) {
+            throw new ValidationException("Invalid paymentMethod: " + method);
+        }
+
+        List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        BigDecimal totalAmount = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+        BigDecimal netSettled = computeNetSettled(so.getId());
+        BigDecimal balanceDue = totalAmount.subtract(netSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal amount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
+
+        if (balanceDue.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessRuleException("Sales order is already paid in full");
+        }
+        if (amount.compareTo(balanceDue) > 0) {
+            throw new BusinessRuleException("Payment amount (" + amount + ") exceeds balance due (" + balanceDue + ")");
+        }
+
+        Instant paidAt = cmd.paidAt() != null ? cmd.paidAt() : Instant.now();
+
+        if (DIRECT_PAYMENT_METHODS.contains(method)) {
+            SalesOrderPayment payment = new SalesOrderPayment();
+            payment.setSalesOrderId(so.getId());
+            payment.setAmount(amount);
+            payment.setCurrency(so.getCurrency());
+            payment.setPaymentMethod(method);
+            payment.setReference(cmd.reference());
+            payment.setPaidAt(paidAt);
+            payment.setNotes(cmd.notes());
+            paymentRepository.saveAndFlush(payment);
+        } else if ("STORE_CREDIT".equals(method)) {
+            redeemStoreCredit(so, amount, cmd.sourceRmaSettlementId(), cmd.reference(), paidAt, cmd.notes());
+        } else if ("CUSTOMER_ADVANCE".equals(method)) {
+            redeemCustomerAdvance(so, amount, cmd.sourceReceiptId(), cmd.reference(), paidAt, cmd.notes());
+        } else {
+            redeemAutoCredit(so, amount, cmd.reference(), paidAt, cmd.notes());
+        }
+
+        refreshAndSavePaymentStatus(so, lines, totalAmount);
+        auditService.record("SalesOrder", so.getId(), "PAYMENT_RECORDED",
+                Map.of("method", method, "amount", amount.toPlainString(), "paymentStatus", so.getPaymentStatus()), null);
+        outboxWriter.enqueue("sales_order.payment_recorded", "SalesOrder", so.getId(),
+                Map.of("reference", so.getReference(), "method", method, "amount", amount.toPlainString()));
+        return toView(so, true);
+    }
+
+    @Transactional
+    public SalesOrderView voidPayment(UUID salesOrderId, UUID paymentId, VoidPaymentCommand cmd) {
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
+        SalesOrderPayment payment = paymentRepository.findByIdAndSalesOrderIdForUpdate(paymentId, so.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Sales order payment not found: " + paymentId));
+        if (payment.isVoided()) {
+            throw new ConflictException("Payment is already voided");
+        }
+
+        String reason = cmd != null && cmd.reason() != null && !cmd.reason().isBlank() ? cmd.reason().trim() : null;
+        Instant now = Instant.now();
+
+        if (!"RMA_OFFSET".equals(payment.getPaymentMethod())) {
+            List<SalesOrderPayment> allPayments = paymentRepository.findBySalesOrderIdOrderByPaidAtAsc(so.getId());
+            BigDecimal currentPaid = sumPaidAmount(allPayments);
+            BigDecimal remainingPaidAfterVoid = currentPaid.subtract(payment.getAmount()).max(BigDecimal.ZERO);
+            BigDecimal priorRmaPayouts = rmaSettlementRepository.findActiveByLinkedSalesOrderId(so.getId()).stream()
+                    .filter(s -> "CUSTOMER_REFUND".equals(s.getSettlementType()) || "STORE_CREDIT".equals(s.getSettlementType()))
+                    .map(ReturnOrderSettlement::getAmount)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (remainingPaidAfterVoid.compareTo(priorRmaPayouts) < 0) {
+                throw new BusinessRuleException(
+                        "Cannot void payment because linked RMA refunds/store credits (" + priorRmaPayouts
+                                + ") already drew against this paid balance"
+                );
+            }
+        }
+
+        if ("RMA_OFFSET".equals(payment.getPaymentMethod()) && payment.getSourceRmaSettlementId() != null) {
+            ReturnOrderSettlement settlement = rmaSettlementRepository.findByIdForUpdate(payment.getSourceRmaSettlementId())
+                    .orElse(null);
+            if (settlement != null && !settlement.isVoided()) {
+                settlement.setVoided(true);
+                settlement.setVoidedAt(now);
+                settlement.setVoidReason(reason);
+                rmaSettlementRepository.saveAndFlush(settlement);
+            }
+        } else if ("STORE_CREDIT".equals(payment.getPaymentMethod()) && payment.getSourceRmaSettlementId() != null) {
+            ReturnOrderSettlement settlement = rmaSettlementRepository.findByIdForUpdate(payment.getSourceRmaSettlementId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Source RMA store credit not found"));
+            BigDecimal currentRemaining = settlement.getRemainingCreditAmount() != null
+                    ? settlement.getRemainingCreditAmount() : BigDecimal.ZERO;
+            settlement.setRemainingCreditAmount(currentRemaining.add(payment.getAmount()).setScale(4, RoundingMode.HALF_UP));
+            rmaSettlementRepository.saveAndFlush(settlement);
+        } else if (payment.getCustomerReceiptId() != null) {
+            CustomerPaymentReceipt receipt = receiptRepository.findByIdForUpdate(payment.getCustomerReceiptId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Source customer receipt not found"));
+            if (receipt.isVoided()) {
+                throw new ConflictException("Parent customer receipt is already voided");
+            }
+            receipt.setUnappliedAmount(receipt.getUnappliedAmount().add(payment.getAmount()).setScale(4, RoundingMode.HALF_UP));
+            receiptRepository.saveAndFlush(receipt);
+        }
+
+        payment.setVoided(true);
+        payment.setVoidedAt(now);
+        payment.setVoidReason(reason);
+        paymentRepository.saveAndFlush(payment);
+
+        refreshAndSavePaymentStatus(so);
+        auditService.record("SalesOrder", so.getId(), "PAYMENT_VOIDED",
+                Map.of("paymentId", payment.getId().toString(), "amount", payment.getAmount().toPlainString()), null);
+        return toView(so, true);
+    }
+
+    // =========================================================================
+    // Lump-Sum Customer Payment Receipts (RCPT-*)
+    // =========================================================================
+
+    @Transactional
+    public CustomerPaymentReceiptView createCustomerPaymentReceipt(CreateCustomerPaymentReceiptCommand cmd) {
+        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(cmd.customerId());
+        if (!customer.customer()) {
+            throw new BusinessRuleException("Company is not marked as a customer");
+        }
+        String method = cmd.paymentMethod().trim().toUpperCase(Locale.ROOT);
+        if (!DIRECT_PAYMENT_METHODS.contains(method)) {
+            throw new ValidationException("Receipt paymentMethod must be CASH, CARD, BANK_TRANSFER, CHECK, or OTHER");
+        }
+        String currency = cmd.currency() != null && !cmd.currency().isBlank()
+                ? cmd.currency().trim().toUpperCase(Locale.ROOT)
+                : (customer.defaultCurrency() != null ? customer.defaultCurrency().toUpperCase(Locale.ROOT) : "USD");
+        BigDecimal totalAmount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
+        Instant receivedAt = cmd.receivedAt() != null ? cmd.receivedAt() : Instant.now();
+
+        CustomerPaymentReceipt receipt = new CustomerPaymentReceipt();
+        receipt.setReceiptNumber(sequenceService.nextReference("RCPT"));
+        receipt.setCustomerId(customer.id());
+        receipt.setAmount(totalAmount);
+        receipt.setUnappliedAmount(totalAmount);
+        receipt.setCurrency(currency);
+        receipt.setPaymentMethod(method);
+        receipt.setReference(cmd.reference());
+        receipt.setReceivedAt(receivedAt);
+        receipt.setNotes(cmd.notes());
+        receipt = receiptRepository.saveAndFlush(receipt);
+
+        BigDecimal remainingToApply = totalAmount;
+        List<SalesOrderPayment> createdPayments = new ArrayList<>();
+
+        if (cmd.allocations() == null || cmd.allocations().isEmpty()) {
+            List<SalesOrder> openOrders = salesOrderRepository.findOpenByCustomerIdForUpdate(customer.id(), currency);
+            for (SalesOrder so : openOrders) {
+                if (remainingToApply.compareTo(BigDecimal.ZERO) <= 0) break;
+                List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+                BigDecimal soTotal = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+                BigDecimal soSettled = computeNetSettled(so.getId());
+                BigDecimal soBalanceDue = soTotal.subtract(soSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                if (soBalanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
+
+                BigDecimal allocAmt = remainingToApply.min(soBalanceDue).setScale(4, RoundingMode.HALF_UP);
+                SalesOrderPayment sop = createReceiptAllocationPayment(so, receipt, allocAmt, method, receivedAt, cmd.notes());
+                createdPayments.add(sop);
+                remainingToApply = remainingToApply.subtract(allocAmt).setScale(4, RoundingMode.HALF_UP);
+                refreshAndSavePaymentStatus(so, lines, soTotal);
+            }
+        } else {
+            Map<UUID, BigDecimal> requestedBySo = new LinkedHashMap<>();
+            for (ReceiptInvoiceAllocationInput input : cmd.allocations()) {
+                BigDecimal amt = input.amount().setScale(4, RoundingMode.HALF_UP);
+                requestedBySo.merge(input.salesOrderId(), amt, BigDecimal::add);
+            }
+            BigDecimal sumRequested = requestedBySo.values().stream()
+                    .reduce(BigDecimal.ZERO, BigDecimal::add)
+                    .setScale(4, RoundingMode.HALF_UP);
+            if (sumRequested.compareTo(totalAmount) > 0) {
+                throw new BusinessRuleException("Sum of invoice allocations (" + sumRequested + ") exceeds receipt amount (" + totalAmount + ")");
+            }
+
+            List<UUID> sortedIds = requestedBySo.keySet().stream().sorted().toList();
+            Map<UUID, SalesOrder> lockedSos = new HashMap<>();
+            for (SalesOrder so : salesOrderRepository.findAllByIdInForUpdate(sortedIds)) {
+                lockedSos.put(so.getId(), so);
+            }
+
+            for (Map.Entry<UUID, BigDecimal> entry : requestedBySo.entrySet()) {
+                SalesOrder so = lockedSos.get(entry.getKey());
+                if (so == null) {
+                    throw new ResourceNotFoundException("Sales order not found: " + entry.getKey());
+                }
+                if (!so.getCustomerId().equals(customer.id())) {
+                    throw new BusinessRuleException("Sales order " + so.getReference() + " does not belong to this customer");
+                }
+                if (!so.getCurrency().equalsIgnoreCase(currency)) {
+                    throw new BusinessRuleException("Sales order " + so.getReference() + " currency (" + so.getCurrency() + ") does not match receipt currency (" + currency + ")");
+                }
+                if ("CANCELLED".equals(so.getStatus())) {
+                    throw new BusinessRuleException("Cannot allocate payment to cancelled sales order " + so.getReference());
+                }
+                List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+                BigDecimal soTotal = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+                BigDecimal soSettled = computeNetSettled(so.getId());
+                BigDecimal soBalanceDue = soTotal.subtract(soSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                if (entry.getValue().compareTo(soBalanceDue) > 0) {
+                    throw new BusinessRuleException("Allocation (" + entry.getValue() + ") for " + so.getReference() + " exceeds balance due (" + soBalanceDue + ")");
+                }
+
+                SalesOrderPayment sop = createReceiptAllocationPayment(so, receipt, entry.getValue(), method, receivedAt, cmd.notes());
+                createdPayments.add(sop);
+                remainingToApply = remainingToApply.subtract(entry.getValue()).setScale(4, RoundingMode.HALF_UP);
+                refreshAndSavePaymentStatus(so, lines, soTotal);
+            }
+        }
+
+        receipt.setUnappliedAmount(remainingToApply);
+        receipt = receiptRepository.saveAndFlush(receipt);
+
+        auditService.record("CustomerPaymentReceipt", receipt.getId(), "CREATE",
+                Map.of("receiptNumber", receipt.getReceiptNumber(), "amount", receipt.getAmount().toPlainString(),
+                        "unappliedAmount", receipt.getUnappliedAmount().toPlainString()), null);
+        outboxWriter.enqueue("customer_payment_receipt.created", "CustomerPaymentReceipt", receipt.getId(),
+                Map.of("receiptNumber", receipt.getReceiptNumber(), "customerId", customer.id().toString()));
+        return toReceiptView(receipt, customer.name(), createdPayments);
+    }
+
+    @Transactional(readOnly = true)
+    public List<CustomerPaymentReceiptView> listCustomerPaymentReceipts(UUID customerId) {
+        List<CustomerPaymentReceipt> receipts = customerId != null
+                ? receiptRepository.findByCustomerIdOrderByReceivedAtDesc(customerId)
+                : receiptRepository.findAll().stream()
+                .sorted(Comparator.comparing(CustomerPaymentReceipt::getReceivedAt).reversed())
+                .toList();
+        if (receipts.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> customerIds = new HashSet<>();
+        for (CustomerPaymentReceipt r : receipts) {
+            customerIds.add(r.getCustomerId());
+        }
+        Map<UUID, PartnerReadPort.CompanySummary> customersById = partnerReadPort.getCompanySummaries(customerIds);
+        List<CustomerPaymentReceiptView> views = new ArrayList<>();
+        for (CustomerPaymentReceipt r : receipts) {
+            PartnerReadPort.CompanySummary cust = customersById.get(r.getCustomerId());
+            List<SalesOrderPayment> allocs = paymentRepository.findByCustomerReceiptIdOrderByPaidAtAsc(r.getId());
+            views.add(toReceiptView(r, cust != null ? cust.name() : "", allocs));
+        }
+        return views;
+    }
+
+    @Transactional
+    public CustomerPaymentReceiptView voidCustomerPaymentReceipt(UUID receiptId, VoidPaymentCommand cmd) {
+        CustomerPaymentReceipt receipt = receiptRepository.findByIdForUpdate(receiptId)
+                .orElseThrow(() -> new ResourceNotFoundException("Customer payment receipt not found: " + receiptId));
+        if (receipt.isVoided()) {
+            throw new ConflictException("Customer payment receipt is already voided");
+        }
+        String reason = cmd != null && cmd.reason() != null && !cmd.reason().isBlank() ? cmd.reason().trim() : null;
+        Instant now = Instant.now();
+
+        List<SalesOrderPayment> linkedPayments = paymentRepository.findByCustomerReceiptIdOrderByPaidAtAsc(receipt.getId());
+        List<SalesOrderPayment> activeAllocations = linkedPayments.stream()
+                .filter(p -> !p.isVoided())
+                .toList();
+
+        boolean hasAdvanceRedemptions = activeAllocations.stream()
+                .anyMatch(p -> "CUSTOMER_ADVANCE".equals(p.getPaymentMethod()));
+        if (hasAdvanceRedemptions) {
+            throw new BusinessRuleException(
+                    "Cannot void receipt because its unapplied advance balance has already been redeemed on sales order(s); void those advance redemptions first"
+            );
+        }
+
+        List<UUID> affectedSoIds = activeAllocations.stream()
+                .map(SalesOrderPayment::getSalesOrderId)
+                .distinct()
+                .sorted()
+                .toList();
+
+        Map<UUID, SalesOrder> lockedSos = new HashMap<>();
+        if (!affectedSoIds.isEmpty()) {
+            for (SalesOrder so : salesOrderRepository.findAllByIdInForUpdate(affectedSoIds)) {
+                lockedSos.put(so.getId(), so);
+            }
+        }
+
+        Map<UUID, BigDecimal> voidedBySo = new HashMap<>();
+        for (SalesOrderPayment p : activeAllocations) {
+            voidedBySo.merge(p.getSalesOrderId(), p.getAmount(), BigDecimal::add);
+        }
+
+        for (Map.Entry<UUID, BigDecimal> entry : voidedBySo.entrySet()) {
+            UUID soId = entry.getKey();
+            BigDecimal currentPaid = sumPaidAmount(paymentRepository.findBySalesOrderIdOrderByPaidAtAsc(soId));
+            BigDecimal remainingPaid = currentPaid.subtract(entry.getValue()).max(BigDecimal.ZERO);
+            BigDecimal priorRmaPayouts = rmaSettlementRepository.findActiveByLinkedSalesOrderId(soId).stream()
+                    .filter(s -> "CUSTOMER_REFUND".equals(s.getSettlementType()) || "STORE_CREDIT".equals(s.getSettlementType()))
+                    .map(ReturnOrderSettlement::getAmount)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (remainingPaid.compareTo(priorRmaPayouts) < 0) {
+                SalesOrder so = lockedSos.get(soId);
+                throw new BusinessRuleException("Cannot void receipt: linked RMA payouts on "
+                        + (so != null ? so.getReference() : soId) + " depend on this payment");
+            }
+        }
+
+        for (SalesOrderPayment p : activeAllocations) {
+            p.setVoided(true);
+            p.setVoidedAt(now);
+            p.setVoidReason(reason);
+            paymentRepository.saveAndFlush(p);
+        }
+
+        for (UUID soId : affectedSoIds) {
+            SalesOrder so = lockedSos.get(soId);
+            if (so != null) {
+                refreshAndSavePaymentStatus(so);
+            }
+        }
+
+        receipt.setVoided(true);
+        receipt.setVoidedAt(now);
+        receipt.setVoidReason(reason);
+        receipt.setUnappliedAmount(BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP));
+        receipt = receiptRepository.saveAndFlush(receipt);
+
+        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(receipt.getCustomerId());
+        auditService.record("CustomerPaymentReceipt", receipt.getId(), "VOID",
+                Map.of("receiptNumber", receipt.getReceiptNumber(), "affectedOrders", affectedSoIds.size()), null);
+        return toReceiptView(receipt, customer.name(), linkedPayments);
+    }
+
+    // =========================================================================
+    // Customer Credit Summary, Fleet AR Aging & Statement of Account
+    // =========================================================================
+
+    @Transactional(readOnly = true)
+    public CustomerFinancialSummaryView getCustomerFinancialSummary(UUID customerId) {
+        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(customerId);
+        String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
+        String customerCurrency = customer.defaultCurrency() != null ? customer.defaultCurrency() : baseCurrency;
+        LocalDate today = LocalDate.now();
+
+        List<SalesOrder> orders = salesOrderRepository.findByCustomerIdAndStatusNot(customerId, "CANCELLED");
+        Set<UUID> soIds = new HashSet<>();
+        for (SalesOrder so : orders) {
+            soIds.add(so.getId());
+        }
+        Map<UUID, List<SalesOrderLineItem>> linesBySo = new HashMap<>();
+        Map<UUID, List<SalesOrderPayment>> paymentsBySo = new HashMap<>();
+        if (!soIds.isEmpty()) {
+            for (SalesOrderLineItem l : lineItemRepository.findBySalesOrderIdInOrderByCreatedAtAsc(soIds)) {
+                linesBySo.computeIfAbsent(l.getSalesOrderId(), k -> new ArrayList<>()).add(l);
+            }
+            for (SalesOrderPayment p : paymentRepository.findBySalesOrderIdInOrderByPaidAtAsc(soIds)) {
+                paymentsBySo.computeIfAbsent(p.getSalesOrderId(), k -> new ArrayList<>()).add(p);
+            }
+        }
+
+        BigDecimal openInCust = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal overdueInCust = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal openInBase = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal overdueInBase = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal currentBucket = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal days1To30Bucket = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal days31To60Bucket = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal days61PlusBucket = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        long openCount = 0;
+        long overdueCount = 0;
+
+        for (SalesOrder so : orders) {
+            List<SalesOrderLineItem> lines = linesBySo.getOrDefault(so.getId(), List.of());
+            List<SalesOrderPayment> payments = paymentsBySo.getOrDefault(so.getId(), List.of());
+            BigDecimal total = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+            BigDecimal settled = sumNetSettled(payments);
+            BigDecimal balanceDue = total.subtract(settled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+            if (balanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
+
+            openCount++;
+            BigDecimal balCust = convertAmount(balanceDue, so.getCurrency(), customerCurrency);
+            BigDecimal balBase = convertAmount(balanceDue, so.getCurrency(), baseCurrency);
+            openInCust = openInCust.add(balCust);
+            openInBase = openInBase.add(balBase);
+
+            long daysOver = PaymentTermsUtils.daysOverdue(so.getStatus(), balanceDue, so.getDueDate(), today);
+            if (daysOver > 0) {
+                overdueCount++;
+                overdueInCust = overdueInCust.add(balCust);
+                overdueInBase = overdueInBase.add(balBase);
+            }
+            switch (PaymentTermsUtils.classifyAgingBucket(daysOver)) {
+                case CURRENT -> currentBucket = currentBucket.add(balCust);
+                case DAYS_1_30 -> days1To30Bucket = days1To30Bucket.add(balCust);
+                case DAYS_31_60 -> days31To60Bucket = days31To60Bucket.add(balCust);
+                case DAYS_61_PLUS -> days61PlusBucket = days61PlusBucket.add(balCust);
+            }
+        }
+
+        List<AvailableCustomerCreditItem> creditItems = loadAvailableCustomerCreditItems(customerId, customerCurrency);
+        BigDecimal storeCreditInCust = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal advancesInCust = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        for (AvailableCustomerCreditItem item : creditItems) {
+            if ("STORE_CREDIT".equals(item.sourceType())) {
+                storeCreditInCust = storeCreditInCust.add(item.remainingAmountInCustomerCurrency());
+            } else {
+                advancesInCust = advancesInCust.add(item.remainingAmountInCustomerCurrency());
+            }
+        }
+        BigDecimal totalCreditInCust = storeCreditInCust.add(advancesInCust).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal netExposure = openInCust.subtract(totalCreditInCust).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal creditLimit = customer.creditLimit();
+        BigDecimal headroom = creditLimit != null ? creditLimit.subtract(netExposure).setScale(4, RoundingMode.HALF_UP) : null;
+        boolean exceeded = creditLimit != null && netExposure.compareTo(creditLimit) > 0;
+
+        return new CustomerFinancialSummaryView(
+                customer.id(),
+                customer.name(),
+                customerCurrency,
+                baseCurrency,
+                customer.defaultPaymentTerms(),
+                creditLimit,
+                customer.creditHold(),
+                customer.creditHoldReason(),
+                openInCust,
+                overdueInCust,
+                openInBase,
+                overdueInBase,
+                storeCreditInCust,
+                advancesInCust,
+                totalCreditInCust,
+                netExposure,
+                headroom,
+                exceeded,
+                openCount,
+                overdueCount,
+                currentBucket,
+                days1To30Bucket,
+                days31To60Bucket,
+                days61PlusBucket,
+                creditItems
+        );
+    }
+
+    @Transactional(readOnly = true)
+    public ReceivablesOverviewResponse getReceivablesAging(String q, Boolean overdueOnly, Boolean creditAlertOnly) {
+        String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
+        LocalDate today = LocalDate.now();
+
+        List<SalesOrder> openSos = salesOrderRepository.findByStatusNotAndPaymentStatusNot("CANCELLED", "PAID");
+        List<ReturnOrderSettlement> allStoreCredits = rmaSettlementRepository.findAllAvailableStoreCredits();
+        List<CustomerPaymentReceipt> allAdvances = receiptRepository.findByVoidedFalseAndUnappliedAmountGreaterThanOrderByReceivedAtAsc(BigDecimal.ZERO);
+
+        Set<UUID> customerIds = new HashSet<>();
+        Set<UUID> soIds = new HashSet<>();
+        for (SalesOrder so : openSos) {
+            customerIds.add(so.getCustomerId());
+            soIds.add(so.getId());
+        }
+        for (CustomerPaymentReceipt r : allAdvances) {
+            customerIds.add(r.getCustomerId());
+        }
+
+        Map<UUID, UUID> rmaCustomerByRoId = new HashMap<>();
+        if (!allStoreCredits.isEmpty()) {
+            Set<UUID> roIds = new HashSet<>();
+            for (ReturnOrderSettlement s : allStoreCredits) {
+                roIds.add(s.getReturnOrderId());
+            }
+            for (ReturnOrder ro : returnOrderRepository.findAllById(roIds)) {
+                rmaCustomerByRoId.put(ro.getId(), ro.getCustomerId());
+                customerIds.add(ro.getCustomerId());
+            }
+        }
+
+        if (customerIds.isEmpty()) {
+            return new ReceivablesOverviewResponse(
+                    baseCurrency, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                    BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, 0, 0, List.of()
+            );
+        }
+
+        Map<UUID, PartnerReadPort.CompanySummary> customersById = partnerReadPort.getCompanySummaries(customerIds);
+        Map<UUID, List<SalesOrderLineItem>> linesBySo = new HashMap<>();
+        Map<UUID, List<SalesOrderPayment>> paymentsBySo = new HashMap<>();
+        if (!soIds.isEmpty()) {
+            for (SalesOrderLineItem l : lineItemRepository.findBySalesOrderIdInOrderByCreatedAtAsc(soIds)) {
+                linesBySo.computeIfAbsent(l.getSalesOrderId(), k -> new ArrayList<>()).add(l);
+            }
+            for (SalesOrderPayment p : paymentRepository.findBySalesOrderIdInOrderByPaidAtAsc(soIds)) {
+                paymentsBySo.computeIfAbsent(p.getSalesOrderId(), k -> new ArrayList<>()).add(p);
+            }
+        }
+
+        class Accumulator {
+            BigDecimal open = BigDecimal.ZERO;
+            BigDecimal current = BigDecimal.ZERO;
+            BigDecimal d1_30 = BigDecimal.ZERO;
+            BigDecimal d31_60 = BigDecimal.ZERO;
+            BigDecimal d61 = BigDecimal.ZERO;
+            BigDecimal credit = BigDecimal.ZERO;
+            long openOrders = 0;
+            long overdueOrders = 0;
+        }
+        Map<UUID, Accumulator> accByCustomer = new HashMap<>();
+
+        for (SalesOrder so : openSos) {
+            List<SalesOrderLineItem> lines = linesBySo.getOrDefault(so.getId(), List.of());
+            List<SalesOrderPayment> payments = paymentsBySo.getOrDefault(so.getId(), List.of());
+            BigDecimal total = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+            BigDecimal settled = sumNetSettled(payments);
+            BigDecimal balanceDue = total.subtract(settled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+            if (balanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
+
+            BigDecimal balBase = convertAmount(balanceDue, so.getCurrency(), baseCurrency);
+            Accumulator acc = accByCustomer.computeIfAbsent(so.getCustomerId(), k -> new Accumulator());
+            acc.openOrders++;
+            acc.open = acc.open.add(balBase);
+
+            long daysOver = PaymentTermsUtils.daysOverdue(so.getStatus(), balanceDue, so.getDueDate(), today);
+            if (daysOver > 0) {
+                acc.overdueOrders++;
+            }
+            switch (PaymentTermsUtils.classifyAgingBucket(daysOver)) {
+                case CURRENT -> acc.current = acc.current.add(balBase);
+                case DAYS_1_30 -> acc.d1_30 = acc.d1_30.add(balBase);
+                case DAYS_31_60 -> acc.d31_60 = acc.d31_60.add(balBase);
+                case DAYS_61_PLUS -> acc.d61 = acc.d61.add(balBase);
+            }
+        }
+
+        for (ReturnOrderSettlement s : allStoreCredits) {
+            UUID custId = rmaCustomerByRoId.get(s.getReturnOrderId());
+            if (custId == null || s.getRemainingCreditAmount() == null) continue;
+            Accumulator acc = accByCustomer.computeIfAbsent(custId, k -> new Accumulator());
+            acc.credit = acc.credit.add(convertAmount(s.getRemainingCreditAmount(), s.getCurrency(), baseCurrency));
+        }
+
+        for (CustomerPaymentReceipt r : allAdvances) {
+            Accumulator acc = accByCustomer.computeIfAbsent(r.getCustomerId(), k -> new Accumulator());
+            acc.credit = acc.credit.add(convertAmount(r.getUnappliedAmount(), r.getCurrency(), baseCurrency));
+        }
+
+        BigDecimal fleetOpen = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal fleetCurrent = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal fleet1_30 = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal fleet31_60 = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal fleet61 = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal fleetCredit = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        long withBalance = 0;
+        long overdueCustomers = 0;
+
+        String needle = q != null && !q.isBlank() ? q.trim().toLowerCase(Locale.ROOT) : null;
+        List<CustomerReceivableAgingRow> rows = new ArrayList<>();
+
+        for (Map.Entry<UUID, Accumulator> entry : accByCustomer.entrySet()) {
+            PartnerReadPort.CompanySummary cust = customersById.get(entry.getKey());
+            if (cust == null) continue;
+            Accumulator acc = entry.getValue();
+            if (acc.open.compareTo(BigDecimal.ZERO) <= 0 && acc.credit.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+
+            BigDecimal netExp = acc.open.subtract(acc.credit).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+            BigDecimal limitInBase = cust.creditLimit() != null
+                    ? convertAmount(cust.creditLimit(), cust.defaultCurrency(), baseCurrency)
+                    : null;
+            boolean limitExceeded = limitInBase != null && netExp.compareTo(limitInBase) > 0;
+
+            if (acc.open.compareTo(BigDecimal.ZERO) > 0) {
+                withBalance++;
+            }
+            if (acc.overdueOrders > 0) {
+                overdueCustomers++;
+            }
+            fleetOpen = fleetOpen.add(acc.open);
+            fleetCurrent = fleetCurrent.add(acc.current);
+            fleet1_30 = fleet1_30.add(acc.d1_30);
+            fleet31_60 = fleet31_60.add(acc.d31_60);
+            fleet61 = fleet61.add(acc.d61);
+            fleetCredit = fleetCredit.add(acc.credit);
+
+            if (needle != null) {
+                String name = cust.name() != null ? cust.name().toLowerCase(Locale.ROOT) : "";
+                String code = cust.code() != null ? cust.code().toLowerCase(Locale.ROOT) : "";
+                if (!name.contains(needle) && !code.contains(needle)) continue;
+            }
+            if (Boolean.TRUE.equals(overdueOnly) && acc.overdueOrders == 0) continue;
+            if (Boolean.TRUE.equals(creditAlertOnly) && !cust.creditHold() && !limitExceeded) continue;
+
+            rows.add(new CustomerReceivableAgingRow(
+                    cust.id(),
+                    cust.name(),
+                    cust.code(),
+                    cust.defaultCurrency(),
+                    acc.open.setScale(4, RoundingMode.HALF_UP),
+                    acc.current.setScale(4, RoundingMode.HALF_UP),
+                    acc.d1_30.setScale(4, RoundingMode.HALF_UP),
+                    acc.d31_60.setScale(4, RoundingMode.HALF_UP),
+                    acc.d61.setScale(4, RoundingMode.HALF_UP),
+                    acc.credit.setScale(4, RoundingMode.HALF_UP),
+                    netExp,
+                    limitInBase,
+                    cust.creditHold(),
+                    limitExceeded,
+                    acc.openOrders,
+                    acc.overdueOrders
+            ));
+        }
+
+        rows.sort(Comparator.comparing(CustomerReceivableAgingRow::openReceivableInBase).reversed()
+                .thenComparing(CustomerReceivableAgingRow::customerName));
+
+        return new ReceivablesOverviewResponse(
+                baseCurrency,
+                fleetOpen,
+                fleetCurrent,
+                fleet1_30,
+                fleet31_60,
+                fleet61,
+                fleetCredit,
+                withBalance,
+                overdueCustomers,
+                rows
+        );
+    }
+
+    @Transactional(readOnly = true)
+    public CustomerStatementView getCustomerStatement(UUID customerId) {
+        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(customerId);
+        String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
+        String currency = customer.defaultCurrency() != null ? customer.defaultCurrency() : baseCurrency;
+        LocalDate asOfDate = LocalDate.now();
+
+        List<SalesOrder> orders = salesOrderRepository.findByCustomerIdAndStatusNot(customerId, "CANCELLED");
+        orders.sort(Comparator.comparing((SalesOrder s) -> s.getDueDate() != null ? s.getDueDate() : s.getOrderDate(),
+                Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(SalesOrder::getCreatedAt));
+
+        Set<UUID> soIds = new HashSet<>();
+        for (SalesOrder so : orders) soIds.add(so.getId());
+        Map<UUID, List<SalesOrderLineItem>> linesBySo = new HashMap<>();
+        Map<UUID, List<SalesOrderPayment>> paymentsBySo = new HashMap<>();
+        if (!soIds.isEmpty()) {
+            for (SalesOrderLineItem l : lineItemRepository.findBySalesOrderIdInOrderByCreatedAtAsc(soIds)) {
+                linesBySo.computeIfAbsent(l.getSalesOrderId(), k -> new ArrayList<>()).add(l);
+            }
+            for (SalesOrderPayment p : paymentRepository.findBySalesOrderIdInOrderByPaidAtAsc(soIds)) {
+                paymentsBySo.computeIfAbsent(p.getSalesOrderId(), k -> new ArrayList<>()).add(p);
+            }
+        }
+
+        List<StatementInvoiceLine> invoiceLines = new ArrayList<>();
+        BigDecimal totalInvoiced = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal totalPaid = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal totalOpen = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal currentBucket = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal d1_30 = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal d31_60 = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal d61 = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+
+        for (SalesOrder so : orders) {
+            List<SalesOrderLineItem> lines = linesBySo.getOrDefault(so.getId(), List.of());
+            List<SalesOrderPayment> payments = paymentsBySo.getOrDefault(so.getId(), List.of());
+            BigDecimal total = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+            BigDecimal settled = sumNetSettled(payments);
+            BigDecimal balanceDue = total.subtract(settled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+            if (balanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
+
+            BigDecimal totalInCust = convertAmount(total, so.getCurrency(), currency);
+            BigDecimal settledInCust = convertAmount(settled, so.getCurrency(), currency);
+            BigDecimal dueInCust = convertAmount(balanceDue, so.getCurrency(), currency);
+
+            totalInvoiced = totalInvoiced.add(totalInCust);
+            totalPaid = totalPaid.add(settledInCust);
+            totalOpen = totalOpen.add(dueInCust);
+
+            long daysOver = PaymentTermsUtils.daysOverdue(so.getStatus(), balanceDue, so.getDueDate(), asOfDate);
+            switch (PaymentTermsUtils.classifyAgingBucket(daysOver)) {
+                case CURRENT -> currentBucket = currentBucket.add(dueInCust);
+                case DAYS_1_30 -> d1_30 = d1_30.add(dueInCust);
+                case DAYS_31_60 -> d31_60 = d31_60.add(dueInCust);
+                case DAYS_61_PLUS -> d61 = d61.add(dueInCust);
+            }
+
+            invoiceLines.add(new StatementInvoiceLine(
+                    so.getId(),
+                    so.getReference(),
+                    so.getOrderDate(),
+                    so.getDueDate(),
+                    daysOver,
+                    so.getPaymentTerms(),
+                    so.getPaymentStatus(),
+                    totalInCust,
+                    settledInCust,
+                    dueInCust
+            ));
+        }
+
+        List<AvailableCustomerCreditItem> credits = loadAvailableCustomerCreditItems(customerId, currency);
+        BigDecimal storeCredit = credits.stream()
+                .filter(c -> "STORE_CREDIT".equals(c.sourceType()))
+                .map(AvailableCustomerCreditItem::remainingAmountInCustomerCurrency)
+                .reduce(BigDecimal.ZERO, BigDecimal::add).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal advances = credits.stream()
+                .filter(c -> "CUSTOMER_ADVANCE".equals(c.sourceType()))
+                .map(AvailableCustomerCreditItem::remainingAmountInCustomerCurrency)
+                .reduce(BigDecimal.ZERO, BigDecimal::add).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal totalCredit = storeCredit.add(advances).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal netPayable = totalOpen.subtract(totalCredit).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+
+        return new CustomerStatementView(
+                customer.id(),
+                customer.name(),
+                customer.code(),
+                currency,
+                asOfDate,
+                totalInvoiced,
+                totalPaid,
+                totalOpen,
+                currentBucket,
+                d1_30,
+                d31_60,
+                d61,
+                storeCredit,
+                advances,
+                totalCredit,
+                netPayable,
+                invoiceLines,
+                credits
+        );
+    }
+
+    @Transactional(readOnly = true)
+    public String renderCustomerStatementHtml(UUID customerId) {
+        CustomerStatementView st = getCustomerStatement(customerId);
+        String escCurr = HtmlDocumentBuilder.escape(st.currency());
+        StringBuilder rows = new StringBuilder();
+        for (StatementInvoiceLine line : st.openInvoices()) {
+            rows.append("<tr>")
+                    .append(HtmlDocumentBuilder.tdMono(HtmlDocumentBuilder.escape(line.reference())))
+                    .append(HtmlDocumentBuilder.tdLeft(line.orderDate() != null ? line.orderDate().toString() : "—"))
+                    .append(HtmlDocumentBuilder.tdLeft(line.dueDate() != null ? line.dueDate().toString() : "—"))
+                    .append(HtmlDocumentBuilder.tdRight(line.daysOverdue() > 0 ? line.daysOverdue() + "d" : "Current"))
+                    .append(HtmlDocumentBuilder.tdRight(line.totalAmount() + " " + escCurr))
+                    .append(HtmlDocumentBuilder.tdRight(line.paidOrCreditedAmount() + " " + escCurr))
+                    .append(HtmlDocumentBuilder.tdRightBold(line.balanceDue() + " " + escCurr))
+                    .append("</tr>");
+        }
+        String totalsHtml = """
+                <div>Current: %s %s &nbsp;|&nbsp; 1-30d: %s %s &nbsp;|&nbsp; 31-60d: %s %s &nbsp;|&nbsp; 60+d: %s %s</div>
+                <div style="margin-top:6px">Open Invoices Total: <strong>%s %s</strong></div>
+                <div>Available Credits &amp; Advances: -%s %s</div>
+                <div style="font-size:16px;margin-top:8px">Net Balance Payable: <strong>%s %s</strong></div>
+                """.formatted(
+                st.currentBucket(), escCurr,
+                st.days1To30Bucket(), escCurr,
+                st.days31To60Bucket(), escCurr,
+                st.days61PlusBucket(), escCurr,
+                st.totalOpenReceivable(), escCurr,
+                st.totalAvailableCredit(), escCurr,
+                st.netBalancePayable(), escCurr
+        );
+        return HtmlDocumentBuilder.renderDocument(new HtmlDocumentBuilder.DocumentSpec(
+                new HtmlDocumentBuilder.DocumentHeader(
+                        "STMT-" + (st.customerCode() != null ? st.customerCode() : st.customerId().toString().substring(0, 8)),
+                        "STATEMENT OF ACCOUNT",
+                        "Customer",
+                        st.customerName(),
+                        "OPEN",
+                        "AS OF " + st.asOfDate(),
+                        st.currency()
+                ),
+                List.of(
+                        new HtmlDocumentBuilder.TableColumn("Invoice / SO #", false),
+                        new HtmlDocumentBuilder.TableColumn("Order Date", false),
+                        new HtmlDocumentBuilder.TableColumn("Due Date", false),
+                        new HtmlDocumentBuilder.TableColumn("Overdue", true),
+                        new HtmlDocumentBuilder.TableColumn("Total", true),
+                        new HtmlDocumentBuilder.TableColumn("Paid", true),
+                        new HtmlDocumentBuilder.TableColumn("Balance Due", true)
+                ),
+                rows.toString(),
+                totalsHtml
+        ));
+    }
+
+    // =========================================================================
+    // Internal Helpers
+    // =========================================================================
+
+    private void enforceCreditHoldIfUnpaid(SalesOrder so, List<SalesOrderLineItem> lines, String action) {
+        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(so.getCustomerId());
+        if (!customer.creditHold()) {
+            return;
+        }
+        BigDecimal total = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+        BigDecimal settled = computeNetSettled(so.getId());
+        BigDecimal balanceDue = total.subtract(settled).max(BigDecimal.ZERO);
+        if (balanceDue.compareTo(BigDecimal.ZERO) > 0) {
+            throw new BusinessRuleException(
+                    "Customer is on Credit Hold — clear hold or collect full payment before " + action
+                            + (customer.creditHoldReason() != null && !customer.creditHoldReason().isBlank()
+                            ? " (" + customer.creditHoldReason() + ")" : "")
+            );
+        }
+    }
+
+    private void assertTotalCoversSettled(UUID salesOrderId, BigDecimal newTotal) {
+        BigDecimal settled = computeNetSettled(salesOrderId);
+        if (newTotal.compareTo(settled) < 0) {
+            throw new BusinessRuleException(
+                    "Cannot reduce order total (" + newTotal + ") below already paid/credited amount (" + settled + ")"
+            );
+        }
+    }
+
+    private BigDecimal computeNetSettled(UUID salesOrderId) {
+        return sumNetSettled(paymentRepository.findBySalesOrderIdOrderByPaidAtAsc(salesOrderId));
+    }
+
+    private void refreshAndSavePaymentStatus(SalesOrder so) {
+        List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        BigDecimal total = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+        refreshAndSavePaymentStatus(so, lines, total);
+    }
+
+    private void refreshAndSavePaymentStatus(SalesOrder so, List<SalesOrderLineItem> lines, BigDecimal totalAmount) {
+        BigDecimal settled = computeNetSettled(so.getId());
+        String status = PaymentTermsUtils.computePaymentStatus(so.getStatus(), !lines.isEmpty(), totalAmount, settled);
+        so.setPaymentStatus(status);
+        salesOrderRepository.saveAndFlush(so);
+    }
+
+    private SalesOrderPayment createReceiptAllocationPayment(
+            SalesOrder so,
+            CustomerPaymentReceipt receipt,
+            BigDecimal amount,
+            String method,
+            Instant paidAt,
+            String notes
+    ) {
+        SalesOrderPayment sop = new SalesOrderPayment();
+        sop.setSalesOrderId(so.getId());
+        sop.setAmount(amount);
+        sop.setCurrency(so.getCurrency());
+        sop.setPaymentMethod(method);
+        sop.setCustomerReceiptId(receipt.getId());
+        sop.setReference(receipt.getReceiptNumber());
+        sop.setPaidAt(paidAt);
+        sop.setNotes(notes);
+        return paymentRepository.saveAndFlush(sop);
+    }
+
+    private void redeemStoreCredit(
+            SalesOrder so, BigDecimal amount, UUID sourceRmaSettlementId,
+            String reference, Instant paidAt, String notes
+    ) {
+        if (sourceRmaSettlementId != null) {
+            ReturnOrderSettlement credit = rmaSettlementRepository.findByIdForUpdate(sourceRmaSettlementId)
+                    .orElseThrow(() -> new ResourceNotFoundException("RMA store credit not found: " + sourceRmaSettlementId));
+            ReturnOrder ro = returnOrderRepository.findById(credit.getReturnOrderId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Return order not found"));
+            if (!ro.getCustomerId().equals(so.getCustomerId()) || "CANCELLED".equals(ro.getStatus())) {
+                throw new BusinessRuleException("Store credit does not belong to an active RMA for this customer");
+            }
+            if (credit.isVoided() || !"STORE_CREDIT".equals(credit.getSettlementType())) {
+                throw new BusinessRuleException("Selected settlement is not an active STORE_CREDIT");
+            }
+            if (!credit.getCurrency().equalsIgnoreCase(so.getCurrency())) {
+                throw new BusinessRuleException("Store credit currency (" + credit.getCurrency() + ") does not match order currency (" + so.getCurrency() + ")");
+            }
+            BigDecimal available = credit.getRemainingCreditAmount() != null ? credit.getRemainingCreditAmount() : BigDecimal.ZERO;
+            if (amount.compareTo(available) > 0) {
+                throw new BusinessRuleException("Requested amount (" + amount + ") exceeds remaining store credit (" + available + ")");
+            }
+            credit.setRemainingCreditAmount(available.subtract(amount).setScale(4, RoundingMode.HALF_UP));
+            rmaSettlementRepository.saveAndFlush(credit);
+            saveCreditPayment(so, amount, "STORE_CREDIT", null, credit.getId(),
+                    reference != null ? reference : ro.getReference(), paidAt, notes);
+            return;
+        }
+
+        List<ReturnOrderSettlement> availableCredits = rmaSettlementRepository
+                .findAvailableStoreCreditsForCustomerForUpdate(so.getCustomerId(), so.getCurrency());
+        BigDecimal totalAvail = availableCredits.stream()
+                .map(c -> c.getRemainingCreditAmount() != null ? c.getRemainingCreditAmount() : BigDecimal.ZERO)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (amount.compareTo(totalAvail) > 0) {
+            throw new BusinessRuleException("Requested store credit (" + amount + ") exceeds available store credit (" + totalAvail + ")");
+        }
+        BigDecimal rem = amount;
+        for (ReturnOrderSettlement credit : availableCredits) {
+            if (rem.compareTo(BigDecimal.ZERO) <= 0) break;
+            BigDecimal avail = credit.getRemainingCreditAmount();
+            BigDecimal take = rem.min(avail).setScale(4, RoundingMode.HALF_UP);
+            credit.setRemainingCreditAmount(avail.subtract(take).setScale(4, RoundingMode.HALF_UP));
+            rmaSettlementRepository.saveAndFlush(credit);
+            saveCreditPayment(so, take, "STORE_CREDIT", null, credit.getId(), reference, paidAt, notes);
+            rem = rem.subtract(take).setScale(4, RoundingMode.HALF_UP);
+        }
+    }
+
+    private void redeemCustomerAdvance(
+            SalesOrder so, BigDecimal amount, UUID sourceReceiptId,
+            String reference, Instant paidAt, String notes
+    ) {
+        if (sourceReceiptId != null) {
+            CustomerPaymentReceipt receipt = receiptRepository.findByIdForUpdate(sourceReceiptId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Customer payment receipt not found: " + sourceReceiptId));
+            if (!receipt.getCustomerId().equals(so.getCustomerId()) || receipt.isVoided()) {
+                throw new BusinessRuleException("Receipt is not an active advance for this customer");
+            }
+            if (!receipt.getCurrency().equalsIgnoreCase(so.getCurrency())) {
+                throw new BusinessRuleException("Receipt currency (" + receipt.getCurrency() + ") does not match order currency (" + so.getCurrency() + ")");
+            }
+            if (amount.compareTo(receipt.getUnappliedAmount()) > 0) {
+                throw new BusinessRuleException("Requested amount (" + amount + ") exceeds unapplied receipt balance (" + receipt.getUnappliedAmount() + ")");
+            }
+            receipt.setUnappliedAmount(receipt.getUnappliedAmount().subtract(amount).setScale(4, RoundingMode.HALF_UP));
+            receiptRepository.saveAndFlush(receipt);
+            saveCreditPayment(so, amount, "CUSTOMER_ADVANCE", receipt.getId(), null,
+                    reference != null ? reference : receipt.getReceiptNumber(), paidAt, notes);
+            return;
+        }
+
+        List<CustomerPaymentReceipt> availableAdvances = receiptRepository
+                .findAvailableAdvancesForCustomerForUpdate(so.getCustomerId(), so.getCurrency());
+        BigDecimal totalAvail = availableAdvances.stream()
+                .map(CustomerPaymentReceipt::getUnappliedAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (amount.compareTo(totalAvail) > 0) {
+            throw new BusinessRuleException("Requested customer advance (" + amount + ") exceeds available unapplied advances (" + totalAvail + ")");
+        }
+        BigDecimal rem = amount;
+        for (CustomerPaymentReceipt receipt : availableAdvances) {
+            if (rem.compareTo(BigDecimal.ZERO) <= 0) break;
+            BigDecimal avail = receipt.getUnappliedAmount();
+            BigDecimal take = rem.min(avail).setScale(4, RoundingMode.HALF_UP);
+            receipt.setUnappliedAmount(avail.subtract(take).setScale(4, RoundingMode.HALF_UP));
+            receiptRepository.saveAndFlush(receipt);
+            saveCreditPayment(so, take, "CUSTOMER_ADVANCE", receipt.getId(), null,
+                    reference != null ? reference : receipt.getReceiptNumber(), paidAt, notes);
+            rem = rem.subtract(take).setScale(4, RoundingMode.HALF_UP);
+        }
+    }
+
+    private void redeemAutoCredit(SalesOrder so, BigDecimal amount, String reference, Instant paidAt, String notes) {
+        List<ReturnOrderSettlement> storeCredits = rmaSettlementRepository
+                .findAvailableStoreCreditsForCustomerForUpdate(so.getCustomerId(), so.getCurrency());
+        List<CustomerPaymentReceipt> advances = receiptRepository
+                .findAvailableAdvancesForCustomerForUpdate(so.getCustomerId(), so.getCurrency());
+
+        record CreditBucket(String type, Instant issuedAt, UUID id, ReturnOrderSettlement rma, CustomerPaymentReceipt rcpt) {}
+        List<CreditBucket> buckets = new ArrayList<>();
+        BigDecimal totalAvail = BigDecimal.ZERO;
+        for (ReturnOrderSettlement c : storeCredits) {
+            buckets.add(new CreditBucket("STORE_CREDIT", c.getSettledAt(), c.getId(), c, null));
+            totalAvail = totalAvail.add(c.getRemainingCreditAmount());
+        }
+        for (CustomerPaymentReceipt r : advances) {
+            buckets.add(new CreditBucket("CUSTOMER_ADVANCE", r.getReceivedAt(), r.getId(), null, r));
+            totalAvail = totalAvail.add(r.getUnappliedAmount());
+        }
+        if (amount.compareTo(totalAvail) > 0) {
+            throw new BusinessRuleException("Requested credit (" + amount + ") exceeds total available customer credit (" + totalAvail + ")");
+        }
+        buckets.sort(Comparator.comparing(CreditBucket::issuedAt).thenComparing(CreditBucket::id));
+
+        BigDecimal rem = amount;
+        for (CreditBucket b : buckets) {
+            if (rem.compareTo(BigDecimal.ZERO) <= 0) break;
+            if ("STORE_CREDIT".equals(b.type())) {
+                BigDecimal avail = b.rma().getRemainingCreditAmount();
+                BigDecimal take = rem.min(avail).setScale(4, RoundingMode.HALF_UP);
+                b.rma().setRemainingCreditAmount(avail.subtract(take).setScale(4, RoundingMode.HALF_UP));
+                rmaSettlementRepository.saveAndFlush(b.rma());
+                saveCreditPayment(so, take, "STORE_CREDIT", null, b.rma().getId(), reference, paidAt, notes);
+                rem = rem.subtract(take).setScale(4, RoundingMode.HALF_UP);
+            } else {
+                BigDecimal avail = b.rcpt().getUnappliedAmount();
+                BigDecimal take = rem.min(avail).setScale(4, RoundingMode.HALF_UP);
+                b.rcpt().setUnappliedAmount(avail.subtract(take).setScale(4, RoundingMode.HALF_UP));
+                receiptRepository.saveAndFlush(b.rcpt());
+                saveCreditPayment(so, take, "CUSTOMER_ADVANCE", b.rcpt().getId(), null,
+                        reference != null ? reference : b.rcpt().getReceiptNumber(), paidAt, notes);
+                rem = rem.subtract(take).setScale(4, RoundingMode.HALF_UP);
+            }
+        }
+    }
+
+    private void saveCreditPayment(
+            SalesOrder so, BigDecimal amount, String method, UUID receiptId, UUID rmaSettlementId,
+            String reference, Instant paidAt, String notes
+    ) {
+        SalesOrderPayment sop = new SalesOrderPayment();
+        sop.setSalesOrderId(so.getId());
+        sop.setAmount(amount);
+        sop.setCurrency(so.getCurrency());
+        sop.setPaymentMethod(method);
+        sop.setCustomerReceiptId(receiptId);
+        sop.setSourceRmaSettlementId(rmaSettlementId);
+        sop.setReference(reference);
+        sop.setPaidAt(paidAt);
+        sop.setNotes(notes);
+        paymentRepository.saveAndFlush(sop);
+    }
+
+    private List<AvailableCustomerCreditItem> loadAvailableCustomerCreditItems(UUID customerId, String customerCurrency) {
+        List<ReturnOrderSettlement> storeCredits = rmaSettlementRepository.findAvailableStoreCreditsForCustomer(customerId);
+        List<CustomerPaymentReceipt> advances = receiptRepository.findAvailableAdvancesForCustomer(customerId);
+
+        Map<UUID, String> rmaRefsById = new HashMap<>();
+        if (!storeCredits.isEmpty()) {
+            Set<UUID> roIds = new HashSet<>();
+            for (ReturnOrderSettlement s : storeCredits) roIds.add(s.getReturnOrderId());
+            for (ReturnOrder ro : returnOrderRepository.findAllById(roIds)) {
+                rmaRefsById.put(ro.getId(), ro.getReference());
+            }
+        }
+
+        List<AvailableCustomerCreditItem> items = new ArrayList<>();
+        for (ReturnOrderSettlement s : storeCredits) {
+            BigDecimal rem = s.getRemainingCreditAmount() != null ? s.getRemainingCreditAmount() : BigDecimal.ZERO;
+            items.add(new AvailableCustomerCreditItem(
+                    "STORE_CREDIT",
+                    s.getId(),
+                    rmaRefsById.getOrDefault(s.getReturnOrderId(), "RMA"),
+                    s.getCurrency(),
+                    rem.setScale(4, RoundingMode.HALF_UP),
+                    convertAmount(rem, s.getCurrency(), customerCurrency),
+                    s.getSettledAt()
+            ));
+        }
+        for (CustomerPaymentReceipt r : advances) {
+            items.add(new AvailableCustomerCreditItem(
+                    "CUSTOMER_ADVANCE",
+                    r.getId(),
+                    r.getReceiptNumber(),
+                    r.getCurrency(),
+                    r.getUnappliedAmount().setScale(4, RoundingMode.HALF_UP),
+                    convertAmount(r.getUnappliedAmount(), r.getCurrency(), customerCurrency),
+                    r.getReceivedAt()
+            ));
+        }
+        items.sort(Comparator.comparing(AvailableCustomerCreditItem::issuedAt).thenComparing(AvailableCustomerCreditItem::sourceId));
+        return items;
+    }
+
+    private BigDecimal convertAmount(BigDecimal amount, String fromCurrency, String toCurrency) {
+        if (amount == null) return BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        if (fromCurrency == null || toCurrency == null || fromCurrency.equalsIgnoreCase(toCurrency)) {
+            return amount.setScale(4, RoundingMode.HALF_UP);
+        }
+        return currencyConversionPort.convert(amount, fromCurrency, toCurrency).setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private CustomerPaymentReceiptView toReceiptView(
+            CustomerPaymentReceipt receipt,
+            String customerName,
+            List<SalesOrderPayment> allocations
+    ) {
+        Set<UUID> soIds = new HashSet<>();
+        for (SalesOrderPayment p : allocations) soIds.add(p.getSalesOrderId());
+        Map<UUID, String> soRefsById = new HashMap<>();
+        if (!soIds.isEmpty()) {
+            for (SalesOrder so : salesOrderRepository.findAllById(soIds)) {
+                soRefsById.put(so.getId(), so.getReference());
+            }
+        }
+        List<ReceiptAllocationView> allocViews = allocations.stream()
+                .map(p -> new ReceiptAllocationView(
+                        p.getId(),
+                        p.getSalesOrderId(),
+                        soRefsById.getOrDefault(p.getSalesOrderId(), ""),
+                        p.getAmount(),
+                        p.isVoided()
+                ))
+                .toList();
+        return new CustomerPaymentReceiptView(
+                receipt.getId(),
+                receipt.getReceiptNumber(),
+                receipt.getCustomerId(),
+                customerName,
+                receipt.getAmount(),
+                receipt.getUnappliedAmount(),
+                receipt.getCurrency(),
+                receipt.getPaymentMethod(),
+                receipt.getReference(),
+                receipt.getReceivedAt(),
+                receipt.getNotes(),
+                receipt.isVoided(),
+                receipt.getVoidedAt(),
+                receipt.getVoidReason(),
+                allocViews
+        );
+    }
+
+    private static BigDecimal sumPaidAmount(List<SalesOrderPayment> payments) {
+        return payments.stream()
+                .filter(p -> !p.isVoided() && !"RMA_OFFSET".equals(p.getPaymentMethod()))
+                .map(SalesOrderPayment::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal sumRmaOffset(List<SalesOrderPayment> payments) {
+        return payments.stream()
+                .filter(p -> !p.isVoided() && "RMA_OFFSET".equals(p.getPaymentMethod()))
+                .map(SalesOrderPayment::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal sumCreditsApplied(List<SalesOrderPayment> payments) {
+        return payments.stream()
+                .filter(p -> !p.isVoided()
+                        && ("STORE_CREDIT".equals(p.getPaymentMethod()) || "CUSTOMER_ADVANCE".equals(p.getPaymentMethod())))
+                .map(SalesOrderPayment::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal sumNetSettled(List<SalesOrderPayment> payments) {
+        return sumPaidAmount(payments).add(sumRmaOffset(payments)).setScale(4, RoundingMode.HALF_UP);
+    }
+
     private SalesOrder requireSalesOrder(UUID id) {
         return salesOrderRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Sales order not found"));
+    }
+
+    private SalesOrder requireSalesOrderForUpdate(UUID id) {
+        return salesOrderRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Sales order not found"));
     }
 
@@ -650,7 +2124,7 @@ public class SalesOrderService {
                 ? partnerReadPort.getCompanySummaries(List.of(so.getCustomerId()))
                 : Map.of();
         String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
-        return toView(so, includeDetails, customers, null, baseCurrency);
+        return toView(so, includeDetails, customers, null, null, baseCurrency);
     }
 
     private SalesOrderView toView(
@@ -658,6 +2132,7 @@ public class SalesOrderService {
             boolean includeDetails,
             Map<UUID, PartnerReadPort.CompanySummary> customersById,
             Map<UUID, List<SalesOrderLineItem>> preloadedLinesBySo,
+            Map<UUID, List<SalesOrderPayment>> preloadedPaymentsBySo,
             String baseCurrency
     ) {
         PartnerReadPort.CompanySummary customer = Optional.ofNullable(customersById.get(so.getCustomerId()))
@@ -665,10 +2140,14 @@ public class SalesOrderService {
         List<SalesOrderLineItem> lines = preloadedLinesBySo != null
                 ? preloadedLinesBySo.getOrDefault(so.getId(), List.of())
                 : lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        List<SalesOrderPayment> payments = preloadedPaymentsBySo != null
+                ? preloadedPaymentsBySo.getOrDefault(so.getId(), List.of())
+                : paymentRepository.findBySalesOrderIdOrderByPaidAtAsc(so.getId());
         var breakdown = computeBreakdown(so, lines);
 
         List<SalesOrderLineView> lineViews = List.of();
         List<SalesOrderShipmentView> shipmentViews = List.of();
+        List<SalesOrderPaymentView> paymentViews = List.of();
         if (includeDetails) {
             Set<UUID> partIds = new HashSet<>();
             for (SalesOrderLineItem line : lines) {
@@ -718,9 +2197,20 @@ public class SalesOrderService {
             shipmentViews = shipmentRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId()).stream()
                     .map(this::toShipmentView)
                     .toList();
+            paymentViews = toPaymentViews(payments);
         }
+
         BigDecimal totalAmount = breakdown.netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
         BigDecimal totalAmountInBase = currencyConversionPort.convert(totalAmount, so.getCurrency(), baseCurrency);
+
+        BigDecimal paidAmount = sumPaidAmount(payments);
+        BigDecimal appliedRmaOffset = sumRmaOffset(payments);
+        BigDecimal creditsApplied = sumCreditsApplied(payments);
+        BigDecimal netSettled = paidAmount.add(appliedRmaOffset).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal balanceDue = totalAmount.subtract(netSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal balanceDueInBase = currencyConversionPort.convert(balanceDue, so.getCurrency(), baseCurrency);
+        String paymentStatus = PaymentTermsUtils.computePaymentStatus(so.getStatus(), !lines.isEmpty(), totalAmount, netSettled);
+        long daysOver = PaymentTermsUtils.daysOverdue(so.getStatus(), balanceDue, so.getDueDate(), LocalDate.now());
 
         return new SalesOrderView(
                 so.getId(),
@@ -741,15 +2231,74 @@ public class SalesOrderService {
                 breakdown.totalDiscountAmount(),
                 totalAmount,
                 totalAmountInBase,
+                paymentStatus,
+                so.getPaymentTerms(),
+                so.getDueDate(),
+                daysOver > 0,
+                daysOver,
+                paidAmount,
+                appliedRmaOffset,
+                creditsApplied,
+                balanceDue,
+                balanceDueInBase,
                 so.getOrderDate(),
                 so.getTargetDate(),
                 so.getShipmentDate(),
                 so.getNotes(),
                 lineViews,
                 shipmentViews,
+                paymentViews,
                 so.getCreatedAt(),
                 so.getUpdatedAt()
         );
+    }
+
+    private List<SalesOrderPaymentView> toPaymentViews(List<SalesOrderPayment> payments) {
+        if (payments.isEmpty()) return List.of();
+        Set<UUID> rcptIds = new HashSet<>();
+        Set<UUID> rmaSettleIds = new HashSet<>();
+        for (SalesOrderPayment p : payments) {
+            if (p.getCustomerReceiptId() != null) rcptIds.add(p.getCustomerReceiptId());
+            if (p.getSourceRmaSettlementId() != null) rmaSettleIds.add(p.getSourceRmaSettlementId());
+        }
+        Map<UUID, String> rcptNumbers = new HashMap<>();
+        if (!rcptIds.isEmpty()) {
+            for (CustomerPaymentReceipt r : receiptRepository.findAllById(rcptIds)) {
+                rcptNumbers.put(r.getId(), r.getReceiptNumber());
+            }
+        }
+        Map<UUID, String> rmaRefsBySettleId = new HashMap<>();
+        if (!rmaSettleIds.isEmpty()) {
+            List<ReturnOrderSettlement> settles = rmaSettlementRepository.findAllById(rmaSettleIds);
+            Set<UUID> roIds = new HashSet<>();
+            for (ReturnOrderSettlement s : settles) roIds.add(s.getReturnOrderId());
+            Map<UUID, String> roRefs = new HashMap<>();
+            for (ReturnOrder ro : returnOrderRepository.findAllById(roIds)) {
+                roRefs.put(ro.getId(), ro.getReference());
+            }
+            for (ReturnOrderSettlement s : settles) {
+                rmaRefsBySettleId.put(s.getId(), roRefs.get(s.getReturnOrderId()));
+            }
+        }
+        return payments.stream()
+                .map(p -> new SalesOrderPaymentView(
+                        p.getId(),
+                        p.getSalesOrderId(),
+                        p.getAmount(),
+                        p.getCurrency(),
+                        p.getPaymentMethod(),
+                        p.getCustomerReceiptId(),
+                        p.getCustomerReceiptId() != null ? rcptNumbers.get(p.getCustomerReceiptId()) : null,
+                        p.getSourceRmaSettlementId(),
+                        p.getSourceRmaSettlementId() != null ? rmaRefsBySettleId.get(p.getSourceRmaSettlementId()) : null,
+                        p.getReference(),
+                        p.getPaidAt(),
+                        p.getNotes(),
+                        p.isVoided(),
+                        p.getVoidedAt(),
+                        p.getVoidReason()
+                ))
+                .toList();
     }
 
     private OrderDiscountCalculator.OrderBreakdown<UUID> computeBreakdown(SalesOrder so, List<SalesOrderLineItem> lines) {

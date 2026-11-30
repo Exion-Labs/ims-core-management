@@ -2,6 +2,7 @@ package com.ims.purchasing.api;
 
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
+import com.ims.purchasing.application.PurchaseOrderService;
 import com.ims.purchasing.application.PurchaseReturnOrderService;
 import com.ims.shared.PaginationUtils;
 import jakarta.validation.Valid;
@@ -141,6 +142,16 @@ public class PurchaseReturnOrderController {
             @Valid @RequestBody PurchaseReturnOrderService.RecordPurchaseReturnSettlementCommand cmd
     ) {
         return service.recordSettlement(id, cmd);
+    }
+
+    @PostMapping("/{id}/settlements/{settlementId}/void")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public PurchaseReturnOrderService.PurchaseReturnOrderView voidSettlement(
+            @PathVariable UUID id,
+            @PathVariable UUID settlementId,
+            @RequestBody(required = false) PurchaseOrderService.VoidPurchaseOrderPaymentCommand cmd
+    ) {
+        return service.voidSettlement(id, settlementId, cmd);
     }
 
     @PostMapping("/{id}/cancel")

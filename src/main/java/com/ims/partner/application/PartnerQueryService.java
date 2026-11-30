@@ -105,7 +105,9 @@ public class PartnerQueryService implements PartnerReadPort {
         return new CompanySummary(
                 c.getId(), c.getName(), c.getCode(), c.getDefaultCurrency(),
                 c.isSupplier(), c.isManufacturer(), c.isCustomer(),
-                c.isInternalCompany(), c.isActive()
+                c.isInternalCompany(), c.isActive(),
+                c.getDefaultPaymentTerms(), c.getCreditLimit(),
+                c.isCreditHold(), c.getCreditHoldReason()
         );
     }
 

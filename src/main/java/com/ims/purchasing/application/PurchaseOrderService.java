@@ -12,10 +12,17 @@ import com.ims.partner.spi.PartnerReadPort;
 import com.ims.purchasing.domain.model.PurchaseOrder;
 import com.ims.purchasing.domain.model.PurchaseOrderExtraLine;
 import com.ims.purchasing.domain.model.PurchaseOrderLineItem;
+import com.ims.purchasing.domain.model.PurchaseOrderPayment;
+import com.ims.purchasing.domain.model.PurchaseReturnOrder;
+import com.ims.purchasing.domain.model.PurchaseReturnSettlement;
 import com.ims.purchasing.infrastructure.persistence.PurchaseOrderExtraLineRepository;
 import com.ims.purchasing.infrastructure.persistence.PurchaseOrderLineItemRepository;
+import com.ims.purchasing.infrastructure.persistence.PurchaseOrderPaymentRepository;
 import com.ims.purchasing.infrastructure.persistence.PurchaseOrderRepository;
+import com.ims.purchasing.infrastructure.persistence.PurchaseReturnOrderRepository;
+import com.ims.purchasing.infrastructure.persistence.PurchaseReturnSettlementRepository;
 import com.ims.shared.OrderDiscountCalculator;
+import com.ims.shared.PaymentTermsUtils;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
 import com.ims.shared.exception.ResourceNotFoundException;
@@ -23,6 +30,8 @@ import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
 import com.ims.stock.spi.StockReadPort;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
@@ -41,6 +50,7 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -53,6 +63,13 @@ import java.util.UUID;
 @Service
 @RequiresFeature(Feature.PURCHASING)
 public class PurchaseOrderService {
+
+    private static final Set<String> DIRECT_PAYMENT_METHODS = Set.of(
+            "BANK_TRANSFER", "CASH", "CHECK", "CARD", "OTHER"
+    );
+    private static final Set<String> ALL_PAYMENT_METHODS = Set.of(
+            "BANK_TRANSFER", "CASH", "CHECK", "CARD", "SUPPLIER_CREDIT_NOTE", "OTHER"
+    );
 
     public record PurchaseOrderLineView(
             UUID id,
@@ -97,6 +114,22 @@ public class PurchaseOrderService {
             BigDecimal lineTotal
     ) {}
 
+    public record PurchaseOrderPaymentView(
+            UUID id,
+            UUID purchaseOrderId,
+            BigDecimal amount,
+            String currency,
+            String paymentMethod,
+            UUID sourceRtvSettlementId,
+            String sourceRtvReference,
+            String reference,
+            Instant paidAt,
+            String notes,
+            boolean voided,
+            Instant voidedAt,
+            String voidReason
+    ) {}
+
     public record PurchaseOrderView(
             UUID id,
             String reference,
@@ -117,6 +150,16 @@ public class PurchaseOrderService {
             BigDecimal totalDiscountAmount,
             BigDecimal totalAmount,
             BigDecimal totalAmountInBase,
+            String paymentStatus,
+            String paymentTerms,
+            LocalDate dueDate,
+            boolean overdue,
+            long daysOverdue,
+            BigDecimal paidAmount,
+            BigDecimal appliedRtvOffsetAmount,
+            BigDecimal supplierCreditAppliedAmount,
+            BigDecimal balanceDue,
+            BigDecimal balanceDueInBase,
             UUID destinationLocationId,
             String destinationLocationPath,
             LocalDate issueDate,
@@ -125,8 +168,36 @@ public class PurchaseOrderService {
             String notes,
             List<PurchaseOrderLineView> lines,
             List<PurchaseOrderExtraLineView> extraLines,
+            List<PurchaseOrderPaymentView> payments,
             Instant createdAt,
             Instant updatedAt
+    ) {}
+
+    public record AvailableSupplierCreditItem(
+            UUID settlementId,
+            UUID rtvId,
+            String rtvReference,
+            String currency,
+            BigDecimal remainingAmount,
+            BigDecimal remainingAmountInSupplierCurrency,
+            Instant settledAt
+    ) {}
+
+    public record SupplierFinancialSummaryView(
+            UUID supplierId,
+            String supplierName,
+            String defaultCurrency,
+            String tenantBaseCurrency,
+            String defaultPaymentTerms,
+            BigDecimal openPayableInSupplierCurrency,
+            BigDecimal overduePayableInSupplierCurrency,
+            BigDecimal openPayableInBase,
+            BigDecimal overduePayableInBase,
+            BigDecimal availableCreditNoteInSupplierCurrency,
+            BigDecimal netPayableInSupplierCurrency,
+            long openOrderCount,
+            long overdueOrderCount,
+            List<AvailableSupplierCreditItem> availableCreditNotes
     ) {}
 
     public record CreatePurchaseOrderCommand(
@@ -140,7 +211,14 @@ public class PurchaseOrderService {
             @Size(max = 16) String discountType,
             @PositiveOrZero(message = "discountValue must be >= 0")
             @Digits(integer = 13, fraction = 6)
-            BigDecimal discountValue
+            BigDecimal discountValue,
+            @Size(max = 24) String paymentTerms,
+            LocalDate dueDate
+    ) {}
+
+    public record UpdatePurchaseOrderPaymentTermsCommand(
+            @Size(max = 24) String paymentTerms,
+            LocalDate dueDate
     ) {}
 
     public record AddLineItemCommand(
@@ -213,9 +291,28 @@ public class PurchaseOrderService {
             List<StockReadPort.StockItemView> createdStockItems
     ) {}
 
+    public record RecordPurchaseOrderPaymentCommand(
+            @NotNull(message = "amount is required")
+            @Positive(message = "amount must be > 0")
+            @Digits(integer = 15, fraction = 4)
+            BigDecimal amount,
+            @Size(max = 32) String paymentMethod,
+            UUID sourceRtvSettlementId,
+            @Size(max = 128) String reference,
+            Instant paidAt,
+            @Size(max = 500) String notes
+    ) {}
+
+    public record VoidPurchaseOrderPaymentCommand(
+            @Size(max = 250) String reason
+    ) {}
+
     private final PurchaseOrderRepository poRepository;
     private final PurchaseOrderLineItemRepository lineRepository;
     private final PurchaseOrderExtraLineRepository extraLineRepository;
+    private final PurchaseOrderPaymentRepository paymentRepository;
+    private final PurchaseReturnSettlementRepository rtvSettlementRepository;
+    private final PurchaseReturnOrderRepository rtvRepository;
     private final PartnerReadPort partnerReadPort;
     private final CurrencyConversionPort currencyConversionPort;
     private final CatalogReadPort catalogReadPort;
@@ -230,6 +327,9 @@ public class PurchaseOrderService {
             PurchaseOrderRepository poRepository,
             PurchaseOrderLineItemRepository lineRepository,
             PurchaseOrderExtraLineRepository extraLineRepository,
+            PurchaseOrderPaymentRepository paymentRepository,
+            PurchaseReturnSettlementRepository rtvSettlementRepository,
+            PurchaseReturnOrderRepository rtvRepository,
             PartnerReadPort partnerReadPort,
             CurrencyConversionPort currencyConversionPort,
             CatalogReadPort catalogReadPort,
@@ -243,6 +343,9 @@ public class PurchaseOrderService {
         this.poRepository = poRepository;
         this.lineRepository = lineRepository;
         this.extraLineRepository = extraLineRepository;
+        this.paymentRepository = paymentRepository;
+        this.rtvSettlementRepository = rtvSettlementRepository;
+        this.rtvRepository = rtvRepository;
         this.partnerReadPort = partnerReadPort;
         this.currencyConversionPort = currencyConversionPort;
         this.catalogReadPort = catalogReadPort;
@@ -255,7 +358,15 @@ public class PurchaseOrderService {
     }
 
     @Transactional(readOnly = true)
-    public Page<PurchaseOrderView> searchPurchaseOrders(String q, String status, UUID supplierId, Pageable pageable) {
+    public Page<PurchaseOrderView> searchPurchaseOrders(
+            String q,
+            String status,
+            UUID supplierId,
+            String paymentStatus,
+            Boolean overdue,
+            Pageable pageable
+    ) {
+        LocalDate today = LocalDate.now();
         Specification<PurchaseOrder> spec = (root, query, cb) -> {
             List<Predicate> preds = new ArrayList<>();
             if (q != null && !q.isBlank()) {
@@ -272,12 +383,33 @@ public class PurchaseOrderService {
             if (supplierId != null) {
                 preds.add(cb.equal(root.get("supplierId"), supplierId));
             }
+            if (paymentStatus != null && !paymentStatus.isBlank()) {
+                preds.add(cb.equal(root.get("paymentStatus"), paymentStatus.trim().toUpperCase(Locale.ROOT)));
+            }
+            if (overdue != null) {
+                Subquery<Long> hasLinesSub = query.subquery(Long.class);
+                Root<PurchaseOrderLineItem> lineRoot = hasLinesSub.from(PurchaseOrderLineItem.class);
+                hasLinesSub.select(cb.literal(1L))
+                        .where(cb.equal(lineRoot.get("purchaseOrderId"), root.get("id")));
+                Subquery<Long> hasExtrasSub = query.subquery(Long.class);
+                Root<PurchaseOrderExtraLine> extraRoot = hasExtrasSub.from(PurchaseOrderExtraLine.class);
+                hasExtrasSub.select(cb.literal(1L))
+                        .where(cb.equal(extraRoot.get("purchaseOrderId"), root.get("id")));
+                Predicate isOverduePred = cb.and(
+                        cb.notEqual(root.get("status"), PurchaseOrder.Status.CANCELLED.name()),
+                        cb.notEqual(root.get("paymentStatus"), "PAID"),
+                        cb.isNotNull(root.get("dueDate")),
+                        cb.lessThan(root.get("dueDate"), today),
+                        cb.or(cb.exists(hasLinesSub), cb.exists(hasExtrasSub))
+                );
+                preds.add(overdue ? isOverduePred : cb.not(isOverduePred));
+            }
             return cb.and(preds.toArray(new Predicate[0]));
         };
         Page<PurchaseOrder> page = poRepository.findAll(spec, pageable);
         List<PurchaseOrder> content = page.getContent();
         if (content.isEmpty()) {
-            return page.map(po -> toPurchaseOrderView(po, Map.of(), null, Map.of(), Map.of(), Map.of(), Map.of(), Map.of()));
+            return page.map(po -> toPurchaseOrderView(po, Map.of(), null, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of()));
         }
 
         String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
@@ -308,6 +440,11 @@ public class PurchaseOrderService {
             extrasByPo.computeIfAbsent(ex.getPurchaseOrderId(), k -> new ArrayList<>()).add(ex);
         }
 
+        Map<UUID, List<PurchaseOrderPayment>> paymentsByPo = new HashMap<>();
+        for (PurchaseOrderPayment p : paymentRepository.findByPurchaseOrderIdInOrderByPaidAtAsc(poIds)) {
+            paymentsByPo.computeIfAbsent(p.getPurchaseOrderId(), k -> new ArrayList<>()).add(p);
+        }
+
         Map<UUID, PartnerReadPort.CompanySummary> suppliersById = partnerReadPort.getCompanySummaries(supplierIds);
         Map<UUID, CatalogReadPort.PartSummary> partsById = catalogReadPort.getPartSummaries(partIds);
         Map<UUID, PartnerReadPort.SupplierPartSummary> spById = partnerReadPort.getSupplierPartSummaries(spIds);
@@ -319,6 +456,7 @@ public class PurchaseOrderService {
                 baseCurrency,
                 linesByPo,
                 extrasByPo,
+                paymentsByPo,
                 partsById,
                 spById,
                 locsById
@@ -357,6 +495,12 @@ public class PurchaseOrderService {
 
         OrderDiscountCalculator.NormalizedHeaderDiscount headerDiscount =
                 OrderDiscountCalculator.normalizeHeaderDiscount(cmd.discountType(), cmd.discountValue());
+        PaymentTermsUtils.ResolvedTerms resolvedTerms = PaymentTermsUtils.resolveTermsAndDueDate(
+                cmd.paymentTerms(),
+                cmd.dueDate(),
+                supplier.defaultPaymentTerms(),
+                LocalDate.now()
+        );
 
         PurchaseOrder po = new PurchaseOrder();
         po.setReference(sequenceService.nextReference("PO"));
@@ -367,11 +511,37 @@ public class PurchaseOrderService {
         po.setCurrency(currency);
         po.setDiscountType(headerDiscount.type().name());
         po.setDiscountValue(headerDiscount.value());
+        po.setPaymentStatus("UNPAID");
+        po.setPaymentTerms(resolvedTerms.terms().name());
+        po.setDueDate(resolvedTerms.dueDate());
         po.setDestinationLocationId(cmd.destinationLocationId());
         po.setTargetDate(cmd.targetDate());
         po.setNotes(cmd.notes());
 
         PurchaseOrder saved = poRepository.saveAndFlush(po);
+        return toPurchaseOrderView(saved);
+    }
+
+    @Transactional
+    public PurchaseOrderView updatePaymentTerms(UUID poId, UpdatePurchaseOrderPaymentTermsCommand cmd) {
+        PurchaseOrder po = requirePoForUpdate(poId);
+        if (PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())) {
+            throw new ConflictException("Cannot update payment terms on a cancelled purchase order");
+        }
+        LocalDate anchor = po.getIssueDate() != null
+                ? po.getIssueDate()
+                : (po.getCreatedAt() != null ? po.getCreatedAt().atZone(java.time.ZoneOffset.UTC).toLocalDate() : LocalDate.now());
+        PaymentTermsUtils.ResolvedTerms resolved = PaymentTermsUtils.resolveTermsAndDueDate(
+                cmd.paymentTerms(),
+                cmd.dueDate(),
+                null,
+                anchor
+        );
+        po.setPaymentTerms(resolved.terms().name());
+        po.setDueDate(resolved.dueDate());
+        PurchaseOrder saved = poRepository.saveAndFlush(po);
+        auditService.record("PurchaseOrder", saved.getId(), "PAYMENT_TERMS_UPDATE",
+                Map.of("paymentTerms", saved.getPaymentTerms(), "dueDate", saved.getDueDate().toString()), null);
         return toPurchaseOrderView(saved);
     }
 
@@ -431,6 +601,7 @@ public class PurchaseOrderService {
             stockOperationsPort.adjustOnOrderDelta(sp.partId(), cmd.quantity().multiply(sp.packQuantity()));
         }
 
+        refreshAndSavePaymentStatus(po);
         return toPurchaseOrderView(po);
     }
 
@@ -469,6 +640,7 @@ public class PurchaseOrderService {
         lineRepository.saveAndFlush(line);
 
         List<PurchaseOrderLineItem> allLines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+        List<PurchaseOrderExtraLine> allExtras = extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
         var breakdown = computeBreakdown(po, allLines);
         OrderDiscountCalculator.validateFixedDiscountWithinSubtotal(
                 breakdown.discountType(),
@@ -476,6 +648,8 @@ public class PurchaseOrderService {
                 breakdown.subtotal(),
                 !allLines.isEmpty()
         );
+        BigDecimal newTotal = computeTotalAmount(breakdown, allExtras);
+        assertTotalCoversSettled(poId, newTotal);
 
         if (PurchaseOrder.Status.PLACED.name().equals(po.getStatus())
                 || PurchaseOrder.Status.IN_PROGRESS.name().equals(po.getStatus())) {
@@ -485,6 +659,7 @@ public class PurchaseOrderService {
             }
         }
 
+        refreshAndSavePaymentStatus(po, !allLines.isEmpty() || !allExtras.isEmpty(), newTotal);
         return toPurchaseOrderView(po);
     }
 
@@ -514,11 +689,16 @@ public class PurchaseOrderService {
                 breakdown.subtotal(),
                 !allLines.isEmpty()
         );
+        List<PurchaseOrderExtraLine> allExtras = extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+        BigDecimal newTotal = computeTotalAmount(breakdown, allExtras);
+        assertTotalCoversSettled(poId, newTotal);
 
         String oldType = po.getDiscountType();
         BigDecimal oldVal = po.getDiscountValue();
         po.setDiscountType(header.type().name());
         po.setDiscountValue(header.value());
+        po.setPaymentStatus(PaymentTermsUtils.computePaymentStatus(
+                po.getStatus(), !allLines.isEmpty() || !allExtras.isEmpty(), newTotal, computeNetSettled(poId)));
         PurchaseOrder saved = poRepository.saveAndFlush(po);
 
         auditService.record("PurchaseOrder", saved.getId(), "DISCOUNT_UPDATE",
@@ -537,11 +717,20 @@ public class PurchaseOrderService {
         if (line.getReceived().compareTo(BigDecimal.ZERO) > 0) {
             throw new ConflictException("Cannot delete a PO line item that has already received stock");
         }
+        List<PurchaseOrderLineItem> remainingLines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId).stream()
+                .filter(l -> !l.getId().equals(line.getId()))
+                .toList();
+        List<PurchaseOrderExtraLine> allExtras = extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+        BigDecimal newTotal = computeTotalAmount(computeBreakdown(po, remainingLines), allExtras);
+        assertTotalCoversSettled(poId, newTotal);
+
         if (PurchaseOrder.Status.PLACED.name().equals(po.getStatus())
                 || PurchaseOrder.Status.IN_PROGRESS.name().equals(po.getStatus())) {
             stockOperationsPort.adjustOnOrderDelta(line.getPartId(), line.getQuantity().multiply(line.getPackQuantity()).negate());
         }
         lineRepository.delete(line);
+        lineRepository.flush();
+        refreshAndSavePaymentStatus(po, !remainingLines.isEmpty() || !allExtras.isEmpty(), newTotal);
         return toPurchaseOrderView(po);
     }
 
@@ -559,6 +748,7 @@ public class PurchaseOrderService {
         extra.setUnitPrice(cmd.unitPrice() != null ? cmd.unitPrice() : BigDecimal.ZERO);
         extra.setCurrency(po.getCurrency());
         extraLineRepository.saveAndFlush(extra);
+        refreshAndSavePaymentStatus(po);
         return toPurchaseOrderView(po);
     }
 
@@ -578,6 +768,11 @@ public class PurchaseOrderService {
         po.setStatus(PurchaseOrder.Status.PLACED.name());
         if (po.getIssueDate() == null) {
             po.setIssueDate(LocalDate.now());
+            if (!PaymentTermsUtils.PaymentTerms.CUSTOM.name().equals(po.getPaymentTerms())) {
+                PaymentTermsUtils.ResolvedTerms resolved = PaymentTermsUtils.resolveTermsAndDueDate(
+                        po.getPaymentTerms(), null, null, po.getIssueDate());
+                po.setDueDate(resolved.dueDate());
+            }
         }
         PurchaseOrder saved = poRepository.saveAndFlush(po);
 
@@ -618,6 +813,10 @@ public class PurchaseOrderService {
                 || PurchaseOrder.Status.CANCELLED.name().equals(oldStatus)) {
             throw new ConflictException("Order is already " + oldStatus);
         }
+        BigDecimal netSettled = computeNetSettled(poId);
+        if (netSettled.compareTo(BigDecimal.ZERO) > 0) {
+            throw new BusinessRuleException("Cannot cancel purchase order with active payments or return offsets (" + netSettled + "); void them first");
+        }
 
         if (PurchaseOrder.Status.PLACED.name().equals(oldStatus)
                 || PurchaseOrder.Status.IN_PROGRESS.name().equals(oldStatus)
@@ -631,6 +830,7 @@ public class PurchaseOrderService {
         }
 
         po.setStatus(PurchaseOrder.Status.CANCELLED.name());
+        po.setPaymentStatus("UNPAID");
         PurchaseOrder saved = poRepository.saveAndFlush(po);
         auditService.record("PurchaseOrder", saved.getId(), "STATUS_CHANGE",
                 Map.of("status", Map.of("from", oldStatus, "to", saved.getStatus())), null);
@@ -727,6 +927,228 @@ public class PurchaseOrderService {
         return new ReceiveLineResult(savedPo.getId(), savedPo.getStatus(), createdStock);
     }
 
+    // =========================================================================
+    // Supplier Payments, Credit Note Redemptions & AP Summary
+    // =========================================================================
+
+    @Transactional
+    public PurchaseOrderView recordPayment(UUID poId, RecordPurchaseOrderPaymentCommand cmd) {
+        PurchaseOrder po = requirePoForUpdate(poId);
+        if (PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())) {
+            throw new ConflictException("Cannot record payment on a cancelled purchase order");
+        }
+        String method = cmd.paymentMethod() != null && !cmd.paymentMethod().isBlank()
+                ? cmd.paymentMethod().trim().toUpperCase(Locale.ROOT)
+                : "BANK_TRANSFER";
+        if (!ALL_PAYMENT_METHODS.contains(method)) {
+            throw new ValidationException("Invalid paymentMethod: " + method);
+        }
+
+        List<PurchaseOrderLineItem> lines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+        List<PurchaseOrderExtraLine> extras = extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+        BigDecimal totalAmount = computeTotalAmount(computeBreakdown(po, lines), extras);
+        BigDecimal netSettled = computeNetSettled(poId);
+        BigDecimal balanceDue = totalAmount.subtract(netSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal amount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
+
+        if (balanceDue.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessRuleException("Purchase order is already paid in full");
+        }
+        if (amount.compareTo(balanceDue) > 0) {
+            throw new BusinessRuleException("Payment amount (" + amount + ") exceeds balance due (" + balanceDue + ")");
+        }
+
+        Instant paidAt = cmd.paidAt() != null ? cmd.paidAt() : Instant.now();
+
+        if (DIRECT_PAYMENT_METHODS.contains(method)) {
+            PurchaseOrderPayment payment = new PurchaseOrderPayment();
+            payment.setPurchaseOrderId(po.getId());
+            payment.setAmount(amount);
+            payment.setCurrency(po.getCurrency());
+            payment.setPaymentMethod(method);
+            payment.setReference(cmd.reference());
+            payment.setPaidAt(paidAt);
+            payment.setNotes(cmd.notes());
+            paymentRepository.saveAndFlush(payment);
+        } else {
+            redeemSupplierCreditNote(po, amount, cmd.sourceRtvSettlementId(), cmd.reference(), paidAt, cmd.notes());
+        }
+
+        refreshAndSavePaymentStatus(po, !lines.isEmpty() || !extras.isEmpty(), totalAmount);
+        auditService.record("PurchaseOrder", po.getId(), "PAYMENT_RECORDED",
+                Map.of("method", method, "amount", amount.toPlainString(), "paymentStatus", po.getPaymentStatus()), null);
+        outboxWriter.enqueue("purchase_order.payment_recorded", "PurchaseOrder", po.getId(),
+                Map.of("reference", po.getReference(), "method", method, "amount", amount.toPlainString()));
+        return toPurchaseOrderView(po);
+    }
+
+    @Transactional
+    public PurchaseOrderView voidPayment(UUID poId, UUID paymentId, VoidPurchaseOrderPaymentCommand cmd) {
+        PurchaseOrder po = requirePoForUpdate(poId);
+        PurchaseOrderPayment payment = paymentRepository.findByIdAndPurchaseOrderIdForUpdate(paymentId, poId)
+                .orElseThrow(() -> new ResourceNotFoundException("Purchase order payment not found: " + paymentId));
+        if (payment.isVoided()) {
+            throw new ConflictException("Payment is already voided");
+        }
+
+        String reason = cmd != null && cmd.reason() != null && !cmd.reason().isBlank() ? cmd.reason().trim() : null;
+        Instant now = Instant.now();
+
+        if (!"RTV_OFFSET".equals(payment.getPaymentMethod())) {
+            List<PurchaseOrderPayment> allPayments = paymentRepository.findByPurchaseOrderIdOrderByPaidAtAsc(poId);
+            BigDecimal currentPaid = sumPaidAmount(allPayments);
+            BigDecimal remainingPaidAfterVoid = currentPaid.subtract(payment.getAmount()).max(BigDecimal.ZERO);
+            BigDecimal priorRtvCashRefunds = rtvSettlementRepository.findActiveByLinkedPurchaseOrderId(poId).stream()
+                    .filter(s -> "SUPPLIER_REFUND".equals(s.getSettlementType()))
+                    .map(PurchaseReturnSettlement::getAmount)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (remainingPaidAfterVoid.compareTo(priorRtvCashRefunds) < 0) {
+                throw new BusinessRuleException(
+                        "Cannot void payment because linked RTV cash refunds (" + priorRtvCashRefunds
+                                + ") already drew against this paid balance"
+                );
+            }
+        }
+
+        if ("RTV_OFFSET".equals(payment.getPaymentMethod()) && payment.getSourceRtvSettlementId() != null) {
+            PurchaseReturnSettlement settlement = rtvSettlementRepository.findByIdForUpdate(payment.getSourceRtvSettlementId())
+                    .orElse(null);
+            if (settlement != null && !settlement.isVoided()) {
+                settlement.setVoided(true);
+                settlement.setVoidedAt(now);
+                settlement.setVoidReason(reason);
+                rtvSettlementRepository.saveAndFlush(settlement);
+                rtvRepository.findByIdForUpdate(settlement.getPurchaseReturnOrderId()).ifPresent(rtv -> {
+                    if (PurchaseReturnOrder.Status.COMPLETE.name().equals(rtv.getStatus())) {
+                        rtv.setStatus(PurchaseReturnOrder.Status.IN_PROGRESS.name());
+                        rtv.setCompletionDate(null);
+                        rtvRepository.saveAndFlush(rtv);
+                    }
+                });
+            }
+        } else if ("SUPPLIER_CREDIT_NOTE".equals(payment.getPaymentMethod()) && payment.getSourceRtvSettlementId() != null) {
+            PurchaseReturnSettlement settlement = rtvSettlementRepository.findByIdForUpdate(payment.getSourceRtvSettlementId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Source RTV supplier credit note not found"));
+            BigDecimal rem = settlement.getRemainingCreditAmount() != null ? settlement.getRemainingCreditAmount() : BigDecimal.ZERO;
+            settlement.setRemainingCreditAmount(rem.add(payment.getAmount()).setScale(4, RoundingMode.HALF_UP));
+            rtvSettlementRepository.saveAndFlush(settlement);
+        }
+
+        payment.setVoided(true);
+        payment.setVoidedAt(now);
+        payment.setVoidReason(reason);
+        paymentRepository.saveAndFlush(payment);
+
+        refreshAndSavePaymentStatus(po);
+        auditService.record("PurchaseOrder", po.getId(), "PAYMENT_VOIDED",
+                Map.of("paymentId", payment.getId().toString(), "amount", payment.getAmount().toPlainString()), null);
+        return toPurchaseOrderView(po);
+    }
+
+    @Transactional(readOnly = true)
+    public SupplierFinancialSummaryView getSupplierFinancialSummary(UUID supplierId) {
+        PartnerReadPort.CompanySummary supplier = partnerReadPort.requireCompanySummary(supplierId);
+        String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
+        String supplierCurrency = supplier.defaultCurrency() != null ? supplier.defaultCurrency() : baseCurrency;
+        LocalDate today = LocalDate.now();
+
+        List<PurchaseOrder> orders = poRepository.findBySupplierIdAndStatusNot(supplierId, PurchaseOrder.Status.CANCELLED.name());
+        Set<UUID> poIds = new HashSet<>();
+        for (PurchaseOrder po : orders) poIds.add(po.getId());
+
+        Map<UUID, List<PurchaseOrderLineItem>> linesByPo = new HashMap<>();
+        Map<UUID, List<PurchaseOrderExtraLine>> extrasByPo = new HashMap<>();
+        Map<UUID, List<PurchaseOrderPayment>> paymentsByPo = new HashMap<>();
+        if (!poIds.isEmpty()) {
+            for (PurchaseOrderLineItem l : lineRepository.findByPurchaseOrderIdInOrderByCreatedAtAsc(poIds)) {
+                linesByPo.computeIfAbsent(l.getPurchaseOrderId(), k -> new ArrayList<>()).add(l);
+            }
+            for (PurchaseOrderExtraLine ex : extraLineRepository.findByPurchaseOrderIdInOrderByCreatedAtAsc(poIds)) {
+                extrasByPo.computeIfAbsent(ex.getPurchaseOrderId(), k -> new ArrayList<>()).add(ex);
+            }
+            for (PurchaseOrderPayment p : paymentRepository.findByPurchaseOrderIdInOrderByPaidAtAsc(poIds)) {
+                paymentsByPo.computeIfAbsent(p.getPurchaseOrderId(), k -> new ArrayList<>()).add(p);
+            }
+        }
+
+        BigDecimal openInSupp = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal overdueInSupp = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal openInBase = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal overdueInBase = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        long openCount = 0;
+        long overdueCount = 0;
+
+        for (PurchaseOrder po : orders) {
+            List<PurchaseOrderLineItem> lines = linesByPo.getOrDefault(po.getId(), List.of());
+            List<PurchaseOrderExtraLine> extras = extrasByPo.getOrDefault(po.getId(), List.of());
+            List<PurchaseOrderPayment> payments = paymentsByPo.getOrDefault(po.getId(), List.of());
+            BigDecimal total = computeTotalAmount(computeBreakdown(po, lines), extras);
+            BigDecimal settled = sumNetSettled(payments);
+            BigDecimal balanceDue = total.subtract(settled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+            if (balanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
+
+            openCount++;
+            BigDecimal balSupp = convertAmount(balanceDue, po.getCurrency(), supplierCurrency);
+            BigDecimal balBase = convertAmount(balanceDue, po.getCurrency(), baseCurrency);
+            openInSupp = openInSupp.add(balSupp);
+            openInBase = openInBase.add(balBase);
+
+            long daysOver = PaymentTermsUtils.daysOverdue(po.getStatus(), balanceDue, po.getDueDate(), today);
+            if (daysOver > 0) {
+                overdueCount++;
+                overdueInSupp = overdueInSupp.add(balSupp);
+                overdueInBase = overdueInBase.add(balBase);
+            }
+        }
+
+        List<PurchaseReturnSettlement> creditNotes = rtvSettlementRepository.findAvailableCreditNotesForSupplier(supplierId);
+        Map<UUID, String> rtvRefsById = new HashMap<>();
+        if (!creditNotes.isEmpty()) {
+            Set<UUID> rtvIds = new HashSet<>();
+            for (PurchaseReturnSettlement s : creditNotes) rtvIds.add(s.getPurchaseReturnOrderId());
+            for (PurchaseReturnOrder rtv : rtvRepository.findAllById(rtvIds)) {
+                rtvRefsById.put(rtv.getId(), rtv.getReference());
+            }
+        }
+
+        List<AvailableSupplierCreditItem> creditItems = new ArrayList<>();
+        BigDecimal totalCreditNoteInSupp = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        for (PurchaseReturnSettlement s : creditNotes) {
+            BigDecimal rem = s.getRemainingCreditAmount() != null ? s.getRemainingCreditAmount() : BigDecimal.ZERO;
+            BigDecimal remInSupp = convertAmount(rem, s.getCurrency(), supplierCurrency);
+            totalCreditNoteInSupp = totalCreditNoteInSupp.add(remInSupp);
+            creditItems.add(new AvailableSupplierCreditItem(
+                    s.getId(),
+                    s.getPurchaseReturnOrderId(),
+                    rtvRefsById.getOrDefault(s.getPurchaseReturnOrderId(), "RTV"),
+                    s.getCurrency(),
+                    rem.setScale(4, RoundingMode.HALF_UP),
+                    remInSupp,
+                    s.getSettledAt()
+            ));
+        }
+        creditItems.sort(Comparator.comparing(AvailableSupplierCreditItem::settledAt).thenComparing(AvailableSupplierCreditItem::settlementId));
+
+        BigDecimal netPayable = openInSupp.subtract(totalCreditNoteInSupp).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+
+        return new SupplierFinancialSummaryView(
+                supplier.id(),
+                supplier.name(),
+                supplierCurrency,
+                baseCurrency,
+                supplier.defaultPaymentTerms(),
+                openInSupp,
+                overdueInSupp,
+                openInBase,
+                overdueInBase,
+                totalCreditNoteInSupp,
+                netPayable,
+                openCount,
+                overdueCount,
+                creditItems
+        );
+    }
+
     @Transactional(readOnly = true)
     public String renderBasicDocumentHtml(UUID poId) {
         PurchaseOrderView po = getPurchaseOrder(poId);
@@ -758,6 +1180,8 @@ public class PurchaseOrderService {
         if (po.extraLinesTotal() != null && po.extraLinesTotal().compareTo(BigDecimal.ZERO) > 0) {
             summaryRows.append("<div>Extra Charges: +").append(po.extraLinesTotal()).append(" ").append(escapeHtml(po.currency())).append("</div>");
         }
+        summaryRows.append("<div>Paid / Credited: ").append(po.paidAmount().add(po.appliedRtvOffsetAmount())).append(" ").append(escapeHtml(po.currency())).append("</div>");
+        summaryRows.append("<div><strong>Balance Due: ").append(po.balanceDue()).append(" ").append(escapeHtml(po.currency())).append("</strong> (").append(escapeHtml(po.paymentStatus())).append(")</div>");
         return """
                 <!DOCTYPE html>
                 <html><head><meta charset="utf-8"><title>%s</title></head>
@@ -770,7 +1194,7 @@ public class PurchaseOrderService {
                     <div style="text-align:right;font-size:13px">
                       <div>Status: <strong>%s</strong></div>
                       <div>Currency: <strong>%s</strong></div>
-                      <div>Issue Date: %s</div>
+                      <div>Issue Date: %s | Terms: %s | Due: %s</div>
                     </div>
                   </div>
                   <table style="width:100%%;border-collapse:collapse;margin-top:24px;font-size:13px">
@@ -800,6 +1224,8 @@ public class PurchaseOrderService {
                 escapeHtml(po.status()),
                 escapeHtml(po.currency()),
                 po.issueDate() != null ? po.issueDate().toString() : "Draft",
+                escapeHtml(po.paymentTerms()),
+                po.dueDate() != null ? po.dueDate().toString() : "—",
                 rowsHtml.toString(),
                 summaryRows.toString(),
                 po.totalAmount(),
@@ -807,6 +1233,143 @@ public class PurchaseOrderService {
                 po.totalAmountInBase(),
                 escapeHtml(po.tenantBaseCurrency())
         );
+    }
+
+    private void redeemSupplierCreditNote(
+            PurchaseOrder po, BigDecimal amount, UUID sourceRtvSettlementId,
+            String reference, Instant paidAt, String notes
+    ) {
+        if (sourceRtvSettlementId != null) {
+            PurchaseReturnSettlement credit = rtvSettlementRepository.findByIdForUpdate(sourceRtvSettlementId)
+                    .orElseThrow(() -> new ResourceNotFoundException("RTV supplier credit note not found: " + sourceRtvSettlementId));
+            PurchaseReturnOrder rtv = rtvRepository.findById(credit.getPurchaseReturnOrderId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Supplier return order not found"));
+            if (!rtv.getSupplierId().equals(po.getSupplierId()) || PurchaseReturnOrder.Status.CANCELLED.name().equals(rtv.getStatus())) {
+                throw new BusinessRuleException("Supplier credit note does not belong to an active RTV for this supplier");
+            }
+            if (credit.isVoided() || !"SUPPLIER_CREDIT_NOTE".equals(credit.getSettlementType())) {
+                throw new BusinessRuleException("Selected settlement is not an active SUPPLIER_CREDIT_NOTE");
+            }
+            if (!credit.getCurrency().equalsIgnoreCase(po.getCurrency())) {
+                throw new BusinessRuleException("Credit note currency (" + credit.getCurrency() + ") does not match PO currency (" + po.getCurrency() + ")");
+            }
+            BigDecimal avail = credit.getRemainingCreditAmount() != null ? credit.getRemainingCreditAmount() : BigDecimal.ZERO;
+            if (amount.compareTo(avail) > 0) {
+                throw new BusinessRuleException("Requested amount (" + amount + ") exceeds remaining credit note balance (" + avail + ")");
+            }
+            credit.setRemainingCreditAmount(avail.subtract(amount).setScale(4, RoundingMode.HALF_UP));
+            rtvSettlementRepository.saveAndFlush(credit);
+            saveCreditPayment(po, amount, credit.getId(), reference != null ? reference : rtv.getReference(), paidAt, notes);
+            return;
+        }
+
+        List<PurchaseReturnSettlement> available = rtvSettlementRepository
+                .findAvailableCreditNotesForSupplierForUpdate(po.getSupplierId(), po.getCurrency());
+        BigDecimal totalAvail = available.stream()
+                .map(c -> c.getRemainingCreditAmount() != null ? c.getRemainingCreditAmount() : BigDecimal.ZERO)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (amount.compareTo(totalAvail) > 0) {
+            throw new BusinessRuleException("Requested supplier credit note (" + amount + ") exceeds available credit (" + totalAvail + ")");
+        }
+        BigDecimal rem = amount;
+        for (PurchaseReturnSettlement credit : available) {
+            if (rem.compareTo(BigDecimal.ZERO) <= 0) break;
+            BigDecimal avail = credit.getRemainingCreditAmount();
+            BigDecimal take = rem.min(avail).setScale(4, RoundingMode.HALF_UP);
+            credit.setRemainingCreditAmount(avail.subtract(take).setScale(4, RoundingMode.HALF_UP));
+            rtvSettlementRepository.saveAndFlush(credit);
+            saveCreditPayment(po, take, credit.getId(), reference, paidAt, notes);
+            rem = rem.subtract(take).setScale(4, RoundingMode.HALF_UP);
+        }
+    }
+
+    private void saveCreditPayment(
+            PurchaseOrder po, BigDecimal amount, UUID rtvSettlementId,
+            String reference, Instant paidAt, String notes
+    ) {
+        PurchaseOrderPayment pop = new PurchaseOrderPayment();
+        pop.setPurchaseOrderId(po.getId());
+        pop.setAmount(amount);
+        pop.setCurrency(po.getCurrency());
+        pop.setPaymentMethod("SUPPLIER_CREDIT_NOTE");
+        pop.setSourceRtvSettlementId(rtvSettlementId);
+        pop.setReference(reference);
+        pop.setPaidAt(paidAt);
+        pop.setNotes(notes);
+        paymentRepository.saveAndFlush(pop);
+    }
+
+    private void assertTotalCoversSettled(UUID poId, BigDecimal newTotal) {
+        BigDecimal settled = computeNetSettled(poId);
+        if (newTotal.compareTo(settled) < 0) {
+            throw new BusinessRuleException(
+                    "Cannot reduce PO total (" + newTotal + ") below already paid/credited amount (" + settled + ")"
+            );
+        }
+    }
+
+    private BigDecimal computeNetSettled(UUID poId) {
+        return sumNetSettled(paymentRepository.findByPurchaseOrderIdOrderByPaidAtAsc(poId));
+    }
+
+    private void refreshAndSavePaymentStatus(PurchaseOrder po) {
+        List<PurchaseOrderLineItem> lines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId());
+        List<PurchaseOrderExtraLine> extras = extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId());
+        BigDecimal total = computeTotalAmount(computeBreakdown(po, lines), extras);
+        refreshAndSavePaymentStatus(po, !lines.isEmpty() || !extras.isEmpty(), total);
+    }
+
+    private void refreshAndSavePaymentStatus(PurchaseOrder po, boolean hasLinesOrExtras, BigDecimal totalAmount) {
+        BigDecimal settled = computeNetSettled(po.getId());
+        po.setPaymentStatus(PaymentTermsUtils.computePaymentStatus(po.getStatus(), hasLinesOrExtras, totalAmount, settled));
+        poRepository.saveAndFlush(po);
+    }
+
+    private static BigDecimal computeTotalAmount(
+            OrderDiscountCalculator.OrderBreakdown<UUID> breakdown,
+            List<PurchaseOrderExtraLine> extras
+    ) {
+        BigDecimal extraTotal = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        for (PurchaseOrderExtraLine ex : extras) {
+            extraTotal = extraTotal.add(ex.getQuantity().multiply(ex.getUnitPrice()).setScale(4, RoundingMode.HALF_UP));
+        }
+        return breakdown.netMerchandiseTotal().add(extraTotal).setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal sumPaidAmount(List<PurchaseOrderPayment> payments) {
+        return payments.stream()
+                .filter(p -> !p.isVoided() && !"RTV_OFFSET".equals(p.getPaymentMethod()))
+                .map(PurchaseOrderPayment::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal sumRtvOffset(List<PurchaseOrderPayment> payments) {
+        return payments.stream()
+                .filter(p -> !p.isVoided() && "RTV_OFFSET".equals(p.getPaymentMethod()))
+                .map(PurchaseOrderPayment::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal sumSupplierCreditApplied(List<PurchaseOrderPayment> payments) {
+        return payments.stream()
+                .filter(p -> !p.isVoided() && "SUPPLIER_CREDIT_NOTE".equals(p.getPaymentMethod()))
+                .map(PurchaseOrderPayment::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal sumNetSettled(List<PurchaseOrderPayment> payments) {
+        return sumPaidAmount(payments).add(sumRtvOffset(payments)).setScale(4, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal convertAmount(BigDecimal amount, String fromCurrency, String toCurrency) {
+        if (amount == null) return BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        if (fromCurrency == null || toCurrency == null || fromCurrency.equalsIgnoreCase(toCurrency)) {
+            return amount.setScale(4, RoundingMode.HALF_UP);
+        }
+        return currencyConversionPort.convert(amount, fromCurrency, toCurrency).setScale(4, RoundingMode.HALF_UP);
     }
 
     private PurchaseOrder requirePo(UUID id) {
@@ -825,6 +1388,7 @@ public class PurchaseOrderService {
 
         List<PurchaseOrderLineItem> lines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId());
         List<PurchaseOrderExtraLine> extras = extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId());
+        List<PurchaseOrderPayment> payments = paymentRepository.findByPurchaseOrderIdOrderByPaidAtAsc(po.getId());
 
         Set<UUID> partIds = new HashSet<>();
         Set<UUID> spIds = new HashSet<>();
@@ -846,6 +1410,7 @@ public class PurchaseOrderService {
                 baseCurrency,
                 Map.of(po.getId(), lines),
                 Map.of(po.getId(), extras),
+                Map.of(po.getId(), payments),
                 partsById,
                 spById,
                 locsById
@@ -858,6 +1423,7 @@ public class PurchaseOrderService {
             String baseCurrency,
             Map<UUID, List<PurchaseOrderLineItem>> linesByPo,
             Map<UUID, List<PurchaseOrderExtraLine>> extrasByPo,
+            Map<UUID, List<PurchaseOrderPayment>> paymentsByPo,
             Map<UUID, CatalogReadPort.PartSummary> partsById,
             Map<UUID, PartnerReadPort.SupplierPartSummary> spById,
             Map<UUID, StockReadPort.LocationView> locsById
@@ -936,7 +1502,19 @@ public class PurchaseOrderService {
         }
 
         BigDecimal total = breakdown.netMerchandiseTotal().add(extraLinesTotal).setScale(4, RoundingMode.HALF_UP);
-        BigDecimal totalInBase = currencyConversionPort.convert(total, po.getCurrency(), baseCurrency);
+        BigDecimal totalInBase = baseCurrency != null ? currencyConversionPort.convert(total, po.getCurrency(), baseCurrency) : total;
+
+        List<PurchaseOrderPayment> payments = paymentsByPo.getOrDefault(po.getId(), List.of());
+        BigDecimal paidAmount = sumPaidAmount(payments);
+        BigDecimal appliedRtvOffset = sumRtvOffset(payments);
+        BigDecimal creditApplied = sumSupplierCreditApplied(payments);
+        BigDecimal netSettled = paidAmount.add(appliedRtvOffset).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal balanceDue = total.subtract(netSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal balanceDueInBase = baseCurrency != null ? currencyConversionPort.convert(balanceDue, po.getCurrency(), baseCurrency) : balanceDue;
+        String paymentStatus = PaymentTermsUtils.computePaymentStatus(po.getStatus(), !lines.isEmpty() || !extraViews.isEmpty(), total, netSettled);
+        long daysOver = PaymentTermsUtils.daysOverdue(po.getStatus(), balanceDue, po.getDueDate(), LocalDate.now());
+
+        List<PurchaseOrderPaymentView> paymentViews = toPaymentViews(payments);
 
         return new PurchaseOrderView(
                 po.getId(),
@@ -958,6 +1536,16 @@ public class PurchaseOrderService {
                 breakdown.totalDiscountAmount(),
                 total,
                 totalInBase,
+                paymentStatus,
+                po.getPaymentTerms(),
+                po.getDueDate(),
+                daysOver > 0,
+                daysOver,
+                paidAmount,
+                appliedRtvOffset,
+                creditApplied,
+                balanceDue,
+                balanceDueInBase,
                 po.getDestinationLocationId(),
                 destLocPath,
                 po.getIssueDate(),
@@ -966,9 +1554,48 @@ public class PurchaseOrderService {
                 po.getNotes(),
                 lineViews,
                 extraViews,
+                paymentViews,
                 po.getCreatedAt(),
                 po.getUpdatedAt()
         );
+    }
+
+    private List<PurchaseOrderPaymentView> toPaymentViews(List<PurchaseOrderPayment> payments) {
+        if (payments.isEmpty()) return List.of();
+        Set<UUID> rtvSettleIds = new HashSet<>();
+        for (PurchaseOrderPayment p : payments) {
+            if (p.getSourceRtvSettlementId() != null) rtvSettleIds.add(p.getSourceRtvSettlementId());
+        }
+        Map<UUID, String> rtvRefsBySettleId = new HashMap<>();
+        if (!rtvSettleIds.isEmpty()) {
+            List<PurchaseReturnSettlement> settles = rtvSettlementRepository.findAllById(rtvSettleIds);
+            Set<UUID> rtvIds = new HashSet<>();
+            for (PurchaseReturnSettlement s : settles) rtvIds.add(s.getPurchaseReturnOrderId());
+            Map<UUID, String> rtvRefs = new HashMap<>();
+            for (PurchaseReturnOrder rtv : rtvRepository.findAllById(rtvIds)) {
+                rtvRefs.put(rtv.getId(), rtv.getReference());
+            }
+            for (PurchaseReturnSettlement s : settles) {
+                rtvRefsBySettleId.put(s.getId(), rtvRefs.get(s.getPurchaseReturnOrderId()));
+            }
+        }
+        return payments.stream()
+                .map(p -> new PurchaseOrderPaymentView(
+                        p.getId(),
+                        p.getPurchaseOrderId(),
+                        p.getAmount(),
+                        p.getCurrency(),
+                        p.getPaymentMethod(),
+                        p.getSourceRtvSettlementId(),
+                        p.getSourceRtvSettlementId() != null ? rtvRefsBySettleId.get(p.getSourceRtvSettlementId()) : null,
+                        p.getReference(),
+                        p.getPaidAt(),
+                        p.getNotes(),
+                        p.isVoided(),
+                        p.getVoidedAt(),
+                        p.getVoidReason()
+                ))
+                .toList();
     }
 
     private static OrderDiscountCalculator.OrderBreakdown<UUID> computeBreakdown(

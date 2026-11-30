@@ -5,6 +5,7 @@ import jakarta.persistence.MappedSuperclass;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.UUID;
 
 /**
  * Shared mapped superclass for customer (RMA) and supplier (RTV) financial settlements.
@@ -35,6 +36,18 @@ public abstract class BaseReturnSettlement extends BaseTenantEntity {
 
     @Column(name = "notes", length = 500)
     private String notes;
+
+    @Column(name = "voided", nullable = false)
+    private boolean voided = false;
+
+    @Column(name = "voided_at")
+    private Instant voidedAt;
+
+    @Column(name = "void_reason", length = 250)
+    private String voidReason;
+
+    @Column(name = "voided_by")
+    private UUID voidedBy;
 
     protected BaseReturnSettlement() {
     }
@@ -124,5 +137,37 @@ public abstract class BaseReturnSettlement extends BaseTenantEntity {
 
     public void setNotes(String notes) {
         this.notes = notes;
+    }
+
+    public boolean isVoided() {
+        return voided;
+    }
+
+    public void setVoided(boolean voided) {
+        this.voided = voided;
+    }
+
+    public Instant getVoidedAt() {
+        return voidedAt;
+    }
+
+    public void setVoidedAt(Instant voidedAt) {
+        this.voidedAt = voidedAt;
+    }
+
+    public String getVoidReason() {
+        return voidReason;
+    }
+
+    public void setVoidReason(String voidReason) {
+        this.voidReason = voidReason;
+    }
+
+    public UUID getVoidedBy() {
+        return voidedBy;
+    }
+
+    public void setVoidedBy(UUID voidedBy) {
+        this.voidedBy = voidedBy;
     }
 }

@@ -22,7 +22,11 @@ public interface PartnerReadPort {
             boolean manufacturer,
             boolean customer,
             boolean internalCompany,
-            boolean active
+            boolean active,
+            String defaultPaymentTerms,
+            BigDecimal creditLimit,
+            boolean creditHold,
+            String creditHoldReason
     ) {}
 
     record SupplierPriceBreakSummary(

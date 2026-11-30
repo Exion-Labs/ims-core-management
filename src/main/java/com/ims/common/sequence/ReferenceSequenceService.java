@@ -61,6 +61,7 @@ public class ReferenceSequenceService {
                 {"SO", "SO-"},
                 {"RMA", "RMA-"},
                 {"RTV", "RTV-"},
+                {"RCPT", "RCPT-"},
                 {"TO", "TO-"}
         };
         for (String[] def : defaults) {
