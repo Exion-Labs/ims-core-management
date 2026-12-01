@@ -28,7 +28,7 @@ public class PartParameterValidator {
     public record ValidatedParameter(String normalizedText, Double numericValue) {}
 
     private static final Pattern QUANTITY_PATTERN = Pattern.compile(
-            "^\\s*([+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?)\\s*([^\\d\\s+-].*)?$"
+            "^\\s*+([+-]?(?:\\d++(?:\\.\\d*+)?|\\.\\d++)(?:[eE][+-]?\\d++)?)\\s*+([^\\d\\s+-].*)?$"
     );
 
     private static final Map<String, Unit<?>> UNIT_REGISTRY = buildUnitRegistry();
