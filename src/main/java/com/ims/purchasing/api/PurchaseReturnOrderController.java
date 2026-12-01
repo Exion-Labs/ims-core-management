@@ -149,7 +149,7 @@ public class PurchaseReturnOrderController {
     public PurchaseReturnOrderService.PurchaseReturnOrderView voidSettlement(
             @PathVariable UUID id,
             @PathVariable UUID settlementId,
-            @RequestBody(required = false) PurchaseOrderService.VoidPurchaseOrderPaymentCommand cmd
+            @Valid @RequestBody(required = false) PurchaseOrderService.VoidPurchaseOrderPaymentCommand cmd
     ) {
         return service.voidSettlement(id, settlementId, cmd);
     }

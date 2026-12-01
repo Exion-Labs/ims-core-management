@@ -339,6 +339,9 @@ public class ReturnOrderService {
         String currency = cmd.currency() != null && !cmd.currency().isBlank()
                 ? cmd.currency().trim().toUpperCase(Locale.ROOT)
                 : (linkedSo != null ? linkedSo.getCurrency() : baseCurrency);
+        if (linkedSo != null && !linkedSo.getCurrency().equalsIgnoreCase(currency)) {
+            throw new BusinessRuleException("RMA currency (" + currency + ") must match linked sales order currency (" + linkedSo.getCurrency() + ")");
+        }
 
         ReturnOrder ro = new ReturnOrder();
         ro.setReference(sequenceService.nextReference("RMA"));
@@ -644,6 +647,24 @@ public class ReturnOrderService {
         }
         String method = normalizePaymentMethod(cmd.paymentMethod(), settlementType);
 
+        SalesOrder linkedSo = null;
+        if ("INVOICE_BALANCE_OFFSET".equals(settlementType)) {
+            if (ro.getSalesOrderId() == null) {
+                throw new BusinessRuleException("INVOICE_BALANCE_OFFSET requires a linked salesOrderId on the RMA");
+            }
+            linkedSo = salesOrderRepository.findByIdForUpdate(ro.getSalesOrderId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Linked sales order not found"));
+            if ("CANCELLED".equals(linkedSo.getStatus())) {
+                throw new ConflictException("Cannot offset against a cancelled sales order");
+            }
+            if (!linkedSo.getCurrency().equalsIgnoreCase(ro.getCurrency())) {
+                throw new BusinessRuleException("Linked sales order currency (" + linkedSo.getCurrency() + ") does not match RMA currency (" + ro.getCurrency() + ")");
+            }
+        } else if (("CUSTOMER_REFUND".equals(settlementType) || "STORE_CREDIT".equals(settlementType))
+                && ro.getSalesOrderId() != null) {
+            linkedSo = salesOrderRepository.findByIdForUpdate(ro.getSalesOrderId()).orElse(null);
+        }
+
         ReturnOrderView current = toView(ro, true);
         BigDecimal remaining = current.remainingBalance();
         BigDecimal amount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
@@ -656,16 +677,8 @@ public class ReturnOrderService {
                 throw new BusinessRuleException("Top-up payment (" + amount + ") exceeds balance due from customer (" + remaining + ")");
             }
         } else if ("INVOICE_BALANCE_OFFSET".equals(settlementType)) {
-            if (ro.getSalesOrderId() == null) {
-                throw new BusinessRuleException("INVOICE_BALANCE_OFFSET requires a linked salesOrderId on the RMA");
-            }
             if (remaining.compareTo(BigDecimal.ZERO) >= 0) {
                 throw new BusinessRuleException("No credit is due to the customer (remainingBalance: " + remaining + ")");
-            }
-            SalesOrder linkedSo = salesOrderRepository.findByIdForUpdate(ro.getSalesOrderId())
-                    .orElseThrow(() -> new ResourceNotFoundException("Linked sales order not found"));
-            if (!linkedSo.getCurrency().equalsIgnoreCase(ro.getCurrency())) {
-                throw new BusinessRuleException("Linked sales order currency (" + linkedSo.getCurrency() + ") does not match RMA currency (" + ro.getCurrency() + ")");
             }
             BigDecimal maxOffset = current.maxInvoiceOffsetAmount() != null ? current.maxInvoiceOffsetAmount() : BigDecimal.ZERO;
             if (amount.compareTo(maxOffset) > 0) {
@@ -745,6 +758,24 @@ public class ReturnOrderService {
         if ("CANCELLED".equals(ro.getStatus())) {
             throw new ConflictException("Cannot void settlement on a cancelled return order");
         }
+        ReturnOrderSettlement preCheck = settlementRepository.findById(settlementId)
+                .filter(s -> s.getReturnOrderId().equals(ro.getId()))
+                .orElseThrow(() -> new ResourceNotFoundException("Return order settlement not found: " + settlementId));
+        if (preCheck.isVoided()) {
+            throw new ConflictException("Settlement is already voided");
+        }
+
+        // Lock linked SalesOrder before ReturnOrderSettlement to match SalesOrderService.voidPayment lock order
+        SalesOrder linkedSo = null;
+        if ("INVOICE_BALANCE_OFFSET".equals(preCheck.getSettlementType())) {
+            UUID linkedSoId = salesOrderPaymentRepository.findBySourceRmaSettlementIdAndVoidedFalse(preCheck.getId())
+                    .map(SalesOrderPayment::getSalesOrderId)
+                    .orElse(ro.getSalesOrderId());
+            if (linkedSoId != null) {
+                linkedSo = salesOrderRepository.findByIdForUpdate(linkedSoId).orElse(null);
+            }
+        }
+
         ReturnOrderSettlement settlement = settlementRepository.findByIdForUpdate(settlementId)
                 .filter(s -> s.getReturnOrderId().equals(ro.getId()))
                 .orElseThrow(() -> new ResourceNotFoundException("Return order settlement not found: " + settlementId));
@@ -763,15 +794,18 @@ public class ReturnOrderService {
         Instant now = Instant.now();
 
         if ("INVOICE_BALANCE_OFFSET".equals(settlement.getSettlementType())) {
+            final SalesOrder lockedSo = linkedSo;
             salesOrderPaymentRepository.findBySourceRmaSettlementIdAndVoidedFalse(settlement.getId())
                     .ifPresent(sop -> {
-                        SalesOrder linkedSo = salesOrderRepository.findByIdForUpdate(sop.getSalesOrderId()).orElse(null);
+                        SalesOrder soToSync = lockedSo != null && lockedSo.getId().equals(sop.getSalesOrderId())
+                                ? lockedSo
+                                : salesOrderRepository.findByIdForUpdate(sop.getSalesOrderId()).orElse(null);
                         sop.setVoided(true);
                         sop.setVoidedAt(now);
                         sop.setVoidReason(reason);
                         salesOrderPaymentRepository.saveAndFlush(sop);
-                        if (linkedSo != null) {
-                            syncSalesOrderPaymentStatus(linkedSo);
+                        if (soToSync != null) {
+                            syncSalesOrderPaymentStatus(soToSync);
                         }
                     });
         }

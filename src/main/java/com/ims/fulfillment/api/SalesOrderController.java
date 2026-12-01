@@ -192,7 +192,7 @@ public class SalesOrderController {
     public SalesOrderService.SalesOrderView voidPayment(
             @PathVariable UUID id,
             @PathVariable UUID paymentId,
-            @RequestBody(required = false) SalesOrderService.VoidPaymentCommand cmd
+            @Valid @RequestBody(required = false) SalesOrderService.VoidPaymentCommand cmd
     ) {
         return salesOrderService.voidPayment(id, paymentId, cmd);
     }
@@ -208,17 +208,30 @@ public class SalesOrderController {
 
     @GetMapping("/customer-receipts")
     @PreAuthorize("hasAuthority('ORDER:VIEW')")
-    public List<SalesOrderService.CustomerPaymentReceiptView> listCustomerReceipts(
-            @RequestParam(required = false) UUID customerId
+    public Page<SalesOrderService.CustomerPaymentReceiptView> listCustomerReceipts(
+            @RequestParam(required = false) UUID customerId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size,
+            @RequestParam(required = false) String sort
     ) {
-        return salesOrderService.listCustomerPaymentReceipts(customerId);
+        return salesOrderService.listCustomerPaymentReceipts(
+                customerId,
+                PaginationUtils.pageable(page, size, 200, sort,
+                        java.util.Map.of(
+                                "receivedAt", "receivedAt",
+                                "receiptNumber", "receiptNumber",
+                                "amount", "amount",
+                                "createdAt", "createdAt"
+                        ),
+                        Sort.by(Sort.Direction.DESC, "receivedAt"))
+        );
     }
 
     @PostMapping("/customer-receipts/{receiptId}/void")
     @PreAuthorize("hasAuthority('ORDER:UPDATE')")
     public SalesOrderService.CustomerPaymentReceiptView voidCustomerReceipt(
             @PathVariable UUID receiptId,
-            @RequestBody(required = false) SalesOrderService.VoidPaymentCommand cmd
+            @Valid @RequestBody(required = false) SalesOrderService.VoidPaymentCommand cmd
     ) {
         return salesOrderService.voidCustomerPaymentReceipt(receiptId, cmd);
     }

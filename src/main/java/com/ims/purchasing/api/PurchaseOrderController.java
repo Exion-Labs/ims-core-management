@@ -191,7 +191,7 @@ public class PurchaseOrderController {
     public PurchaseOrderService.PurchaseOrderView voidPayment(
             @PathVariable UUID id,
             @PathVariable UUID paymentId,
-            @RequestBody(required = false) PurchaseOrderService.VoidPurchaseOrderPaymentCommand cmd
+            @Valid @RequestBody(required = false) PurchaseOrderService.VoidPurchaseOrderPaymentCommand cmd
     ) {
         return purchaseOrderService.voidPayment(id, paymentId, cmd);
     }

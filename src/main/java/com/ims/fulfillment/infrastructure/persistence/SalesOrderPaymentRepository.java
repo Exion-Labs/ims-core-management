@@ -20,6 +20,8 @@ public interface SalesOrderPaymentRepository extends JpaRepository<SalesOrderPay
 
     List<SalesOrderPayment> findByCustomerReceiptIdOrderByPaidAtAsc(UUID customerReceiptId);
 
+    List<SalesOrderPayment> findByCustomerReceiptIdInOrderByPaidAtAsc(Collection<UUID> customerReceiptIds);
+
     Optional<SalesOrderPayment> findBySourceRmaSettlementIdAndVoidedFalse(UUID sourceRmaSettlementId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

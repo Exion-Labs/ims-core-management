@@ -152,7 +152,8 @@ public class CompanyService {
             @Digits(integer = 15, fraction = 4)
             BigDecimal creditLimit,
             Boolean creditHold,
-            @Size(max = 250) String creditHoldReason
+            @Size(max = 250) String creditHoldReason,
+            Boolean clearCreditLimit
     ) {}
 
     public record CreateContactCommand(
@@ -322,7 +323,9 @@ public class CompanyService {
         if (cmd.defaultPaymentTerms() != null && !cmd.defaultPaymentTerms().isBlank()) {
             c.setDefaultPaymentTerms(PaymentTermsUtils.normalizeCompanyDefaultTerms(cmd.defaultPaymentTerms()).name());
         }
-        if (cmd.creditLimit() != null) {
+        if (Boolean.TRUE.equals(cmd.clearCreditLimit())) {
+            c.setCreditLimit(null);
+        } else if (cmd.creditLimit() != null) {
             if (cmd.creditLimit().compareTo(BigDecimal.ZERO) < 0) {
                 throw new ValidationException("creditLimit must be >= 0");
             }
@@ -377,7 +380,9 @@ public class CompanyService {
                     ? null
                     : PaymentTermsUtils.normalizeCompanyDefaultTerms(cmd.defaultPaymentTerms()).name());
         }
-        if (cmd.creditLimit() != null) {
+        if (Boolean.TRUE.equals(cmd.clearCreditLimit())) {
+            c.setCreditLimit(null);
+        } else if (cmd.creditLimit() != null) {
             if (cmd.creditLimit().compareTo(BigDecimal.ZERO) < 0) {
                 throw new ValidationException("creditLimit must be >= 0");
             }
@@ -402,6 +407,19 @@ public class CompanyService {
                             "creditLimit", saved.getCreditLimit() != null ? saved.getCreditLimit().toPlainString() : "UNLIMITED",
                             "creditHold", saved.isCreditHold()
                     ), null);
+        }
+        return toCompanyView(saved);
+    }
+
+    @Transactional
+    public CompanyView clearCreditLimit(UUID id) {
+        Company c = requireCompany(id);
+        BigDecimal prevLimit = c.getCreditLimit();
+        c.setCreditLimit(null);
+        Company saved = companyRepository.saveAndFlush(c);
+        if (prevLimit != null) {
+            auditService.record("Company", saved.getId(), "CREDIT_CONTROLS_UPDATE",
+                    Map.of("creditLimit", "UNLIMITED", "creditHold", saved.isCreditHold()), null);
         }
         return toCompanyView(saved);
     }

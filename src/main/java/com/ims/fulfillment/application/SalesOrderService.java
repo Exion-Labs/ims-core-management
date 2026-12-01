@@ -23,6 +23,7 @@ import com.ims.fulfillment.infrastructure.persistence.SalesOrderPaymentRepositor
 import com.ims.fulfillment.infrastructure.persistence.SalesOrderRepository;
 import com.ims.fulfillment.infrastructure.persistence.SalesOrderShipmentRepository;
 import com.ims.partner.spi.CurrencyConversionPort;
+import com.ims.partner.spi.ExchangeRateUpdatedEvent;
 import com.ims.partner.spi.PartnerReadPort;
 import com.ims.shared.HtmlDocumentBuilder;
 import com.ims.shared.OrderDiscountCalculator;
@@ -43,6 +44,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
+import org.springframework.context.event.EventListener;
 import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -66,6 +68,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 @RequiresFeature(Feature.SALES)
@@ -431,7 +434,7 @@ public class SalesOrderService {
             @Size(max = 128) String reference,
             Instant receivedAt,
             @Size(max = 500) String notes,
-            List<@Valid ReceiptInvoiceAllocationInput> allocations
+            List<@NotNull(message = "allocation must not be null") @Valid ReceiptInvoiceAllocationInput> allocations
     ) {}
 
     private final SalesOrderRepository salesOrderRepository;
@@ -536,7 +539,7 @@ public class SalesOrderService {
         List<SalesOrder> content = page.getContent();
         String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
         if (content.isEmpty()) {
-            return page.map(so -> toView(so, false, Map.of(), Map.of(), Map.of(), baseCurrency));
+            return page.map(so -> toView(so, false, Map.of(), Map.of(), Map.of(), baseCurrency, today));
         }
         Set<UUID> customerIds = new HashSet<>();
         Set<UUID> soIds = new HashSet<>();
@@ -553,7 +556,7 @@ public class SalesOrderService {
             paymentsBySo.computeIfAbsent(p.getSalesOrderId(), k -> new ArrayList<>()).add(p);
         }
         Map<UUID, PartnerReadPort.CompanySummary> customersById = partnerReadPort.getCompanySummaries(customerIds);
-        return page.map(so -> toView(so, false, customersById, linesBySo, paymentsBySo, baseCurrency));
+        return page.map(so -> toView(so, false, customersById, linesBySo, paymentsBySo, baseCurrency, today));
     }
 
     @Transactional(readOnly = true)
@@ -1135,20 +1138,53 @@ public class SalesOrderService {
         List<SalesOrderPayment> createdPayments = new ArrayList<>();
 
         if (cmd.allocations() == null || cmd.allocations().isEmpty()) {
-            List<SalesOrder> openOrders = salesOrderRepository.findOpenByCustomerIdForUpdate(customer.id(), currency);
-            for (SalesOrder so : openOrders) {
-                if (remainingToApply.compareTo(BigDecimal.ZERO) <= 0) break;
-                List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
-                BigDecimal soTotal = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
-                BigDecimal soSettled = computeNetSettled(so.getId());
-                BigDecimal soBalanceDue = soTotal.subtract(soSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
-                if (soBalanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
+            List<SalesOrder> candidates = salesOrderRepository.findOpenByCustomerId(customer.id(), currency);
+            List<UUID> candidateIds = new ArrayList<>();
+            if (!candidates.isEmpty()) {
+                Set<UUID> allCandIds = candidates.stream().map(SalesOrder::getId).collect(Collectors.toSet());
+                Map<UUID, List<SalesOrderLineItem>> preLines = new HashMap<>();
+                for (SalesOrderLineItem l : lineItemRepository.findBySalesOrderIdInOrderByCreatedAtAsc(allCandIds)) {
+                    preLines.computeIfAbsent(l.getSalesOrderId(), k -> new ArrayList<>()).add(l);
+                }
+                Map<UUID, List<SalesOrderPayment>> prePayments = new HashMap<>();
+                for (SalesOrderPayment p : paymentRepository.findBySalesOrderIdInOrderByPaidAtAsc(allCandIds)) {
+                    prePayments.computeIfAbsent(p.getSalesOrderId(), k -> new ArrayList<>()).add(p);
+                }
+                BigDecimal projectedRemaining = totalAmount;
+                for (SalesOrder cand : candidates) {
+                    if (projectedRemaining.compareTo(BigDecimal.ZERO) <= 0) break;
+                    List<SalesOrderLineItem> lines = preLines.getOrDefault(cand.getId(), List.of());
+                    BigDecimal soTotal = computeBreakdown(cand, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+                    BigDecimal soSettled = sumNetSettled(prePayments.getOrDefault(cand.getId(), List.of()));
+                    BigDecimal soBalanceDue = soTotal.subtract(soSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                    if (soBalanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
+                    candidateIds.add(cand.getId());
+                    projectedRemaining = projectedRemaining.subtract(soBalanceDue);
+                }
+            }
+            if (!candidateIds.isEmpty()) {
+                List<UUID> sortedIds = candidateIds.stream().sorted().toList();
+                List<SalesOrder> openOrders = new ArrayList<>(salesOrderRepository.findAllByIdInForUpdate(sortedIds));
+                openOrders.sort(Comparator
+                        .comparing((SalesOrder s) -> s.getDueDate() != null ? s.getDueDate() : s.getOrderDate(),
+                                Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(SalesOrder::getCreatedAt)
+                        .thenComparing(SalesOrder::getId));
+                for (SalesOrder so : openOrders) {
+                    if (remainingToApply.compareTo(BigDecimal.ZERO) <= 0) break;
+                    if ("CANCELLED".equals(so.getStatus()) || "PAID".equals(so.getPaymentStatus())) continue;
+                    List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+                    BigDecimal soTotal = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+                    BigDecimal soSettled = computeNetSettled(so.getId());
+                    BigDecimal soBalanceDue = soTotal.subtract(soSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                    if (soBalanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
 
-                BigDecimal allocAmt = remainingToApply.min(soBalanceDue).setScale(4, RoundingMode.HALF_UP);
-                SalesOrderPayment sop = createReceiptAllocationPayment(so, receipt, allocAmt, method, receivedAt, cmd.notes());
-                createdPayments.add(sop);
-                remainingToApply = remainingToApply.subtract(allocAmt).setScale(4, RoundingMode.HALF_UP);
-                refreshAndSavePaymentStatus(so, lines, soTotal);
+                    BigDecimal allocAmt = remainingToApply.min(soBalanceDue).setScale(4, RoundingMode.HALF_UP);
+                    SalesOrderPayment sop = createReceiptAllocationPayment(so, receipt, allocAmt, method, receivedAt, cmd.notes());
+                    createdPayments.add(sop);
+                    remainingToApply = remainingToApply.subtract(allocAmt).setScale(4, RoundingMode.HALF_UP);
+                    refreshAndSavePaymentStatus(so, lines, soTotal);
+                }
             }
         } else {
             Map<UUID, BigDecimal> requestedBySo = new LinkedHashMap<>();
@@ -1210,31 +1246,64 @@ public class SalesOrderService {
     }
 
     @Transactional(readOnly = true)
-    public List<CustomerPaymentReceiptView> listCustomerPaymentReceipts(UUID customerId) {
-        List<CustomerPaymentReceipt> receipts = customerId != null
-                ? receiptRepository.findByCustomerIdOrderByReceivedAtDesc(customerId)
-                : receiptRepository.findAll().stream()
-                .sorted(Comparator.comparing(CustomerPaymentReceipt::getReceivedAt).reversed())
-                .toList();
+    public Page<CustomerPaymentReceiptView> listCustomerPaymentReceipts(UUID customerId, Pageable pageable) {
+        Page<CustomerPaymentReceipt> page = customerId != null
+                ? receiptRepository.findByCustomerId(customerId, pageable)
+                : receiptRepository.findAll(pageable);
+        List<CustomerPaymentReceipt> receipts = page.getContent();
         if (receipts.isEmpty()) {
-            return List.of();
+            return page.map(r -> toReceiptView(r, "", List.of(), Map.of()));
         }
         Set<UUID> customerIds = new HashSet<>();
+        Set<UUID> receiptIds = new HashSet<>();
         for (CustomerPaymentReceipt r : receipts) {
             customerIds.add(r.getCustomerId());
+            receiptIds.add(r.getId());
         }
         Map<UUID, PartnerReadPort.CompanySummary> customersById = partnerReadPort.getCompanySummaries(customerIds);
-        List<CustomerPaymentReceiptView> views = new ArrayList<>();
-        for (CustomerPaymentReceipt r : receipts) {
-            PartnerReadPort.CompanySummary cust = customersById.get(r.getCustomerId());
-            List<SalesOrderPayment> allocs = paymentRepository.findByCustomerReceiptIdOrderByPaidAtAsc(r.getId());
-            views.add(toReceiptView(r, cust != null ? cust.name() : "", allocs));
+        Map<UUID, List<SalesOrderPayment>> allocsByReceiptId = new HashMap<>();
+        Set<UUID> soIds = new HashSet<>();
+        for (SalesOrderPayment p : paymentRepository.findByCustomerReceiptIdInOrderByPaidAtAsc(receiptIds)) {
+            if (p.getCustomerReceiptId() != null) {
+                allocsByReceiptId.computeIfAbsent(p.getCustomerReceiptId(), k -> new ArrayList<>()).add(p);
+            }
+            soIds.add(p.getSalesOrderId());
         }
-        return views;
+        Map<UUID, String> soRefsById = new HashMap<>();
+        if (!soIds.isEmpty()) {
+            for (SalesOrder so : salesOrderRepository.findAllById(soIds)) {
+                soRefsById.put(so.getId(), so.getReference());
+            }
+        }
+        return page.map(r -> {
+            PartnerReadPort.CompanySummary cust = customersById.get(r.getCustomerId());
+            List<SalesOrderPayment> allocs = allocsByReceiptId.getOrDefault(r.getId(), List.of());
+            return toReceiptView(r, cust != null ? cust.name() : "", allocs, soRefsById);
+        });
     }
 
     @Transactional
     public CustomerPaymentReceiptView voidCustomerPaymentReceipt(UUID receiptId, VoidPaymentCommand cmd) {
+        CustomerPaymentReceipt preReceipt = receiptRepository.findById(receiptId)
+                .orElseThrow(() -> new ResourceNotFoundException("Customer payment receipt not found: " + receiptId));
+        if (preReceipt.isVoided()) {
+            throw new ConflictException("Customer payment receipt is already voided");
+        }
+        List<UUID> preAffectedSoIds = paymentRepository.findByCustomerReceiptIdOrderByPaidAtAsc(preReceipt.getId()).stream()
+                .filter(p -> !p.isVoided())
+                .map(SalesOrderPayment::getSalesOrderId)
+                .distinct()
+                .sorted()
+                .toList();
+
+        // Lock SalesOrders before CustomerPaymentReceipt to match voidPayment/recordPayment lock order
+        Map<UUID, SalesOrder> lockedSos = new HashMap<>();
+        if (!preAffectedSoIds.isEmpty()) {
+            for (SalesOrder so : salesOrderRepository.findAllByIdInForUpdate(preAffectedSoIds)) {
+                lockedSos.put(so.getId(), so);
+            }
+        }
+
         CustomerPaymentReceipt receipt = receiptRepository.findByIdForUpdate(receiptId)
                 .orElseThrow(() -> new ResourceNotFoundException("Customer payment receipt not found: " + receiptId));
         if (receipt.isVoided()) {
@@ -1256,17 +1325,11 @@ public class SalesOrderService {
             );
         }
 
-        List<UUID> affectedSoIds = activeAllocations.stream()
+        Set<UUID> currentAffectedSoIds = activeAllocations.stream()
                 .map(SalesOrderPayment::getSalesOrderId)
-                .distinct()
-                .sorted()
-                .toList();
-
-        Map<UUID, SalesOrder> lockedSos = new HashMap<>();
-        if (!affectedSoIds.isEmpty()) {
-            for (SalesOrder so : salesOrderRepository.findAllByIdInForUpdate(affectedSoIds)) {
-                lockedSos.put(so.getId(), so);
-            }
+                .collect(Collectors.toSet());
+        if (!lockedSos.keySet().containsAll(currentAffectedSoIds)) {
+            throw new ConflictException("Receipt allocations changed concurrently; please retry");
         }
 
         Map<UUID, BigDecimal> voidedBySo = new HashMap<>();
@@ -1296,7 +1359,7 @@ public class SalesOrderService {
             paymentRepository.saveAndFlush(p);
         }
 
-        for (UUID soId : affectedSoIds) {
+        for (UUID soId : currentAffectedSoIds) {
             SalesOrder so = lockedSos.get(soId);
             if (so != null) {
                 refreshAndSavePaymentStatus(so);
@@ -1311,7 +1374,7 @@ public class SalesOrderService {
 
         PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(receipt.getCustomerId());
         auditService.record("CustomerPaymentReceipt", receipt.getId(), "VOID",
-                Map.of("receiptNumber", receipt.getReceiptNumber(), "affectedOrders", affectedSoIds.size()), null);
+                Map.of("receiptNumber", receipt.getReceiptNumber(), "affectedOrders", currentAffectedSoIds.size()), null);
         return toReceiptView(receipt, customer.name(), linkedPayments);
     }
 
@@ -1642,6 +1705,7 @@ public class SalesOrderService {
         BigDecimal d1_30 = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
         BigDecimal d31_60 = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
         BigDecimal d61 = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        Map<String, BigDecimal> openByCurrency = new LinkedHashMap<>();
 
         for (SalesOrder so : orders) {
             List<SalesOrderLineItem> lines = linesBySo.getOrDefault(so.getId(), List.of());
@@ -1650,6 +1714,9 @@ public class SalesOrderService {
             BigDecimal settled = sumNetSettled(payments);
             BigDecimal balanceDue = total.subtract(settled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
             if (balanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
+
+            String invCurr = so.getCurrency() != null ? so.getCurrency().toUpperCase(Locale.ROOT) : currency.toUpperCase(Locale.ROOT);
+            openByCurrency.merge(invCurr, balanceDue, BigDecimal::add);
 
             BigDecimal totalInCust = convertAmount(total, so.getCurrency(), currency);
             BigDecimal settledInCust = convertAmount(settled, so.getCurrency(), currency);
@@ -1691,7 +1758,19 @@ public class SalesOrderService {
                 .map(AvailableCustomerCreditItem::remainingAmountInCustomerCurrency)
                 .reduce(BigDecimal.ZERO, BigDecimal::add).setScale(4, RoundingMode.HALF_UP);
         BigDecimal totalCredit = storeCredit.add(advances).setScale(4, RoundingMode.HALF_UP);
-        BigDecimal netPayable = totalOpen.subtract(totalCredit).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        Map<String, BigDecimal> creditByCurrency = new HashMap<>();
+        for (AvailableCustomerCreditItem c : credits) {
+            if (c.currency() != null && c.remainingAmount() != null) {
+                creditByCurrency.merge(c.currency().toUpperCase(Locale.ROOT), c.remainingAmount(), BigDecimal::add);
+            }
+        }
+        BigDecimal netPayable = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        for (Map.Entry<String, BigDecimal> entry : openByCurrency.entrySet()) {
+            BigDecimal eligibleCredit = creditByCurrency.getOrDefault(entry.getKey(), BigDecimal.ZERO);
+            BigDecimal netInInvCurrency = entry.getValue().subtract(eligibleCredit).max(BigDecimal.ZERO);
+            netPayable = netPayable.add(convertAmount(netInInvCurrency, entry.getKey(), currency));
+        }
+        netPayable = netPayable.setScale(4, RoundingMode.HALF_UP);
 
         return new CustomerStatementView(
                 customer.id(),
@@ -1732,7 +1811,7 @@ public class SalesOrderService {
                     .append("</tr>");
         }
         String totalsHtml = """
-                <div>Current: %s %s &nbsp;|&nbsp; 1-30d: %s %s &nbsp;|&nbsp; 31-60d: %s %s &nbsp;|&nbsp; 60+d: %s %s</div>
+                <div>Current: %s %s &nbsp;|&nbsp; 1-30d: %s %s &nbsp;|&nbsp; 31-60d: %s %s &nbsp;|&nbsp; 61+d: %s %s</div>
                 <div style="margin-top:6px">Open Invoices Total: <strong>%s %s</strong></div>
                 <div>Available Credits &amp; Advances: -%s %s</div>
                 <div style="font-size:16px;margin-top:8px">Net Balance Payable: <strong>%s %s</strong></div>
@@ -1761,7 +1840,7 @@ public class SalesOrderService {
                         new HtmlDocumentBuilder.TableColumn("Due Date", false),
                         new HtmlDocumentBuilder.TableColumn("Overdue", true),
                         new HtmlDocumentBuilder.TableColumn("Total", true),
-                        new HtmlDocumentBuilder.TableColumn("Paid", true),
+                        new HtmlDocumentBuilder.TableColumn("Paid or credited", true),
                         new HtmlDocumentBuilder.TableColumn("Balance Due", true)
                 ),
                 rows.toString(),
@@ -1801,6 +1880,39 @@ public class SalesOrderService {
 
     private BigDecimal computeNetSettled(UUID salesOrderId) {
         return sumNetSettled(paymentRepository.findBySalesOrderIdOrderByPaidAtAsc(salesOrderId));
+    }
+
+    @EventListener
+    @Transactional
+    public void onExchangeRateUpdated(ExchangeRateUpdatedEvent event) {
+        List<SalesOrder> activeOrders = salesOrderRepository.findByStatusNot("CANCELLED");
+        if (activeOrders.isEmpty()) {
+            return;
+        }
+        Set<UUID> soIds = activeOrders.stream().map(SalesOrder::getId).collect(Collectors.toSet());
+        Map<UUID, List<SalesOrderLineItem>> linesBySo = new HashMap<>();
+        for (SalesOrderLineItem l : lineItemRepository.findBySalesOrderIdInOrderByCreatedAtAsc(soIds)) {
+            linesBySo.computeIfAbsent(l.getSalesOrderId(), k -> new ArrayList<>()).add(l);
+        }
+        Map<UUID, List<SalesOrderPayment>> paymentsBySo = new HashMap<>();
+        for (SalesOrderPayment p : paymentRepository.findBySalesOrderIdInOrderByPaidAtAsc(soIds)) {
+            paymentsBySo.computeIfAbsent(p.getSalesOrderId(), k -> new ArrayList<>()).add(p);
+        }
+        for (SalesOrder so : activeOrders) {
+            List<SalesOrderLineItem> lines = linesBySo.getOrDefault(so.getId(), List.of());
+            boolean hasForeignLine = lines.stream().anyMatch(l ->
+                    l.getSalePriceCurrency() != null && !l.getSalePriceCurrency().equalsIgnoreCase(so.getCurrency()));
+            if (!hasForeignLine) {
+                continue;
+            }
+            BigDecimal total = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+            BigDecimal settled = sumNetSettled(paymentsBySo.getOrDefault(so.getId(), List.of()));
+            String newStatus = PaymentTermsUtils.computePaymentStatus(so.getStatus(), !lines.isEmpty(), total, settled);
+            if (!newStatus.equals(so.getPaymentStatus())) {
+                so.setPaymentStatus(newStatus);
+                salesOrderRepository.save(so);
+            }
+        }
     }
 
     private void refreshAndSavePaymentStatus(SalesOrder so) {
@@ -2052,6 +2164,15 @@ public class SalesOrderService {
                 soRefsById.put(so.getId(), so.getReference());
             }
         }
+        return toReceiptView(receipt, customerName, allocations, soRefsById);
+    }
+
+    private CustomerPaymentReceiptView toReceiptView(
+            CustomerPaymentReceipt receipt,
+            String customerName,
+            List<SalesOrderPayment> allocations,
+            Map<UUID, String> soRefsById
+    ) {
         List<ReceiptAllocationView> allocViews = allocations.stream()
                 .map(p -> new ReceiptAllocationView(
                         p.getId(),
@@ -2124,7 +2245,7 @@ public class SalesOrderService {
                 ? partnerReadPort.getCompanySummaries(List.of(so.getCustomerId()))
                 : Map.of();
         String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
-        return toView(so, includeDetails, customers, null, null, baseCurrency);
+        return toView(so, includeDetails, customers, null, null, baseCurrency, LocalDate.now());
     }
 
     private SalesOrderView toView(
@@ -2133,7 +2254,8 @@ public class SalesOrderService {
             Map<UUID, PartnerReadPort.CompanySummary> customersById,
             Map<UUID, List<SalesOrderLineItem>> preloadedLinesBySo,
             Map<UUID, List<SalesOrderPayment>> preloadedPaymentsBySo,
-            String baseCurrency
+            String baseCurrency,
+            LocalDate asOfDate
     ) {
         PartnerReadPort.CompanySummary customer = Optional.ofNullable(customersById.get(so.getCustomerId()))
                 .orElseGet(() -> partnerReadPort.requireCompanySummary(so.getCustomerId()));
@@ -2210,7 +2332,7 @@ public class SalesOrderService {
         BigDecimal balanceDue = totalAmount.subtract(netSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
         BigDecimal balanceDueInBase = currencyConversionPort.convert(balanceDue, so.getCurrency(), baseCurrency);
         String paymentStatus = PaymentTermsUtils.computePaymentStatus(so.getStatus(), !lines.isEmpty(), totalAmount, netSettled);
-        long daysOver = PaymentTermsUtils.daysOverdue(so.getStatus(), balanceDue, so.getDueDate(), LocalDate.now());
+        long daysOver = PaymentTermsUtils.daysOverdue(so.getStatus(), balanceDue, so.getDueDate(), asOfDate != null ? asOfDate : LocalDate.now());
 
         return new SalesOrderView(
                 so.getId(),

@@ -37,7 +37,22 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, UUID>, J
             @Param("currency") String currency
     );
 
+    @Query("""
+            select so from SalesOrder so
+            where so.customerId = :customerId
+              and upper(so.currency) = upper(:currency)
+              and so.status <> 'CANCELLED'
+              and so.paymentStatus <> 'PAID'
+            order by coalesce(so.dueDate, so.orderDate) asc, so.createdAt asc
+            """)
+    List<SalesOrder> findOpenByCustomerId(
+            @Param("customerId") UUID customerId,
+            @Param("currency") String currency
+    );
+
     List<SalesOrder> findByCustomerIdAndStatusNot(UUID customerId, String status);
+
+    List<SalesOrder> findByStatusNot(String status);
 
     List<SalesOrder> findByStatusNotAndPaymentStatusNot(String status, String paymentStatus);
 }

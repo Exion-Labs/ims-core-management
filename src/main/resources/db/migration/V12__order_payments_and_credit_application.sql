@@ -24,6 +24,27 @@ UPDATE sales_orders
 SET due_date = COALESCE(order_date, created_at::date)
 WHERE due_date IS NULL;
 
+UPDATE sales_orders so
+SET payment_status = 'PAID'
+WHERE UPPER(so.status) <> 'CANCELLED'
+  AND EXISTS (
+      SELECT 1 FROM sales_order_line_items sol WHERE sol.sales_order_id = so.id
+  )
+  AND (
+      SELECT CASE
+          WHEN UPPER(COALESCE(so.discount_type, 'NONE')) = 'PERCENTAGE' THEN
+              GREATEST(0, COALESCE(SUM(sol.quantity * COALESCE(sol.sale_price, 0) * (1 - COALESCE(sol.discount_percent, 0) / 100.0)), 0)
+                  * (1 - COALESCE(so.discount_value, 0) / 100.0))
+          WHEN UPPER(COALESCE(so.discount_type, 'NONE')) = 'FIXED' THEN
+              GREATEST(0, COALESCE(SUM(sol.quantity * COALESCE(sol.sale_price, 0) * (1 - COALESCE(sol.discount_percent, 0) / 100.0)), 0)
+                  - COALESCE(so.discount_value, 0))
+          ELSE
+              COALESCE(SUM(sol.quantity * COALESCE(sol.sale_price, 0) * (1 - COALESCE(sol.discount_percent, 0) / 100.0)), 0)
+      END
+      FROM sales_order_line_items sol
+      WHERE sol.sales_order_id = so.id
+  ) <= 0;
+
 CREATE INDEX idx_so_payment_status ON sales_orders(tenant_id, payment_status);
 CREATE INDEX idx_so_customer_payment ON sales_orders(tenant_id, customer_id, payment_status);
 CREATE INDEX idx_so_due_date ON sales_orders(tenant_id, due_date);
@@ -38,6 +59,34 @@ ALTER TABLE purchase_orders
 UPDATE purchase_orders
 SET due_date = COALESCE(issue_date, created_at::date)
 WHERE due_date IS NULL;
+
+UPDATE purchase_orders po
+SET payment_status = 'PAID'
+WHERE UPPER(po.status) <> 'CANCELLED'
+  AND (
+      EXISTS (SELECT 1 FROM purchase_order_line_items pol WHERE pol.purchase_order_id = po.id)
+      OR EXISTS (SELECT 1 FROM purchase_order_extra_lines poe WHERE poe.purchase_order_id = po.id)
+  )
+  AND (
+      (
+          SELECT CASE
+              WHEN UPPER(COALESCE(po.discount_type, 'NONE')) = 'PERCENTAGE' THEN
+                  GREATEST(0, COALESCE(SUM(pol.quantity * COALESCE(pol.unit_price, 0) * (1 - COALESCE(pol.discount_percent, 0) / 100.0)), 0)
+                      * (1 - COALESCE(po.discount_value, 0) / 100.0))
+              WHEN UPPER(COALESCE(po.discount_type, 'NONE')) = 'FIXED' THEN
+                  GREATEST(0, COALESCE(SUM(pol.quantity * COALESCE(pol.unit_price, 0) * (1 - COALESCE(pol.discount_percent, 0) / 100.0)), 0)
+                      - COALESCE(po.discount_value, 0))
+              ELSE
+                  COALESCE(SUM(pol.quantity * COALESCE(pol.unit_price, 0) * (1 - COALESCE(pol.discount_percent, 0) / 100.0)), 0)
+          END
+          FROM purchase_order_line_items pol
+          WHERE pol.purchase_order_id = po.id
+      ) + COALESCE((
+          SELECT SUM(poe.quantity * COALESCE(poe.unit_price, 0))
+          FROM purchase_order_extra_lines poe
+          WHERE poe.purchase_order_id = po.id
+      ), 0)
+  ) <= 0;
 
 CREATE INDEX idx_po_payment_status ON purchase_orders(tenant_id, payment_status);
 CREATE INDEX idx_po_supplier_payment ON purchase_orders(tenant_id, supplier_id, payment_status);

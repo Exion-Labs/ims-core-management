@@ -59,4 +59,13 @@ public interface PurchaseReturnSettlementRepository extends JpaRepository<Purcha
               and s.voided = false
             """)
     List<PurchaseReturnSettlement> findActiveByLinkedPurchaseOrderId(@Param("purchaseOrderId") UUID purchaseOrderId);
+
+    @Query("""
+            select rtv.purchaseOrderId, s from PurchaseReturnSettlement s, PurchaseReturnOrder rtv
+            where s.purchaseReturnOrderId = rtv.id
+              and rtv.purchaseOrderId in :purchaseOrderIds
+              and rtv.status <> 'CANCELLED'
+              and s.voided = false
+            """)
+    List<Object[]> findActiveByLinkedPurchaseOrderIdIn(@Param("purchaseOrderIds") Collection<UUID> purchaseOrderIds);
 }

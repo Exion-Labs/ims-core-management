@@ -2,6 +2,8 @@ package com.ims.fulfillment.infrastructure.persistence;
 
 import com.ims.fulfillment.domain.model.CustomerPaymentReceipt;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -19,6 +21,8 @@ public interface CustomerPaymentReceiptRepository extends JpaRepository<Customer
     Optional<CustomerPaymentReceipt> findByIdForUpdate(@Param("id") UUID id);
 
     List<CustomerPaymentReceipt> findByCustomerIdOrderByReceivedAtDesc(UUID customerId);
+
+    Page<CustomerPaymentReceipt> findByCustomerId(UUID customerId, Pageable pageable);
 
     List<CustomerPaymentReceipt> findByVoidedFalseAndUnappliedAmountGreaterThanOrderByReceivedAtAsc(BigDecimal threshold);
 
