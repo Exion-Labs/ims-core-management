@@ -74,6 +74,7 @@ public class EntitlementEvaluationService implements EntitlementFacade, Entitlem
     }
 
     @Override
+    @Transactional(readOnly = true)
     public void requireFeature(Feature feature) {
         EffectiveEntitlements effective = getEffectiveForCurrentTenant();
         if (!effective.isEnabled(feature)) {
@@ -82,6 +83,7 @@ public class EntitlementEvaluationService implements EntitlementFacade, Entitlem
     }
 
     @Override
+    @Transactional(readOnly = true)
     public void requireWithinLimit(Feature limitFeature, long currentCount) {
         EffectiveEntitlements effective = getEffectiveForCurrentTenant();
         Long limit = effective.getLimit(limitFeature);

@@ -48,14 +48,23 @@ public class PurchaseOrderController {
             @RequestParam(required = false) String q,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) UUID supplierId,
+            @RequestParam(required = false) String paymentStatus,
+            @RequestParam(required = false) Boolean overdue,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "25") int size,
             @RequestParam(required = false) String sort
     ) {
         return purchaseOrderService.searchPurchaseOrders(
-                q, status, supplierId,
+                q, status, supplierId, paymentStatus, overdue,
                 PaginationUtils.pageable(page, size, 200, sort,
-                        Map.of("reference", "reference", "status", "status", "targetDate", "targetDate", "createdAt", "createdAt"),
+                        Map.of(
+                                "reference", "reference",
+                                "status", "status",
+                                "paymentStatus", "paymentStatus",
+                                "dueDate", "dueDate",
+                                "targetDate", "targetDate",
+                                "createdAt", "createdAt"
+                        ),
                         Sort.by(Sort.Direction.DESC, "createdAt"))
         );
     }
@@ -156,5 +165,40 @@ public class PurchaseOrderController {
         return ResponseEntity.ok()
                 .contentType(MediaType.TEXT_HTML)
                 .body(purchaseOrderService.renderBasicDocumentHtml(id));
+    }
+
+    @PatchMapping("/{id}/payment-terms")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public PurchaseOrderService.PurchaseOrderView updatePaymentTerms(
+            @PathVariable UUID id,
+            @Valid @RequestBody PurchaseOrderService.UpdatePurchaseOrderPaymentTermsCommand cmd
+    ) {
+        return purchaseOrderService.updatePaymentTerms(id, cmd);
+    }
+
+    @PostMapping("/{id}/payments")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public PurchaseOrderService.PurchaseOrderView recordPayment(
+            @PathVariable UUID id,
+            @Valid @RequestBody PurchaseOrderService.RecordPurchaseOrderPaymentCommand cmd
+    ) {
+        return purchaseOrderService.recordPayment(id, cmd);
+    }
+
+    @PostMapping("/{id}/payments/{paymentId}/void")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public PurchaseOrderService.PurchaseOrderView voidPayment(
+            @PathVariable UUID id,
+            @PathVariable UUID paymentId,
+            @Valid @RequestBody(required = false) PurchaseOrderService.VoidPurchaseOrderPaymentCommand cmd
+    ) {
+        return purchaseOrderService.voidPayment(id, paymentId, cmd);
+    }
+
+    @GetMapping("/supplier-summary/{supplierId}")
+    @PreAuthorize("hasAuthority('ORDER:VIEW')")
+    public PurchaseOrderService.SupplierFinancialSummaryView supplierSummary(@PathVariable UUID supplierId) {
+        return purchaseOrderService.getSupplierFinancialSummary(supplierId);
     }
 }

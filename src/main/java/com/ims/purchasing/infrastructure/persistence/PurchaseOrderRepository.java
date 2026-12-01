@@ -9,6 +9,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -19,4 +20,6 @@ public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, UU
     Optional<PurchaseOrder> findByIdForUpdate(@Param("id") UUID id);
 
     Optional<PurchaseOrder> findByReference(String reference);
+
+    List<PurchaseOrder> findBySupplierIdAndStatusNot(UUID supplierId, String status);
 }

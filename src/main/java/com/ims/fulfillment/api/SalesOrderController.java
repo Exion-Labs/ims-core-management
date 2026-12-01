@@ -7,9 +7,10 @@ import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -42,14 +44,24 @@ public class SalesOrderController {
             @RequestParam(required = false) String q,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) UUID customerId,
+            @RequestParam(required = false) String paymentStatus,
+            @RequestParam(required = false) Boolean overdue,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "25") int size,
             @RequestParam(required = false) String sort
     ) {
         return salesOrderService.searchSalesOrders(
-                q, status, customerId,
+                q, status, customerId, paymentStatus, overdue,
                 PaginationUtils.pageable(page, size, 200, sort,
-                        java.util.Map.of("reference", "reference", "status", "status", "targetDate", "targetDate", "orderDate", "orderDate", "createdAt", "createdAt"),
+                        java.util.Map.of(
+                                "reference", "reference",
+                                "status", "status",
+                                "paymentStatus", "paymentStatus",
+                                "dueDate", "dueDate",
+                                "targetDate", "targetDate",
+                                "orderDate", "orderDate",
+                                "createdAt", "createdAt"
+                        ),
                         Sort.by(Sort.Direction.DESC, "createdAt"))
         );
     }
@@ -154,5 +166,103 @@ public class SalesOrderController {
     @PreAuthorize("hasAuthority('ORDER:UPDATE')")
     public SalesOrderService.SalesOrderView cancel(@PathVariable UUID id) {
         return salesOrderService.cancelSalesOrder(id);
+    }
+
+    @PatchMapping("/{id}/payment-terms")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public SalesOrderService.SalesOrderView updatePaymentTerms(
+            @PathVariable UUID id,
+            @Valid @RequestBody SalesOrderService.UpdateSalesOrderPaymentTermsCommand cmd
+    ) {
+        return salesOrderService.updatePaymentTerms(id, cmd);
+    }
+
+    @PostMapping("/{id}/payments")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public SalesOrderService.SalesOrderView recordPayment(
+            @PathVariable UUID id,
+            @Valid @RequestBody SalesOrderService.RecordSalesOrderPaymentCommand cmd
+    ) {
+        return salesOrderService.recordPayment(id, cmd);
+    }
+
+    @PostMapping("/{id}/payments/{paymentId}/void")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public SalesOrderService.SalesOrderView voidPayment(
+            @PathVariable UUID id,
+            @PathVariable UUID paymentId,
+            @Valid @RequestBody(required = false) SalesOrderService.VoidPaymentCommand cmd
+    ) {
+        return salesOrderService.voidPayment(id, paymentId, cmd);
+    }
+
+    @PostMapping("/customer-receipts")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public SalesOrderService.CustomerPaymentReceiptView createCustomerReceipt(
+            @Valid @RequestBody SalesOrderService.CreateCustomerPaymentReceiptCommand cmd
+    ) {
+        return salesOrderService.createCustomerPaymentReceipt(cmd);
+    }
+
+    @GetMapping("/customer-receipts")
+    @PreAuthorize("hasAuthority('ORDER:VIEW')")
+    public Page<SalesOrderService.CustomerPaymentReceiptView> listCustomerReceipts(
+            @RequestParam(required = false) UUID customerId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "25") int size,
+            @RequestParam(required = false) String sort
+    ) {
+        return salesOrderService.listCustomerPaymentReceipts(
+                customerId,
+                PaginationUtils.pageable(page, size, 200, sort,
+                        java.util.Map.of(
+                                "receivedAt", "receivedAt",
+                                "receiptNumber", "receiptNumber",
+                                "amount", "amount",
+                                "createdAt", "createdAt"
+                        ),
+                        Sort.by(Sort.Direction.DESC, "receivedAt"))
+        );
+    }
+
+    @PostMapping("/customer-receipts/{receiptId}/void")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public SalesOrderService.CustomerPaymentReceiptView voidCustomerReceipt(
+            @PathVariable UUID receiptId,
+            @Valid @RequestBody(required = false) SalesOrderService.VoidPaymentCommand cmd
+    ) {
+        return salesOrderService.voidCustomerPaymentReceipt(receiptId, cmd);
+    }
+
+    @GetMapping("/customer-summary/{customerId}")
+    @PreAuthorize("hasAuthority('ORDER:VIEW')")
+    public SalesOrderService.CustomerFinancialSummaryView customerSummary(@PathVariable UUID customerId) {
+        return salesOrderService.getCustomerFinancialSummary(customerId);
+    }
+
+    @GetMapping("/receivables-aging")
+    @PreAuthorize("hasAuthority('ORDER:VIEW')")
+    public SalesOrderService.ReceivablesOverviewResponse receivablesAging(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) Boolean overdueOnly,
+            @RequestParam(required = false) Boolean creditAlertOnly
+    ) {
+        return salesOrderService.getReceivablesAging(q, overdueOnly, creditAlertOnly);
+    }
+
+    @GetMapping("/customer-statement/{customerId}")
+    @PreAuthorize("hasAuthority('ORDER:VIEW')")
+    public SalesOrderService.CustomerStatementView customerStatement(@PathVariable UUID customerId) {
+        return salesOrderService.getCustomerStatement(customerId);
+    }
+
+    @GetMapping(value = "/customer-statement/{customerId}/document", produces = MediaType.TEXT_HTML_VALUE)
+    @PreAuthorize("hasAuthority('ORDER:VIEW')")
+    public ResponseEntity<String> customerStatementDocument(@PathVariable UUID customerId) {
+        return ResponseEntity.ok()
+                .contentType(MediaType.TEXT_HTML)
+                .body(salesOrderService.renderCustomerStatementHtml(customerId));
     }
 }

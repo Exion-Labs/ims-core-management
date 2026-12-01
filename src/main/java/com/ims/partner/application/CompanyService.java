@@ -1,8 +1,10 @@
 package com.ims.partner.application;
 
 import com.ims.catalog.spi.CatalogReadPort;
+import com.ims.common.audit.AuditService;
 import com.ims.partner.domain.model.*;
 import com.ims.partner.infrastructure.persistence.*;
+import com.ims.shared.PaymentTermsUtils;
 import com.ims.shared.exception.*;
 
 import com.ims.entitlement.spi.EntitlementFacade;
@@ -52,6 +54,10 @@ public class CompanyService {
             boolean customer,
             boolean internalCompany,
             boolean active,
+            String defaultPaymentTerms,
+            BigDecimal creditLimit,
+            boolean creditHold,
+            String creditHoldReason,
             Instant createdAt,
             Instant updatedAt
     ) {}
@@ -140,7 +146,14 @@ public class CompanyService {
             Boolean manufacturer,
             Boolean customer,
             Boolean internalCompany,
-            Boolean active
+            Boolean active,
+            @Size(max = 24) String defaultPaymentTerms,
+            @PositiveOrZero(message = "creditLimit must be >= 0")
+            @Digits(integer = 15, fraction = 4)
+            BigDecimal creditLimit,
+            Boolean creditHold,
+            @Size(max = 250) String creditHoldReason,
+            Boolean clearCreditLimit
     ) {}
 
     public record CreateContactCommand(
@@ -213,6 +226,7 @@ public class CompanyService {
     private final CatalogReadPort catalogReadPort;
     private final CurrencyService currencyService;
     private final EntitlementFacade EntitlementFacade;
+    private final AuditService auditService;
 
     public CompanyService(
             CompanyRepository companyRepository,
@@ -223,7 +237,8 @@ public class CompanyService {
             SupplierPriceBreakRepository priceBreakRepository,
             CatalogReadPort catalogReadPort,
             CurrencyService currencyService,
-            EntitlementFacade EntitlementFacade
+            EntitlementFacade EntitlementFacade,
+            AuditService auditService
     ) {
         this.companyRepository = companyRepository;
         this.contactRepository = contactRepository;
@@ -234,6 +249,7 @@ public class CompanyService {
         this.catalogReadPort = catalogReadPort;
         this.currencyService = currencyService;
         this.EntitlementFacade = EntitlementFacade;
+        this.auditService = auditService;
     }
 
     // =========================================================================
@@ -304,13 +320,36 @@ public class CompanyService {
         c.setCustomer(Boolean.TRUE.equals(cmd.customer()));
         c.setInternalCompany(Boolean.TRUE.equals(cmd.internalCompany()));
         c.setActive(cmd.active() == null || cmd.active());
+        if (cmd.defaultPaymentTerms() != null && !cmd.defaultPaymentTerms().isBlank()) {
+            c.setDefaultPaymentTerms(PaymentTermsUtils.normalizeCompanyDefaultTerms(cmd.defaultPaymentTerms()).name());
+        }
+        if (Boolean.TRUE.equals(cmd.clearCreditLimit())) {
+            c.setCreditLimit(null);
+        } else if (cmd.creditLimit() != null) {
+            if (cmd.creditLimit().compareTo(BigDecimal.ZERO) < 0) {
+                throw new ValidationException("creditLimit must be >= 0");
+            }
+            c.setCreditLimit(cmd.creditLimit().setScale(4, RoundingMode.HALF_UP));
+        }
+        c.setCreditHold(Boolean.TRUE.equals(cmd.creditHold()));
+        c.setCreditHoldReason(cmd.creditHoldReason() != null && !cmd.creditHoldReason().isBlank() ? cmd.creditHoldReason().trim() : null);
 
-        return toCompanyView(companyRepository.saveAndFlush(c));
+        Company saved = companyRepository.saveAndFlush(c);
+        if (saved.getCreditLimit() != null || saved.isCreditHold()) {
+            auditService.record("Company", saved.getId(), "CREDIT_CONTROLS_UPDATE",
+                    Map.of(
+                            "creditLimit", saved.getCreditLimit() != null ? saved.getCreditLimit().toPlainString() : "UNLIMITED",
+                            "creditHold", saved.isCreditHold()
+                    ), null);
+        }
+        return toCompanyView(saved);
     }
 
     @Transactional
     public CompanyView updateCompany(UUID id, CreateCompanyCommand cmd) {
         Company c = requireCompany(id);
+        BigDecimal prevLimit = c.getCreditLimit();
+        boolean prevHold = c.isCreditHold();
         if (cmd.name() != null && !cmd.name().isBlank()) {
             String newName = cmd.name().trim();
             if (!newName.equalsIgnoreCase(c.getName()) && companyRepository.existsByNameIgnoreCase(newName)) {
@@ -336,8 +375,53 @@ public class CompanyService {
         if (cmd.customer() != null) c.setCustomer(cmd.customer());
         if (cmd.internalCompany() != null) c.setInternalCompany(cmd.internalCompany());
         if (cmd.active() != null) c.setActive(cmd.active());
+        if (cmd.defaultPaymentTerms() != null) {
+            c.setDefaultPaymentTerms(cmd.defaultPaymentTerms().isBlank()
+                    ? null
+                    : PaymentTermsUtils.normalizeCompanyDefaultTerms(cmd.defaultPaymentTerms()).name());
+        }
+        if (Boolean.TRUE.equals(cmd.clearCreditLimit())) {
+            c.setCreditLimit(null);
+        } else if (cmd.creditLimit() != null) {
+            if (cmd.creditLimit().compareTo(BigDecimal.ZERO) < 0) {
+                throw new ValidationException("creditLimit must be >= 0");
+            }
+            c.setCreditLimit(cmd.creditLimit().setScale(4, RoundingMode.HALF_UP));
+        }
+        if (cmd.creditHold() != null) {
+            c.setCreditHold(cmd.creditHold());
+            if (!cmd.creditHold()) {
+                c.setCreditHoldReason(null);
+            }
+        }
+        if (cmd.creditHoldReason() != null) {
+            c.setCreditHoldReason(cmd.creditHoldReason().isBlank() ? null : cmd.creditHoldReason().trim());
+        }
 
-        return toCompanyView(companyRepository.saveAndFlush(c));
+        Company saved = companyRepository.saveAndFlush(c);
+        boolean limitChanged = (prevLimit == null && saved.getCreditLimit() != null)
+                || (prevLimit != null && (saved.getCreditLimit() == null || prevLimit.compareTo(saved.getCreditLimit()) != 0));
+        if (limitChanged || prevHold != saved.isCreditHold()) {
+            auditService.record("Company", saved.getId(), "CREDIT_CONTROLS_UPDATE",
+                    Map.of(
+                            "creditLimit", saved.getCreditLimit() != null ? saved.getCreditLimit().toPlainString() : "UNLIMITED",
+                            "creditHold", saved.isCreditHold()
+                    ), null);
+        }
+        return toCompanyView(saved);
+    }
+
+    @Transactional
+    public CompanyView clearCreditLimit(UUID id) {
+        Company c = requireCompany(id);
+        BigDecimal prevLimit = c.getCreditLimit();
+        c.setCreditLimit(null);
+        Company saved = companyRepository.saveAndFlush(c);
+        if (prevLimit != null) {
+            auditService.record("Company", saved.getId(), "CREDIT_CONTROLS_UPDATE",
+                    Map.of("creditLimit", "UNLIMITED", "creditHold", saved.isCreditHold()), null);
+        }
+        return toCompanyView(saved);
     }
 
     @Transactional
@@ -916,6 +1000,10 @@ public class CompanyService {
                 c.isCustomer(),
                 c.isInternalCompany(),
                 c.isActive(),
+                c.getDefaultPaymentTerms(),
+                c.getCreditLimit(),
+                c.isCreditHold(),
+                c.getCreditHoldReason(),
                 c.getCreatedAt(),
                 c.getUpdatedAt()
         );

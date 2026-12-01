@@ -1,0 +1,189 @@
+package com.ims.shared;
+
+import com.ims.shared.exception.ValidationException;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * Pure, zero-dependency utility for B2B payment terms, due dates,
+ * persisted order payment status derivation, and AR aging buckets.
+ */
+public final class PaymentTermsUtils {
+
+    private PaymentTermsUtils() {
+    }
+
+    public enum PaymentTerms {
+        DUE_ON_RECEIPT(0),
+        NET_15(15),
+        NET_30(30),
+        NET_60(60),
+        CUSTOM(-1);
+
+        private final int days;
+
+        PaymentTerms(int days) {
+            this.days = days;
+        }
+
+        public int days() {
+            return days;
+        }
+    }
+
+    public enum AgingBucket {
+        CURRENT,
+        DAYS_1_30,
+        DAYS_31_60,
+        DAYS_61_PLUS
+    }
+
+    public record ResolvedTerms(PaymentTerms terms, LocalDate dueDate) {}
+
+    public static PaymentTerms normalizeCompanyDefaultTerms(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        PaymentTerms parsed;
+        try {
+            parsed = PaymentTerms.valueOf(raw.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new ValidationException("Invalid defaultPaymentTerms: " + raw
+                    + " (expected DUE_ON_RECEIPT, NET_15, NET_30, or NET_60)");
+        }
+        if (parsed == PaymentTerms.CUSTOM) {
+            throw new ValidationException("Company defaultPaymentTerms cannot be CUSTOM");
+        }
+        return parsed;
+    }
+
+    public static PaymentTerms parseTermsOrDefault(String raw, PaymentTerms fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback != null ? fallback : PaymentTerms.DUE_ON_RECEIPT;
+        }
+        try {
+            return PaymentTerms.valueOf(raw.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new ValidationException("Invalid paymentTerms: " + raw);
+        }
+    }
+
+    public static ResolvedTerms resolveTermsAndDueDate(
+            String requestedTerms,
+            LocalDate requestedDueDate,
+            String partnerDefaultTerms,
+            LocalDate anchorDate
+    ) {
+        LocalDate baseDate = anchorDate != null ? anchorDate : LocalDate.now();
+
+        if ((requestedTerms == null || requestedTerms.isBlank()) && requestedDueDate != null) {
+            return new ResolvedTerms(PaymentTerms.CUSTOM, requestedDueDate);
+        }
+
+        PaymentTerms fallback = normalizeCompanyDefaultTerms(partnerDefaultTerms);
+        PaymentTerms terms = parseTermsOrDefault(requestedTerms, fallback);
+
+        if (terms == PaymentTerms.CUSTOM) {
+            if (requestedDueDate == null) {
+                throw new ValidationException("dueDate is required when paymentTerms is CUSTOM");
+            }
+            return new ResolvedTerms(PaymentTerms.CUSTOM, requestedDueDate);
+        }
+
+        LocalDate dueDate = requestedDueDate != null
+                ? requestedDueDate
+                : baseDate.plusDays(terms.days());
+        return new ResolvedTerms(terms, dueDate);
+    }
+
+    public static String computePaymentStatus(
+            String orderStatus,
+            boolean hasLinesOrExtras,
+            BigDecimal totalAmount,
+            BigDecimal netSettledAmount
+    ) {
+        if ("CANCELLED".equalsIgnoreCase(orderStatus)) {
+            return "UNPAID";
+        }
+        BigDecimal total = totalAmount != null ? totalAmount : BigDecimal.ZERO;
+        BigDecimal settled = netSettledAmount != null ? netSettledAmount : BigDecimal.ZERO;
+
+        if (total.compareTo(BigDecimal.ZERO) <= 0 && settled.compareTo(BigDecimal.ZERO) <= 0) {
+            return hasLinesOrExtras ? "PAID" : "UNPAID";
+        }
+        if (settled.compareTo(BigDecimal.ZERO) <= 0) {
+            return "UNPAID";
+        }
+        if (settled.compareTo(total) >= 0) {
+            return "PAID";
+        }
+        return "PARTIALLY_PAID";
+    }
+
+    public static long daysOverdue(
+            String orderStatus,
+            BigDecimal balanceDue,
+            LocalDate dueDate,
+            LocalDate asOfDate
+    ) {
+        if ("CANCELLED".equalsIgnoreCase(orderStatus)) {
+            return 0L;
+        }
+        if (balanceDue == null || balanceDue.compareTo(BigDecimal.ZERO) <= 0) {
+            return 0L;
+        }
+        if (dueDate == null) {
+            return 0L;
+        }
+        LocalDate ref = asOfDate != null ? asOfDate : LocalDate.now();
+        if (!ref.isAfter(dueDate)) {
+            return 0L;
+        }
+        return ChronoUnit.DAYS.between(dueDate, ref);
+    }
+
+    public static AgingBucket classifyAgingBucket(long daysOverdue) {
+        if (daysOverdue <= 0) {
+            return AgingBucket.CURRENT;
+        }
+        if (daysOverdue <= 30) {
+            return AgingBucket.DAYS_1_30;
+        }
+        if (daysOverdue <= 60) {
+            return AgingBucket.DAYS_31_60;
+        }
+        return AgingBucket.DAYS_61_PLUS;
+    }
+
+    public static <E extends Enum<E>> String normalizeEnumValue(
+            String raw,
+            Class<E> enumClass,
+            E defaultValue,
+            String fieldName
+    ) {
+        if (raw == null || raw.isBlank()) {
+            return defaultValue.name();
+        }
+        try {
+            return Enum.valueOf(enumClass, raw.trim().toUpperCase(Locale.ROOT)).name();
+        } catch (IllegalArgumentException e) {
+            throw new ValidationException("Invalid " + fieldName + ": " + raw);
+        }
+    }
+
+    public static String normalizePaymentMethod(String raw, String defaultMethod, Set<String> allowedMethods) {
+        if (raw == null || raw.isBlank()) {
+            return defaultMethod;
+        }
+        String norm = raw.trim().toUpperCase(Locale.ROOT);
+        if (!allowedMethods.contains(norm)) {
+            throw new ValidationException("Invalid paymentMethod: " + raw);
+        }
+        return norm;
+    }
+}
+
