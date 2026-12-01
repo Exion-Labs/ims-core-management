@@ -64,6 +64,15 @@ public class PurchaseOrder extends VersionedTenantEntity {
     @Column(name = "complete_date")
     private LocalDate completeDate;
 
+    @Column(name = "payment_status", nullable = false, length = 24)
+    private String paymentStatus = "UNPAID";
+
+    @Column(name = "payment_terms", nullable = false, length = 24)
+    private String paymentTerms = "DUE_ON_RECEIPT";
+
+    @Column(name = "due_date")
+    private LocalDate dueDate;
+
     @Column(name = "notes", columnDefinition = "text")
     private String notes;
 
@@ -161,6 +170,30 @@ public class PurchaseOrder extends VersionedTenantEntity {
 
     public void setCompleteDate(LocalDate completeDate) {
         this.completeDate = completeDate;
+    }
+
+    public String getPaymentStatus() {
+        return paymentStatus;
+    }
+
+    public void setPaymentStatus(String paymentStatus) {
+        this.paymentStatus = paymentStatus;
+    }
+
+    public String getPaymentTerms() {
+        return paymentTerms;
+    }
+
+    public void setPaymentTerms(String paymentTerms) {
+        this.paymentTerms = paymentTerms;
+    }
+
+    public LocalDate getDueDate() {
+        return dueDate;
+    }
+
+    public void setDueDate(LocalDate dueDate) {
+        this.dueDate = dueDate;
     }
 
     public String getNotes() {

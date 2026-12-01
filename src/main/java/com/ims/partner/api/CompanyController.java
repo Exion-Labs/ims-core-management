@@ -91,6 +91,12 @@ public class CompanyController {
         return companyService.updateCompany(id, command);
     }
 
+    @DeleteMapping("/companies/{id}/credit-limit")
+    @PreAuthorize("hasAuthority('COMPANY:UPDATE')")
+    public CompanyService.CompanyView clearCreditLimit(@PathVariable UUID id) {
+        return companyService.clearCreditLimit(id);
+    }
+
     @DeleteMapping("/companies/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @PreAuthorize("hasAuthority('COMPANY:DELETE')")

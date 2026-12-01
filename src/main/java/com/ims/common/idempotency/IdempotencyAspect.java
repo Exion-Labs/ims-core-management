@@ -182,10 +182,10 @@ public class IdempotencyAspect {
             throw resolve(existing.record, requestHash);
         } catch (DataIntegrityViolationException race) {
             // A concurrent request with the same key committed first (our insert blocked, then failed).
-            Optional<IdempotencyRecord> winner = readTx.execute(
-                    s -> repository.findByPrincipalIdAndIdemKey(principalId, idemKey));
-            if (winner != null && winner.isPresent() && !isExpired(winner.get())) {
-                throw resolve(winner.get(), requestHash);
+            IdempotencyRecord winner = readTx.execute(
+                    s -> repository.findByPrincipalIdAndIdemKey(principalId, idemKey).orElse(null));
+            if (winner != null && !isExpired(winner)) {
+                throw resolve(winner, requestHash);
             }
             throw race;
         }

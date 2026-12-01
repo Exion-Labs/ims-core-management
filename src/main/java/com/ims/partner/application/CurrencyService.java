@@ -3,11 +3,13 @@ package com.ims.partner.application;
 import com.ims.partner.domain.model.ExchangeRate;
 import com.ims.partner.infrastructure.persistence.ExchangeRateRepository;
 import com.ims.partner.spi.CurrencyConversionPort;
+import com.ims.partner.spi.ExchangeRateUpdatedEvent;
 import com.ims.shared.exception.*;
 
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.identity.spi.TenantReadPort;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -34,13 +36,16 @@ public class CurrencyService implements CurrencyConversionPort {
 
     private final ExchangeRateRepository exchangeRateRepository;
     private final TenantReadPort tenantReadPort;
+    private final ApplicationEventPublisher eventPublisher;
 
     public CurrencyService(
             ExchangeRateRepository exchangeRateRepository,
-            TenantReadPort tenantReadPort
+            TenantReadPort tenantReadPort,
+            ApplicationEventPublisher eventPublisher
     ) {
         this.exchangeRateRepository = exchangeRateRepository;
         this.tenantReadPort = tenantReadPort;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional
@@ -81,7 +86,9 @@ public class CurrencyService implements CurrencyConversionPort {
                 });
         er.setRate(rate);
         er.setUpdatedAt(Instant.now());
-        return exchangeRateRepository.saveAndFlush(er);
+        ExchangeRate saved = exchangeRateRepository.saveAndFlush(er);
+        eventPublisher.publishEvent(new ExchangeRateUpdatedEvent(upperTarget, rate));
+        return saved;
     }
 
     @Transactional(readOnly = true)

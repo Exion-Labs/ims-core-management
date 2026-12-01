@@ -3,6 +3,7 @@ package com.ims.fulfillment.api;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.fulfillment.application.ReturnOrderService;
+import com.ims.fulfillment.application.SalesOrderService;
 import com.ims.shared.PaginationUtils;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
@@ -133,6 +134,16 @@ public class ReturnOrderController {
             @Valid @RequestBody ReturnOrderService.RecordReturnSettlementCommand cmd
     ) {
         return returnOrderService.recordSettlement(id, cmd);
+    }
+
+    @PostMapping("/{id}/settlements/{settlementId}/void")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public ReturnOrderService.ReturnOrderView voidSettlement(
+            @PathVariable UUID id,
+            @PathVariable UUID settlementId,
+            @RequestBody(required = false) SalesOrderService.VoidPaymentCommand cmd
+    ) {
+        return returnOrderService.voidSettlement(id, settlementId, cmd);
     }
 
     @PostMapping("/{id}/cancel")

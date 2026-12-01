@@ -50,6 +50,8 @@ public class WebhookDeliveryService implements OutboxEventHandler {
             Boolean enabled
     ) {}
 
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
     private final WebhookSubscriptionRepository subscriptionRepository;
     private final EntitlementFacade EntitlementFacade;
     private final ObjectMapper objectMapper;
@@ -152,7 +154,7 @@ public class WebhookDeliveryService implements OutboxEventHandler {
     }
 
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void handle(OutboxEvent event) throws Exception {
         if (!EntitlementFacade.getEffectiveForTenant(event.getTenantId()).isEnabled(Feature.WEBHOOKS)) {
             return;
@@ -202,7 +204,7 @@ public class WebhookDeliveryService implements OutboxEventHandler {
 
     private String generateSecret() {
         byte[] bytes = new byte[24];
-        new SecureRandom().nextBytes(bytes);
+        SECURE_RANDOM.nextBytes(bytes);
         return "whsec_" + HexFormat.of().formatHex(bytes);
     }
 

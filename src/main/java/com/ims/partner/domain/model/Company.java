@@ -6,6 +6,8 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
 
+import java.math.BigDecimal;
+
 /**
  * External or internal business partner (Supplier, Manufacturer, Customer, Internal).
  */
@@ -52,6 +54,18 @@ public class Company extends VersionedTenantEntity {
 
     @Column(name = "active", nullable = false)
     private boolean active = true;
+
+    @Column(name = "default_payment_terms", length = 24)
+    private String defaultPaymentTerms;
+
+    @Column(name = "credit_limit", precision = 19, scale = 4)
+    private BigDecimal creditLimit;
+
+    @Column(name = "credit_hold", nullable = false)
+    private boolean creditHold = false;
+
+    @Column(name = "credit_hold_reason", length = 250)
+    private String creditHoldReason;
 
     public String getName() {
         return name;
@@ -155,5 +169,37 @@ public class Company extends VersionedTenantEntity {
 
     public void setActive(boolean active) {
         this.active = active;
+    }
+
+    public String getDefaultPaymentTerms() {
+        return defaultPaymentTerms;
+    }
+
+    public void setDefaultPaymentTerms(String defaultPaymentTerms) {
+        this.defaultPaymentTerms = defaultPaymentTerms;
+    }
+
+    public BigDecimal getCreditLimit() {
+        return creditLimit;
+    }
+
+    public void setCreditLimit(BigDecimal creditLimit) {
+        this.creditLimit = creditLimit;
+    }
+
+    public boolean isCreditHold() {
+        return creditHold;
+    }
+
+    public void setCreditHold(boolean creditHold) {
+        this.creditHold = creditHold;
+    }
+
+    public String getCreditHoldReason() {
+        return creditHoldReason;
+    }
+
+    public void setCreditHoldReason(String creditHoldReason) {
+        this.creditHoldReason = creditHoldReason;
     }
 }

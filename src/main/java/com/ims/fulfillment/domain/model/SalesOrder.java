@@ -46,6 +46,15 @@ public class SalesOrder extends VersionedTenantEntity {
     @Column(name = "shipment_date")
     private LocalDate shipmentDate;
 
+    @Column(name = "payment_status", nullable = false, length = 24)
+    private String paymentStatus = "UNPAID";
+
+    @Column(name = "payment_terms", nullable = false, length = 24)
+    private String paymentTerms = "DUE_ON_RECEIPT";
+
+    @Column(name = "due_date")
+    private LocalDate dueDate;
+
     @Column(columnDefinition = "text")
     private String notes;
 
@@ -71,6 +80,12 @@ public class SalesOrder extends VersionedTenantEntity {
     public void setTargetDate(LocalDate targetDate) { this.targetDate = targetDate; }
     public LocalDate getShipmentDate() { return shipmentDate; }
     public void setShipmentDate(LocalDate shipmentDate) { this.shipmentDate = shipmentDate; }
+    public String getPaymentStatus() { return paymentStatus; }
+    public void setPaymentStatus(String paymentStatus) { this.paymentStatus = paymentStatus; }
+    public String getPaymentTerms() { return paymentTerms; }
+    public void setPaymentTerms(String paymentTerms) { this.paymentTerms = paymentTerms; }
+    public LocalDate getDueDate() { return dueDate; }
+    public void setDueDate(LocalDate dueDate) { this.dueDate = dueDate; }
     public String getNotes() { return notes; }
     public void setNotes(String notes) { this.notes = notes; }
 }
