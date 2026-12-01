@@ -6,6 +6,9 @@ import com.ims.shared.exception.*;
 
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditContext;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.WarehouseConfigAuditEntry;
+import com.ims.common.audit.snapshot.WarehouseConfigSnapshots.PartTestTemplateSnapshot;
 import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
@@ -256,6 +259,7 @@ public class StockService {
     private final StockDeltaAccumulator deltaAccumulator;
     private final CatalogReadPort catalogReadPort;
     private final EntitlementFacade EntitlementFacade;
+    private final AuditRecorder auditRecorder;
 
     public StockService(
             StockItemRepository stockItemRepository,
@@ -267,7 +271,8 @@ public class StockService {
             StockItemTestResultRepository testResultRepository,
             StockDeltaAccumulator deltaAccumulator,
             CatalogReadPort catalogReadPort,
-            EntitlementFacade EntitlementFacade
+            EntitlementFacade EntitlementFacade,
+            AuditRecorder auditRecorder
     ) {
         this.stockItemRepository = stockItemRepository;
         this.locationRepository = locationRepository;
@@ -279,6 +284,7 @@ public class StockService {
         this.deltaAccumulator = deltaAccumulator;
         this.catalogReadPort = catalogReadPort;
         this.EntitlementFacade = EntitlementFacade;
+        this.auditRecorder = auditRecorder;
     }
 
     // =========================================================================
@@ -1158,7 +1164,7 @@ public class StockService {
     @Transactional
     @RequiresFeature(Feature.QUALITY_TESTS)
     public PartTestTemplateView createTestTemplate(UUID partId, CreateTestTemplateCommand cmd) {
-        catalogReadPort.requirePartSummary(partId);
+        CatalogReadPort.PartSummary part = catalogReadPort.requirePartSummary(partId);
         if (cmd.testName() == null || cmd.testName().isBlank()) {
             throw new ValidationException("testName is required");
         }
@@ -1174,6 +1180,11 @@ public class StockService {
         tpl.setRequiresValue(Boolean.TRUE.equals(cmd.requiresValue()));
         tpl.setRequiresAttachment(Boolean.TRUE.equals(cmd.requiresAttachment()));
         PartTestTemplate saved = testTemplateRepository.saveAndFlush(tpl);
+        auditRecorder.record(WarehouseConfigAuditEntry.createTestTemplate(new PartTestTemplateSnapshot(
+                saved.getId(), saved.getPartId(), part.ipn(), saved.getTestName(),
+                saved.getDescription(), saved.isRequired(), saved.isRequiresValue(),
+                saved.isRequiresAttachment(), null
+        )));
         return new PartTestTemplateView(
                 saved.getId(),
                 saved.getPartId(),

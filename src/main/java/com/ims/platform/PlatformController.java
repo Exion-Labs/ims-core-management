@@ -1,6 +1,8 @@
 package com.ims.platform;
 
 import com.ims.shared.PaginationUtils;
+import com.ims.common.audit.AuditTrailQueryService;
+import com.ims.common.idempotency.IdempotencyExempt;
 import com.ims.common.outbox.OutboxEvent;
 import com.ims.config.security.JwtTokenService;
 import com.ims.entitlement.spi.EntitlementAdminPort;
@@ -49,9 +51,14 @@ public class PlatformController {
     ) {}
 
     private final PlatformService platformService;
+    private final PlatformAuditQueryService platformAuditQueryService;
 
-    public PlatformController(PlatformService platformService) {
+    public PlatformController(
+            PlatformService platformService,
+            PlatformAuditQueryService platformAuditQueryService
+    ) {
         this.platformService = platformService;
+        this.platformAuditQueryService = platformAuditQueryService;
     }
 
     @PostMapping("/auth/login")
@@ -169,12 +176,22 @@ public class PlatformController {
         return platformService.retryOutboxEvent(principal(auth), eventId);
     }
 
-    @GetMapping("/audit-logs")
-    public Page<PlatformAuditLog> listAuditLogs(
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "25") int size
+    @PostMapping("/audit-logs/query")
+    @IdempotencyExempt(reason = "Read-only cursor-paged platform audit query exposed via POST")
+    public AuditTrailQueryService.CursorPage<PlatformAuditQueryService.PlatformAuditEntryDto> queryAuditLogs(
+            @RequestBody(required = false) PlatformAuditQueryService.PlatformAuditQueryRequest request
     ) {
-        return platformService.listAuditLogs(PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.DESC, "occurredAt")));
+        PlatformAuditQueryService.PlatformAuditQueryRequest effective = request != null
+                ? request
+                : new PlatformAuditQueryService.PlatformAuditQueryRequest(
+                        null, null, null, null, null, null, null, null, null, null
+                );
+        return platformAuditQueryService.query(effective);
+    }
+
+    @GetMapping("/audit-logs/{id}")
+    public PlatformAuditQueryService.PlatformAuditEntryDetailDto getAuditLogDetail(@PathVariable UUID id) {
+        return platformAuditQueryService.getDetail(id);
     }
 
     private JwtTokenService.PlatformUserPrincipal principal(Authentication auth) {

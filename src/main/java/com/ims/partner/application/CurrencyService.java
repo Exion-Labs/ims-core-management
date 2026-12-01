@@ -6,6 +6,10 @@ import com.ims.partner.spi.CurrencyConversionPort;
 import com.ims.partner.spi.ExchangeRateUpdatedEvent;
 import com.ims.shared.exception.*;
 
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.PartnerAuditEntry;
+import com.ims.common.audit.snapshot.PartnerSnapshots.ExchangeRateSnapshot;
+import com.ims.config.tenant.TenantContext;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.identity.spi.TenantReadPort;
@@ -37,15 +41,18 @@ public class CurrencyService implements CurrencyConversionPort {
     private final ExchangeRateRepository exchangeRateRepository;
     private final TenantReadPort tenantReadPort;
     private final ApplicationEventPublisher eventPublisher;
+    private final AuditRecorder auditRecorder;
 
     public CurrencyService(
             ExchangeRateRepository exchangeRateRepository,
             TenantReadPort tenantReadPort,
-            ApplicationEventPublisher eventPublisher
+            ApplicationEventPublisher eventPublisher,
+            AuditRecorder auditRecorder
     ) {
         this.exchangeRateRepository = exchangeRateRepository;
         this.tenantReadPort = tenantReadPort;
         this.eventPublisher = eventPublisher;
+        this.auditRecorder = auditRecorder;
     }
 
     @Transactional
@@ -77,16 +84,24 @@ public class CurrencyService implements CurrencyConversionPort {
             throw new ValidationException("Exchange rate must be positive");
         }
         String upperTarget = targetCurrency.trim().toUpperCase(Locale.ROOT);
-        ExchangeRate er = exchangeRateRepository.findByBaseCurrencyAndTargetCurrency("USD", upperTarget)
-                .orElseGet(() -> {
-                    ExchangeRate created = new ExchangeRate();
-                    created.setBaseCurrency("USD");
-                    created.setTargetCurrency(upperTarget);
-                    return created;
-                });
+        ExchangeRate existing = exchangeRateRepository.findByBaseCurrencyAndTargetCurrency("USD", upperTarget).orElse(null);
+        ExchangeRateSnapshot before = existing != null
+                ? new ExchangeRateSnapshot(existing.getId(), existing.getBaseCurrency(), existing.getTargetCurrency(), existing.getRate())
+                : null;
+        ExchangeRate er = existing != null ? existing : new ExchangeRate();
+        if (existing == null) {
+            er.setBaseCurrency("USD");
+            er.setTargetCurrency(upperTarget);
+        }
         er.setRate(rate);
         er.setUpdatedAt(Instant.now());
         ExchangeRate saved = exchangeRateRepository.saveAndFlush(er);
+        if (TenantContext.isBound()) {
+            auditRecorder.record(PartnerAuditEntry.upsertExchangeRate(
+                    before,
+                    new ExchangeRateSnapshot(saved.getId(), saved.getBaseCurrency(), saved.getTargetCurrency(), saved.getRate())
+            ));
+        }
         eventPublisher.publishEvent(new ExchangeRateUpdatedEvent(upperTarget, rate));
         return saved;
     }

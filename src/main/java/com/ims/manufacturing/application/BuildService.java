@@ -1,7 +1,11 @@
 package com.ims.manufacturing.application;
 
 import com.ims.catalog.spi.CatalogReadPort;
-import com.ims.common.audit.AuditService;
+import com.ims.common.audit.AuditAction;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.ManufacturingAuditEntry;
+import com.ims.common.audit.snapshot.ManufacturingSnapshots.BuildLineSnapshot;
+import com.ims.common.audit.snapshot.ManufacturingSnapshots.BuildOrderSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.entitlement.spi.Feature;
@@ -145,7 +149,7 @@ public class BuildService {
     private final StockReadPort stockReadPort;
     private final StockOperationsPort stockOperationsPort;
     private final ReferenceSequenceService sequenceService;
-    private final AuditService auditService;
+    private final AuditRecorder auditRecorder;
     private final OutboxWriter outboxWriter;
 
     public BuildService(
@@ -156,7 +160,7 @@ public class BuildService {
             StockReadPort stockReadPort,
             StockOperationsPort stockOperationsPort,
             ReferenceSequenceService sequenceService,
-            AuditService auditService,
+            AuditRecorder auditRecorder,
             OutboxWriter outboxWriter
     ) {
         this.buildOrderRepository = buildOrderRepository;
@@ -166,7 +170,7 @@ public class BuildService {
         this.stockReadPort = stockReadPort;
         this.stockOperationsPort = stockOperationsPort;
         this.sequenceService = sequenceService;
-        this.auditService = auditService;
+        this.auditRecorder = auditRecorder;
         this.outboxWriter = outboxWriter;
     }
 
@@ -298,6 +302,7 @@ public class BuildService {
             }
         }
         buildLineRepository.flush();
+        auditRecorder.record(ManufacturingAuditEntry.createBuild(toBuildSnapshot(saved)));
         return toView(saved);
     }
 
@@ -308,17 +313,17 @@ public class BuildService {
                 && !BuildOrder.Status.ON_HOLD.name().equals(build.getStatus())) {
             throw new ConflictException("Build order must be PENDING or ON_HOLD to start");
         }
-        String oldStatus = build.getStatus();
+        BuildOrderSnapshot before = toBuildSnapshot(build);
         build.setStatus(BuildOrder.Status.PRODUCTION.name());
         BuildOrder saved = buildOrderRepository.saveAndFlush(build);
-        auditService.record("BuildOrder", saved.getId(), "STATUS_CHANGE",
-                Map.of("status", Map.of("from", oldStatus, "to", saved.getStatus())), null);
+        auditRecorder.record(ManufacturingAuditEntry.buildAction(AuditAction.START_BUILD, before, toBuildSnapshot(saved), Map.of()));
         return toView(saved);
     }
 
     @Transactional
     public BuildAllocationView allocateStock(UUID buildId, AllocateStockCommand cmd) {
         BuildOrder build = requireBuildOrderForUpdate(buildId);
+        BuildOrderSnapshot before = toBuildSnapshot(build);
         if (BuildOrder.Status.COMPLETED.name().equals(build.getStatus())
                 || BuildOrder.Status.CANCELLED.name().equals(build.getStatus())) {
             throw new ConflictException("Cannot allocate stock to a completed or cancelled build");
@@ -366,6 +371,10 @@ public class BuildService {
             build.setStatus(BuildOrder.Status.PRODUCTION.name());
             buildOrderRepository.saveAndFlush(build);
         }
+        auditRecorder.record(ManufacturingAuditEntry.buildAction(
+                AuditAction.ALLOCATE_STOCK, before, toBuildSnapshot(build),
+                Map.of("stockItemId", stockItem.id().toString(), "quantity", cmd.quantity())
+        ));
 
         return new BuildAllocationView(
                 saved.getId(),
@@ -417,6 +426,7 @@ public class BuildService {
                 || BuildOrder.Status.CANCELLED.name().equals(build.getStatus())) {
             throw new ConflictException("Cannot create outputs on a completed or cancelled build");
         }
+        BuildOrderSnapshot before = toBuildSnapshot(build);
         BigDecimal qty = cmd.quantity() != null ? cmd.quantity() : BigDecimal.ONE;
         UUID locId = cmd.locationId() != null ? cmd.locationId() : build.getDestinationLocationId();
 
@@ -443,6 +453,10 @@ public class BuildService {
                         "In-progress build output for " + build.getReference()
                 ));
             }
+            auditRecorder.record(ManufacturingAuditEntry.buildAction(
+                    AuditAction.CREATE_BUILD_OUTPUT, before, toBuildSnapshot(build),
+                    Map.of("quantity", qty, "serialCount", serials.size())
+            ));
             return lastCreated;
         }
 
@@ -451,16 +465,22 @@ public class BuildService {
             buildOrderRepository.saveAndFlush(build);
         }
 
-        return stockOperationsPort.createStock(new StockOperationsPort.CreateStockSpec(
+        StockReadPort.StockItemView createdOutput = stockOperationsPort.createStock(new StockOperationsPort.CreateStockSpec(
                 build.getPartId(), locId, qty, cmd.serialNumber(), cmd.batchCode(), "OK",
                 null, null, null, null, true, null,
                 "In-progress build output for " + build.getReference()
         ));
+        auditRecorder.record(ManufacturingAuditEntry.buildAction(
+                AuditAction.CREATE_BUILD_OUTPUT, before, toBuildSnapshot(build),
+                Map.of("quantity", qty, "outputStockItemId", createdOutput.id().toString())
+        ));
+        return createdOutput;
     }
 
     @Transactional
     public BuildOrderView completeBuildOutput(UUID buildId, CompleteBuildOutputCommand cmd) {
         BuildOrder build = requireBuildOrderForUpdate(buildId);
+        BuildOrderSnapshot before = toBuildSnapshot(build);
         if (cmd.outputStockItemId() == null) {
             throw new ValidationException("outputStockItemId is required");
         }
@@ -504,15 +524,16 @@ public class BuildService {
 
         build.setCompleted(build.getCompleted().add(outputItem.quantity()));
         if (build.getCompleted().compareTo(build.getQuantity()) >= 0) {
-            String oldStatus = build.getStatus();
             build.setStatus(BuildOrder.Status.COMPLETED.name());
             build.setCompletionDate(LocalDate.now());
-            auditService.record("BuildOrder", build.getId(), "STATUS_CHANGE",
-                    Map.of("status", Map.of("from", oldStatus, "to", build.getStatus())), null);
             outboxWriter.enqueue("build_order.completed", "BuildOrder", build.getId(),
                     Map.of("reference", build.getReference(), "completed", build.getCompleted()));
         }
         BuildOrder saved = buildOrderRepository.saveAndFlush(build);
+        auditRecorder.record(ManufacturingAuditEntry.buildAction(
+                AuditAction.COMPLETE_BUILD_OUTPUT, before, toBuildSnapshot(saved),
+                Map.of("outputStockItemId", outputItem.id().toString(), "quantity", outputItem.quantity())
+        ));
         return toView(saved);
     }
 
@@ -524,6 +545,7 @@ public class BuildService {
                 || BuildOrder.Status.CANCELLED.name().equals(oldStatus)) {
             throw new ConflictException("Build order is already " + oldStatus);
         }
+        BuildOrderSnapshot before = toBuildSnapshot(build);
 
         for (BuildAllocation alloc : allocationRepository.findByBuildOrderIdOrderByCreatedAtAsc(buildId)) {
             if (!alloc.isConsumed()) {
@@ -535,9 +557,28 @@ public class BuildService {
 
         build.setStatus(BuildOrder.Status.CANCELLED.name());
         BuildOrder saved = buildOrderRepository.saveAndFlush(build);
-        auditService.record("BuildOrder", saved.getId(), "STATUS_CHANGE",
-                Map.of("status", Map.of("from", oldStatus, "to", saved.getStatus())), null);
+        auditRecorder.record(ManufacturingAuditEntry.buildAction(AuditAction.CANCEL, before, toBuildSnapshot(saved), Map.of()));
         return toView(saved);
+    }
+
+    private BuildOrderSnapshot toBuildSnapshot(BuildOrder b) {
+        String partIpn = catalogReadPort.findPartSummary(b.getPartId()).map(CatalogReadPort.PartSummary::ipn).orElse("");
+        List<BuildLine> lines = buildLineRepository.findByBuildOrderIdOrderByCreatedAtAsc(b.getId());
+        List<UUID> subIds = lines.stream().map(BuildLine::getSubPartId).distinct().toList();
+        Map<UUID, CatalogReadPort.PartSummary> partsById = catalogReadPort.getPartSummaries(subIds);
+        List<BuildLineSnapshot> lineSnaps = lines.stream().map(l -> {
+            CatalogReadPort.PartSummary ps = partsById.get(l.getSubPartId());
+            return new BuildLineSnapshot(
+                    l.getId(), l.getBomItemId(), l.getSubPartId(), ps != null ? ps.ipn() : "",
+                    l.getQuantity(), l.getConsumed()
+            );
+        }).toList();
+        int allocCount = allocationRepository.findByBuildOrderIdOrderByCreatedAtAsc(b.getId()).size();
+        return new BuildOrderSnapshot(
+                b.getId(), b.getReference(), b.getPartId(), partIpn, b.getQuantity(), b.getCompleted(),
+                b.getStatus(), b.getSourceLocationId(), b.getDestinationLocationId(), b.getTargetDate(),
+                b.getNotes(), allocCount, lineSnaps
+        );
     }
 
     private BuildOrder requireBuildOrder(UUID id) {

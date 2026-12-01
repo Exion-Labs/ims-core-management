@@ -1,7 +1,11 @@
 package com.ims.fulfillment.application;
 
 import com.ims.catalog.spi.CatalogReadPort;
-import com.ims.common.audit.AuditService;
+import com.ims.common.audit.AuditAction;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.FulfillmentAuditEntry;
+import com.ims.common.audit.snapshot.FulfillmentSnapshots.TransferLineSnapshot;
+import com.ims.common.audit.snapshot.FulfillmentSnapshots.TransferOrderSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.entitlement.spi.Feature;
@@ -95,7 +99,7 @@ public class TransferOrderService {
     private final StockOperationsPort stockOperationsPort;
     private final CatalogReadPort catalogReadPort;
     private final ReferenceSequenceService sequenceService;
-    private final AuditService auditService;
+    private final AuditRecorder auditRecorder;
     private final OutboxWriter outboxWriter;
 
     public TransferOrderService(
@@ -105,7 +109,7 @@ public class TransferOrderService {
             StockOperationsPort stockOperationsPort,
             CatalogReadPort catalogReadPort,
             ReferenceSequenceService sequenceService,
-            AuditService auditService,
+            AuditRecorder auditRecorder,
             OutboxWriter outboxWriter
     ) {
         this.transferOrderRepository = transferOrderRepository;
@@ -114,7 +118,7 @@ public class TransferOrderService {
         this.stockOperationsPort = stockOperationsPort;
         this.catalogReadPort = catalogReadPort;
         this.sequenceService = sequenceService;
-        this.auditService = auditService;
+        this.auditRecorder = auditRecorder;
         this.outboxWriter = outboxWriter;
     }
 
@@ -175,7 +179,7 @@ public class TransferOrderService {
         to.setTargetDate(cmd.targetDate());
         to.setNotes(cmd.notes());
         TransferOrder saved = transferOrderRepository.saveAndFlush(to);
-        auditService.record("TransferOrder", saved.getId(), "CREATE", Map.of("reference", saved.getReference()), null);
+        auditRecorder.record(FulfillmentAuditEntry.createTransfer(toTransferSnapshot(saved)));
         return toView(saved, true);
     }
 
@@ -185,6 +189,7 @@ public class TransferOrderService {
         if (!"PENDING".equals(to.getStatus())) {
             throw new BusinessRuleException("Can only add lines to PENDING transfer orders");
         }
+        TransferOrderSnapshot before = toTransferSnapshot(to);
         StockReadPort.StockItemSnapshot item = stockReadPort.requireStockItemSnapshot(cmd.stockItemId());
         BigDecimal qty = cmd.quantity() != null ? cmd.quantity() : item.quantity();
         if (qty.compareTo(BigDecimal.ZERO) <= 0 || qty.compareTo(item.quantity()) > 0) {
@@ -196,6 +201,7 @@ public class TransferOrderService {
         line.setQuantity(qty);
         line.setNotes(cmd.notes());
         lineItemRepository.saveAndFlush(line);
+        auditRecorder.record(FulfillmentAuditEntry.editTransfer(before, toTransferSnapshot(to)));
         return toView(to, true);
     }
 
@@ -209,9 +215,10 @@ public class TransferOrderService {
         if (lines.isEmpty()) {
             throw new BusinessRuleException("Transfer order has no lines");
         }
+        TransferOrderSnapshot before = toTransferSnapshot(to);
         to.setStatus("IN_TRANSIT");
         TransferOrder saved = transferOrderRepository.saveAndFlush(to);
-        auditService.record("TransferOrder", saved.getId(), "STATUS_CHANGE", Map.of("from", "PENDING", "to", "IN_TRANSIT"), null);
+        auditRecorder.record(FulfillmentAuditEntry.transferAction(AuditAction.DISPATCH, before, toTransferSnapshot(saved)));
         return toView(saved, true);
     }
 
@@ -225,6 +232,7 @@ public class TransferOrderService {
         if (lines.isEmpty()) {
             throw new BusinessRuleException("Transfer order has no lines");
         }
+        TransferOrderSnapshot before = toTransferSnapshot(to);
         for (TransferOrderLineItem line : lines) {
             if (line.isReceived()) continue;
             stockOperationsPort.transferStock(
@@ -239,9 +247,32 @@ public class TransferOrderService {
         to.setStatus("COMPLETE");
         to.setCompletionDate(LocalDate.now());
         TransferOrder saved = transferOrderRepository.saveAndFlush(to);
-        auditService.record("TransferOrder", saved.getId(), "STATUS_CHANGE", Map.of("from", "IN_TRANSIT", "to", "COMPLETE"), null);
+        auditRecorder.record(FulfillmentAuditEntry.transferAction(AuditAction.RECEIVE, before, toTransferSnapshot(saved)));
         outboxWriter.enqueue("transfer_order.completed", "TransferOrder", saved.getId(), Map.of("reference", saved.getReference()));
         return toView(saved, true);
+    }
+
+    private TransferOrderSnapshot toTransferSnapshot(TransferOrder to) {
+        Map<UUID, StockReadPort.LocationView> locs = stockReadPort.getLocations(List.of(to.getSourceLocationId(), to.getDestinationLocationId()));
+        String srcName = Optional.ofNullable(locs.get(to.getSourceLocationId())).map(StockReadPort.LocationView::pathString).orElse("");
+        String destName = Optional.ofNullable(locs.get(to.getDestinationLocationId())).map(StockReadPort.LocationView::pathString).orElse("");
+        List<TransferOrderLineItem> lines = lineItemRepository.findByTransferOrderIdOrderByCreatedAtAsc(to.getId());
+        List<UUID> stockIds = lines.stream().map(TransferOrderLineItem::getStockItemId).distinct().toList();
+        Map<UUID, StockReadPort.StockItemSnapshot> stockMap = stockReadPort.getStockItemSnapshots(stockIds);
+        List<UUID> partIds = stockMap.values().stream().map(StockReadPort.StockItemSnapshot::partId).distinct().toList();
+        Map<UUID, CatalogReadPort.PartSummary> partMap = catalogReadPort.getPartSummaries(partIds);
+        List<TransferLineSnapshot> lineSnaps = lines.stream().map(l -> {
+            StockReadPort.StockItemSnapshot st = stockMap.get(l.getStockItemId());
+            CatalogReadPort.PartSummary ps = st != null ? partMap.get(st.partId()) : null;
+            return new TransferLineSnapshot(
+                    l.getId(), l.getStockItemId(), st != null ? st.partId() : null,
+                    ps != null ? ps.ipn() : "", l.getQuantity()
+            );
+        }).toList();
+        return new TransferOrderSnapshot(
+                to.getId(), to.getReference(), to.getSourceLocationId(), srcName,
+                to.getDestinationLocationId(), destName, to.getStatus(), to.getNotes(), lineSnaps
+        );
     }
 
     private TransferOrder requireTransferOrder(UUID id) {

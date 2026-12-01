@@ -7,6 +7,11 @@ import com.ims.shared.exception.*;
 
 import com.ims.collaboration.spi.ImportModels;
 import com.ims.collaboration.spi.TabularExportPort;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.CatalogAuditEntry;
+import com.ims.common.audit.snapshot.CatalogSnapshots.ParameterTemplateSnapshot;
+import com.ims.common.audit.snapshot.CatalogSnapshots.PartParameterSnapshot;
+import com.ims.common.audit.snapshot.CatalogSnapshots.PartSnapshot;
 import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
@@ -220,6 +225,7 @@ public class PartService {
     private final OutboxWriter outboxWriter;
     private final ApplicationEventPublisher eventPublisher;
     private final TabularExportPort tabularExportPort;
+    private final AuditRecorder auditRecorder;
 
     public PartService(
             PartRepository partRepository,
@@ -231,7 +237,8 @@ public class PartService {
             EntitlementFacade EntitlementFacade,
             OutboxWriter outboxWriter,
             ApplicationEventPublisher eventPublisher,
-            TabularExportPort tabularExportPort
+            TabularExportPort tabularExportPort,
+            AuditRecorder auditRecorder
     ) {
         this.partRepository = partRepository;
         this.categoryRepository = categoryRepository;
@@ -243,6 +250,7 @@ public class PartService {
         this.outboxWriter = outboxWriter;
         this.eventPublisher = eventPublisher;
         this.tabularExportPort = tabularExportPort;
+        this.auditRecorder = auditRecorder;
     }
 
     @Transactional(readOnly = true)
@@ -453,6 +461,7 @@ public class PartService {
         }
 
         Part saved = partRepository.saveAndFlush(part);
+        auditRecorder.record(CatalogAuditEntry.createPart(toPartSnapshot(saved)));
 
         if (cmd.parameters() != null) {
             for (InitialParameterInput paramInput : cmd.parameters()) {
@@ -489,6 +498,7 @@ public class PartService {
     @Transactional
     public PartView updatePart(UUID id, UpdatePartCommand cmd) {
         Part part = requirePart(id);
+        PartSnapshot before = toPartSnapshot(part);
 
         if (part.isLocked() && (cmd.locked() == null || cmd.locked())) {
             throw new ConflictException("Part '" + part.getIpn() + "' is locked and cannot be modified until unlocked"
@@ -569,13 +579,16 @@ public class PartService {
         }
 
         Part saved = partRepository.saveAndFlush(part);
+        auditRecorder.record(CatalogAuditEntry.editPart(before, toPartSnapshot(saved)));
         return enrichSinglePart(saved);
     }
 
     @Transactional
     public void deletePart(UUID id) {
         Part part = requirePart(id);
+        PartSnapshot snap = toPartSnapshot(part);
         partRepository.delete(part);
+        auditRecorder.record(CatalogAuditEntry.deletePart(snap));
     }
 
     @Transactional(readOnly = true)
@@ -688,6 +701,7 @@ public class PartService {
         template.setDefaultCategoryId(cmd.defaultCategoryId());
 
         ParameterTemplate saved = templateRepository.saveAndFlush(template);
+        auditRecorder.record(CatalogAuditEntry.createParameterTemplate(toTemplateSnapshot(saved)));
         return new ParameterTemplateView(
                 saved.getId(),
                 saved.getName(),
@@ -704,7 +718,9 @@ public class PartService {
     @Transactional
     public void deleteParameterTemplate(UUID id) {
         ParameterTemplate template = requireTemplate(id);
+        ParameterTemplateSnapshot snap = toTemplateSnapshot(template);
         templateRepository.delete(template);
+        auditRecorder.record(CatalogAuditEntry.deleteParameterTemplate(snap));
     }
 
     @Transactional(readOnly = true)
@@ -745,17 +761,18 @@ public class PartService {
         }
         PartParameterValidator.ValidatedParameter validated = parameterValidator.validateAndNormalize(template, cmd.value());
 
-        PartParameter param = parameterRepository.findByPartIdAndTemplateId(partId, template.getId())
-                .orElseGet(() -> {
-                    PartParameter np = new PartParameter();
-                    np.setPartId(partId);
-                    np.setTemplateId(template.getId());
-                    return np;
-                });
+        PartParameter existingParam = parameterRepository.findByPartIdAndTemplateId(partId, template.getId()).orElse(null);
+        PartParameterSnapshot beforeParam = existingParam != null ? toParamSnapshot(existingParam, part.getIpn(), template.getName()) : null;
+        PartParameter param = existingParam != null ? existingParam : new PartParameter();
+        if (existingParam == null) {
+            param.setPartId(partId);
+            param.setTemplateId(template.getId());
+        }
 
         param.setValueText(validated.normalizedText());
         param.setValueNumeric(validated.numericValue());
         PartParameter saved = parameterRepository.saveAndFlush(param);
+        auditRecorder.record(CatalogAuditEntry.upsertPartParameter(beforeParam, toParamSnapshot(saved, part.getIpn(), template.getName())));
         return toParameterView(saved, template);
     }
 
@@ -768,7 +785,36 @@ public class PartService {
         PartParameter param = parameterRepository.findById(parameterId)
                 .filter(p -> p.getPartId().equals(partId))
                 .orElseThrow(() -> new ResourceNotFoundException("Part parameter not found"));
+        String tplName = templateRepository.findById(param.getTemplateId()).map(ParameterTemplate::getName).orElse("");
+        PartParameterSnapshot snap = toParamSnapshot(param, part.getIpn(), tplName);
         parameterRepository.delete(param);
+        auditRecorder.record(CatalogAuditEntry.deletePartParameter(snap));
+    }
+
+    private PartSnapshot toPartSnapshot(Part p) {
+        String catName = p.getCategoryId() != null
+                ? categoryRepository.findById(p.getCategoryId()).map(PartCategory::getPathString).orElse(null)
+                : null;
+        return new PartSnapshot(
+                p.getId(), p.getIpn(), p.getRevision(), p.getName(), p.getDescription(),
+                p.getCategoryId(), catName, p.getUnit(), p.getMinimumStock(),
+                p.isActive(), p.isAssembly(), p.isComponent(), p.isTrackable(),
+                p.isPurchaseable(), p.isSalable(), p.isVirtual(), null, null
+        );
+    }
+
+    private ParameterTemplateSnapshot toTemplateSnapshot(ParameterTemplate t) {
+        return new ParameterTemplateSnapshot(
+                t.getId(), t.getName(), t.getUnits(), t.getDescription(),
+                t.isCheckbox(), t.getChoices(), t.getDefaultCategoryId()
+        );
+    }
+
+    private PartParameterSnapshot toParamSnapshot(PartParameter p, String partIpn, String templateName) {
+        return new PartParameterSnapshot(
+                p.getId(), p.getPartId(), partIpn, p.getTemplateId(), templateName,
+                p.getValueText(), p.getValueNumeric() != null ? BigDecimal.valueOf(p.getValueNumeric()) : null
+        );
     }
 
     // =========================================================================

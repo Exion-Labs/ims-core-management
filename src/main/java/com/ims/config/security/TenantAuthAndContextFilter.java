@@ -1,7 +1,9 @@
 package com.ims.config.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ims.common.audit.ActorType;
 import com.ims.common.audit.AuditContext;
+import com.ims.common.audit.AuditSource;
 import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.config.tenant.TenantContext;
@@ -88,7 +90,10 @@ public class TenantAuthAndContextFilter extends OncePerRequestFilter {
                 .filter(s -> !s.isBlank())
                 .orElseGet(() -> UUID.randomUUID().toString());
         response.setHeader("X-Request-Id", requestId);
-        String clientIp = request.getRemoteAddr();
+        String providedSecret = request.getHeader(PROXY_SECRET_HEADER);
+        boolean trustedProxy = constantTimeEquals(expectedProxySecret, providedSecret);
+        String clientIp = resolveClientIp(request, trustedProxy);
+        String userAgent = resolveUserAgent(request);
 
         String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
@@ -109,7 +114,7 @@ public class TenantAuthAndContextFilter extends OncePerRequestFilter {
             }
             // Unauthenticated endpoint (e.g., /api/v1/auth/login): run with AuditContext only, no TenantContext bound
             AuditContext.Snapshot anonSnap = new AuditContext.Snapshot(
-                    AuditContext.ActorType.USER, null, "ANONYMOUS", null, requestId, clientIp
+                    ActorType.ANONYMOUS, null, "ANONYMOUS", null, requestId, clientIp, userAgent, AuditSource.PUBLIC_AUTH, null
             );
             AuditContext.runWith(anonSnap, () -> {
                 try {
@@ -130,9 +135,8 @@ public class TenantAuthAndContextFilter extends OncePerRequestFilter {
                 return;
             }
         } else {
-            // Session JWT from BFF â€” MUST carry matching X-Proxy-Secret
-            String providedSecret = request.getHeader(PROXY_SECRET_HEADER);
-            if (!constantTimeEquals(expectedProxySecret, providedSecret)) {
+            // Session JWT from BFF — MUST carry matching X-Proxy-Secret
+            if (!trustedProxy) {
                 writeError(response, HttpStatus.UNAUTHORIZED, "MISSING_OR_INVALID_PROXY_SECRET",
                         "Session JWTs are only accepted through the trusted BFF proxy.");
                 return;
@@ -184,14 +188,32 @@ public class TenantAuthAndContextFilter extends OncePerRequestFilter {
         );
         SecurityContextHolder.getContext().setAuthentication(authentication);
 
-        AuditContext.Snapshot auditSnapshot = new AuditContext.Snapshot(
-                principal.apiTokenAuth() ? AuditContext.ActorType.API_TOKEN : AuditContext.ActorType.USER,
-                principal.userId(),
-                principal.email(),
-                null,
-                requestId,
-                clientIp
-        );
+        AuditContext.Snapshot auditSnapshot;
+        if (principal.isSupportSession()) {
+            auditSnapshot = new AuditContext.Snapshot(
+                    ActorType.PLATFORM_SUPPORT,
+                    principal.supportActorId() != null ? principal.supportActorId() : principal.userId(),
+                    principal.supportActorEmail() != null ? principal.supportActorEmail() : principal.email(),
+                    principal.supportSessionId(),
+                    requestId,
+                    clientIp,
+                    userAgent,
+                    AuditSource.PLATFORM_SUPPORT,
+                    principal.supportSessionId().toString()
+            );
+        } else {
+            auditSnapshot = new AuditContext.Snapshot(
+                    principal.apiTokenAuth() ? ActorType.API_TOKEN : ActorType.USER,
+                    principal.userId(),
+                    principal.email(),
+                    null,
+                    requestId,
+                    clientIp,
+                    userAgent,
+                    principal.apiTokenAuth() ? AuditSource.API_TOKEN : AuditSource.WEB_UI,
+                    null
+            );
+        }
 
         try {
             TenantContext.runAs(principal.tenantId(), () ->
@@ -245,6 +267,29 @@ public class TenantAuthAndContextFilter extends OncePerRequestFilter {
             return existing;
         });
         return window.count().get() <= maxPerMinute;
+    }
+
+    static String resolveClientIp(HttpServletRequest request, boolean trustedProxy) {
+        if (trustedProxy) {
+            String forwarded = request.getHeader("X-Forwarded-For");
+            if (forwarded != null && !forwarded.isBlank()) {
+                String firstHop = forwarded.split(",")[0].trim();
+                if (!firstHop.isEmpty()) {
+                    return firstHop.length() <= 64 ? firstHop : firstHop.substring(0, 64);
+                }
+            }
+        }
+        String remote = request.getRemoteAddr();
+        return remote != null && remote.length() > 64 ? remote.substring(0, 64) : remote;
+    }
+
+    static String resolveUserAgent(HttpServletRequest request) {
+        String ua = request.getHeader(HttpHeaders.USER_AGENT);
+        if (ua == null || ua.isBlank()) {
+            return null;
+        }
+        String trimmed = ua.trim();
+        return trimmed.length() <= 500 ? trimmed : trimmed.substring(0, 500);
     }
 
     private boolean constantTimeEquals(String expected, String provided) {

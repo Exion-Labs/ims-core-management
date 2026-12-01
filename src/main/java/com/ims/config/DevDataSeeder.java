@@ -6,6 +6,7 @@ import com.ims.identity.spi.TenantProvisioningPort;
 import com.ims.identity.spi.TenantReadPort;
 import com.ims.catalog.application.PartCategoryService;
 import com.ims.catalog.application.PartService;
+import com.ims.common.audit.AuditContext;
 import com.ims.stock.application.StockLocationService;
 import com.ims.stock.application.StockService;
 import org.slf4j.Logger;
@@ -55,6 +56,10 @@ public class DevDataSeeder implements CommandLineRunner {
 
     @Override
     public void run(String... args) {
+        AuditContext.runWith(AuditContext.Snapshot.systemJob("DevDataSeeder"), this::runSeed);
+    }
+
+    private void runSeed() {
         entitlementAdminPort.ensureDefaultPlansSeeded();
 
         if (!tenantReadPort.existsBySlug("acme-robotics")) {

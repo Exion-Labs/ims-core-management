@@ -1,7 +1,6 @@
 package com.ims.catalog.domain.model;
 
 import com.ims.common.VersionedTenantEntity;
-import com.ims.common.audit.Audited;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -14,7 +13,6 @@ import java.util.UUID;
  */
 @Entity
 @Table(name = "parts")
-@Audited
 public class Part extends VersionedTenantEntity {
 
     @Column(name = "ipn", nullable = false, length = 100)

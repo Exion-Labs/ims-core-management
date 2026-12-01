@@ -8,7 +8,10 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.ims.collaboration.spi.ImportModels;
 import com.ims.collaboration.spi.ImportTargetHandler;
-import com.ims.common.audit.AuditService;
+import com.ims.common.audit.AuditContext;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.AuditSource;
+import com.ims.common.audit.CollaborationAuditEntry;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.config.tenant.TenantContext;
@@ -19,6 +22,7 @@ import org.dhatim.fastexcel.reader.ReadableWorkbook;
 import org.dhatim.fastexcel.reader.Row;
 import org.dhatim.fastexcel.reader.Sheet;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -66,11 +70,11 @@ public class ImportExportService {
             .build();
 
     private final CsvMapper csvMapper;
-    private final AuditService auditService;
+    private final AuditRecorder auditRecorder;
     private final List<ImportTargetHandler> targetHandlers;
 
-    public ImportExportService(AuditService auditService, List<ImportTargetHandler> targetHandlers) {
-        this.auditService = auditService;
+    public ImportExportService(AuditRecorder auditRecorder, List<ImportTargetHandler> targetHandlers) {
+        this.auditRecorder = auditRecorder;
         this.targetHandlers = targetHandlers;
         this.csvMapper = new CsvMapper();
         this.csvMapper.enable(CsvParser.Feature.WRAP_AS_ARRAY);
@@ -209,6 +213,7 @@ public class ImportExportService {
         );
     }
 
+    @Transactional
     public ImportModels.CommitResult commit(
             UUID sessionId,
             Map<String, String> columnMapping,
@@ -225,17 +230,25 @@ public class ImportExportService {
         if (handler == null) {
             throw new ValidationException("Unsupported import target type: " + session.targetType());
         }
-        int committed = 0;
-        for (Map<String, String> rawRow : session.rows()) {
-            Map<String, String> mapped = applyMapping(rawRow, columnMapping);
-            boolean didCommit = handler.commitRow(mapped);
-            if (didCommit) {
-                committed++;
+        int committed = AuditContext.withSource(AuditSource.BULK_IMPORT, sessionId.toString(), () -> {
+            int count = 0;
+            for (Map<String, String> rawRow : session.rows()) {
+                Map<String, String> mapped = applyMapping(rawRow, columnMapping);
+                boolean didCommit = handler.commitRow(mapped);
+                if (didCommit) {
+                    count++;
+                }
             }
-        }
+            auditRecorder.record(CollaborationAuditEntry.importCommitted(
+                    sessionId,
+                    session.targetType(),
+                    session.fileName(),
+                    session.rows().size(),
+                    count
+            ));
+            return count;
+        });
         sessions.invalidate(sessionId);
-        auditService.record(session.targetType(), sessionId, "IMPORT",
-                Map.of("fileName", session.fileName(), "committedRows", committed), null);
         return new ImportModels.CommitResult(sessionId, session.targetType(), committed);
     }
 

@@ -2,7 +2,14 @@ package com.ims.identity.application;
 
 import com.ims.collaboration.spi.TabularExportPort;
 import com.ims.common.audit.AuditEvent;
-import com.ims.common.audit.AuditService;
+import com.ims.common.audit.AuditEventRepository;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.IdentityAuditEntry;
+import com.ims.common.audit.snapshot.IdentitySnapshots.ApiTokenSnapshot;
+import com.ims.common.audit.snapshot.IdentitySnapshots.OrganizationSnapshot;
+import com.ims.common.audit.snapshot.IdentitySnapshots.RoleSnapshot;
+import com.ims.common.audit.snapshot.IdentitySnapshots.TenantSettingSnapshot;
+import com.ims.common.audit.snapshot.IdentitySnapshots.UserSnapshot;
 import com.ims.common.sequence.ReferenceSequence;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.config.security.JwtTokenService;
@@ -105,7 +112,8 @@ public class TenantManagementService {
     private final TenantSettingRepository tenantSettingRepository;
     private final ReferenceSequenceService referenceSequenceService;
     private final EntitlementFacade entitlementFacade;
-    private final AuditService auditService;
+    private final AuditRecorder auditRecorder;
+    private final AuditEventRepository auditEventRepository;
     private final TabularExportPort tabularExportPort;
     private final PasswordEncoder passwordEncoder;
     private final List<TenantUsageContributor> usageContributors;
@@ -119,7 +127,8 @@ public class TenantManagementService {
             TenantSettingRepository tenantSettingRepository,
             ReferenceSequenceService referenceSequenceService,
             EntitlementFacade entitlementFacade,
-            AuditService auditService,
+            AuditRecorder auditRecorder,
+            AuditEventRepository auditEventRepository,
             TabularExportPort tabularExportPort,
             PasswordEncoder passwordEncoder,
             List<TenantUsageContributor> usageContributors
@@ -132,7 +141,8 @@ public class TenantManagementService {
         this.tenantSettingRepository = tenantSettingRepository;
         this.referenceSequenceService = referenceSequenceService;
         this.entitlementFacade = entitlementFacade;
-        this.auditService = auditService;
+        this.auditRecorder = auditRecorder;
+        this.auditEventRepository = auditEventRepository;
         this.tabularExportPort = tabularExportPort;
         this.passwordEncoder = passwordEncoder;
         this.usageContributors = usageContributors;
@@ -191,31 +201,26 @@ public class TenantManagementService {
         Tenant tenant = tenantRepository.findById(tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Tenant not found"));
 
-        Map<String, Object> diffs = new LinkedHashMap<>();
+        OrganizationSnapshot before = toOrganizationSnapshot(tenant);
         if (name != null && !name.isBlank() && !name.equals(tenant.getName())) {
-            diffs.put("name", Map.of("from", tenant.getName(), "to", name.trim()));
             tenant.setName(name.trim());
-            upsertSetting("org.name", name.trim(), "STRING");
+            syncMirrorSetting("org.name", name.trim(), "STRING");
         }
         if (baseCurrency != null && !baseCurrency.isBlank() && !baseCurrency.equalsIgnoreCase(tenant.getBaseCurrency())) {
             String upper = baseCurrency.trim().toUpperCase(Locale.ROOT);
-            diffs.put("baseCurrency", Map.of("from", tenant.getBaseCurrency(), "to", upper));
             tenant.setBaseCurrency(upper);
-            upsertSetting("org.base_currency", upper, "STRING");
+            syncMirrorSetting("org.base_currency", upper, "STRING");
         }
         if (timezone != null && !timezone.isBlank() && !timezone.equals(tenant.getTimezone())) {
-            diffs.put("timezone", Map.of("from", tenant.getTimezone(), "to", timezone.trim()));
             tenant.setTimezone(timezone.trim());
-            upsertSetting("org.timezone", timezone.trim(), "STRING");
+            syncMirrorSetting("org.timezone", timezone.trim(), "STRING");
         }
         if (logoUrl != null) {
             tenant.setLogoUrl(logoUrl.trim());
         }
         tenant.setUpdatedAt(Instant.now());
         Tenant saved = tenantRepository.save(tenant);
-        if (!diffs.isEmpty()) {
-            auditService.record("Tenant", saved.getId(), "UPDATE", diffs, null);
-        }
+        auditRecorder.record(IdentityAuditEntry.editOrganization(before, toOrganizationSnapshot(saved)));
         return saved;
     }
 
@@ -290,8 +295,10 @@ public class TenantManagementService {
             assignedSummaries.add(new RoleSummary(r.getId(), r.getName()));
         }
 
-        auditService.record("UserAccount", invited.getId(), "CREATE",
-                Map.of("email", invited.getEmail(), "status", invited.getStatus()), "User invited");
+        List<String> roleNames = assignedSummaries.stream().map(RoleSummary::name).sorted().toList();
+        auditRecorder.record(IdentityAuditEntry.inviteUser(new UserSnapshot(
+                invited.getId(), invited.getEmail(), invited.getFullName(), invited.getStatus(), roleNames
+        )));
 
         return new InviteUserResult(
                 new UserWithRolesView(
@@ -307,6 +314,13 @@ public class TenantManagementService {
         UUID tenantId = TenantContext.require();
         UserAccount user = userAccountRepository.findByTenantIdAndId(tenantId, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+
+        List<String> beforeRoleNames = userRoleAssignmentRepository.findByUserId(user.getId()).stream()
+                .map(a -> roleRepository.findById(a.getRoleId()).map(Role::getName).orElse(null))
+                .filter(java.util.Objects::nonNull)
+                .sorted()
+                .toList();
+        UserSnapshot beforeUser = new UserSnapshot(user.getId(), user.getEmail(), user.getFullName(), user.getStatus(), beforeRoleNames);
 
         List<Role> verifiedRoles = new ArrayList<>();
         for (UUID roleId : roleIds) {
@@ -327,8 +341,9 @@ public class TenantManagementService {
             summaries.add(new RoleSummary(r.getId(), r.getName()));
         }
 
-        auditService.record("UserAccount", user.getId(), "PERMISSION_CHANGED",
-                Map.of("roles", summaries.stream().map(RoleSummary::name).toList()), null);
+        List<String> afterRoleNames = summaries.stream().map(RoleSummary::name).sorted().toList();
+        UserSnapshot afterUser = new UserSnapshot(user.getId(), user.getEmail(), user.getFullName(), user.getStatus(), afterRoleNames);
+        auditRecorder.record(IdentityAuditEntry.assignRoles(beforeUser, afterUser));
 
         return new UserWithRolesView(
                 user.getId(), user.getEmail(), user.getFullName(), user.getStatus(),
@@ -376,13 +391,16 @@ public class TenantManagementService {
         role.setDescription(description);
         role.setSystemRole(false);
         role.setPermissions(filtered);
-        return roleRepository.save(role);
+        Role saved = roleRepository.save(role);
+        auditRecorder.record(IdentityAuditEntry.createRole(toRoleSnapshot(saved)));
+        return saved;
     }
 
     @Transactional
     public Role updateRole(UUID roleId, String name, String description, List<String> permissions) {
         Role role = roleRepository.findById(roleId)
                 .orElseThrow(() -> new ResourceNotFoundException("Role not found"));
+        RoleSnapshot before = toRoleSnapshot(role);
         Set<String> allowed = new LinkedHashSet<>(getAvailablePermissionsForTenant());
         List<String> filtered = permissions.stream().filter(allowed::contains).toList();
 
@@ -394,8 +412,7 @@ public class TenantManagementService {
         }
         role.setPermissions(filtered);
         Role saved = roleRepository.save(role);
-        auditService.record("Role", saved.getId(), "PERMISSION_CHANGED",
-                Map.of("roleName", saved.getName(), "permissions", filtered), null);
+        auditRecorder.record(IdentityAuditEntry.editRole(before, toRoleSnapshot(saved)));
         return saved;
     }
 
@@ -406,7 +423,9 @@ public class TenantManagementService {
         if (role.isSystemRole()) {
             throw new ValidationException("System roles cannot be deleted.");
         }
+        RoleSnapshot before = toRoleSnapshot(role);
         roleRepository.delete(role);
+        auditRecorder.record(IdentityAuditEntry.deleteRole(before));
     }
 
     @Transactional(readOnly = true)
@@ -439,8 +458,7 @@ public class TenantManagementService {
         token.setExpiresAt(cmd.expiresAt());
         token = apiTokenRepository.save(token);
 
-        auditService.record("ApiToken", token.getId(), "TOKEN_CREATED",
-                Map.of("name", token.getName(), "prefix", token.getTokenPrefix(), "scopes", scopes), null);
+        auditRecorder.record(IdentityAuditEntry.createApiToken(toApiTokenSnapshot(token, scopes)));
 
         return new CreatedApiTokenResponse(
                 token.getId(),
@@ -459,10 +477,10 @@ public class TenantManagementService {
         UUID tenantId = TenantContext.require();
         ApiToken token = apiTokenRepository.findByTenantIdAndId(tenantId, tokenId)
                 .orElseThrow(() -> new ResourceNotFoundException("API token not found"));
+        ApiTokenSnapshot before = toApiTokenSnapshot(token, parseScopes(token.getScopes()));
         token.setRevoked(true);
-        apiTokenRepository.save(token);
-        auditService.record("ApiToken", token.getId(), "TOKEN_REVOKED",
-                Map.of("name", token.getName(), "prefix", token.getTokenPrefix()), null);
+        ApiToken saved = apiTokenRepository.save(token);
+        auditRecorder.record(IdentityAuditEntry.revokeApiToken(before, toApiTokenSnapshot(saved, parseScopes(saved.getScopes()))));
     }
 
     @Transactional(readOnly = true)
@@ -472,6 +490,14 @@ public class TenantManagementService {
 
     @Transactional
     public TenantSetting upsertSetting(String key, String value, String valueType) {
+        TenantSetting existing = tenantSettingRepository.findBySettingKey(key).orElse(null);
+        TenantSettingSnapshot before = existing != null ? toSettingSnapshot(existing) : null;
+        TenantSetting saved = syncMirrorSetting(key, value, valueType);
+        auditRecorder.record(IdentityAuditEntry.upsertSetting(before, toSettingSnapshot(saved)));
+        return saved;
+    }
+
+    private TenantSetting syncMirrorSetting(String key, String value, String valueType) {
         TenantSetting setting = tenantSettingRepository.findBySettingKey(key)
                 .orElseGet(() -> {
                     TenantSetting s = new TenantSetting();
@@ -496,46 +522,31 @@ public class TenantManagementService {
         return referenceSequenceService.updateFormat(sequenceKey, prefix, padding, nextValue);
     }
 
-    @Transactional(readOnly = true)
-    public Page<AuditEvent> searchAuditEvents(
-            String entityType,
-            UUID entityId,
-            UUID actorId,
-            String action,
-            Instant from,
-            Instant to,
-            Pageable pageable
-    ) {
-        return auditService.search(entityType, entityId, actorId, action, from, to, pageable);
+    private OrganizationSnapshot toOrganizationSnapshot(Tenant t) {
+        return new OrganizationSnapshot(t.getId(), t.getName(), t.getSlug(), t.getStatus(),
+                t.getBaseCurrency(), t.getTimezone(), t.getLogoUrl());
     }
 
-    @Transactional(readOnly = true)
-    public byte[] exportAuditEventsCsv(String entityType, UUID entityId, UUID actorId, String action, Instant from, Instant to) {
-        List<String> headers = List.of("Occurred At", "Actor Type", "Actor", "Action", "Entity Type", "Entity ID", "Support Session", "Changes");
-        List<List<String>> rows = new ArrayList<>();
-        int page = 0;
-        final int batchSize = 500;
-        final int maxExportRows = 50_000;
-        Page<AuditEvent> slice;
-        do {
-            slice = auditService.search(entityType, entityId, actorId, action, from, to, org.springframework.data.domain.PageRequest.of(page, batchSize));
-            for (AuditEvent e : slice.getContent()) {
-                rows.add(List.of(
-                        e.getOccurredAt().toString(),
-                        e.getActorType(),
-                        e.getActorName() != null ? e.getActorName() : "",
-                        e.getAction(),
-                        e.getEntityType(),
-                        e.getEntityId() != null ? e.getEntityId().toString() : "",
-                        e.getSupportSessionId() != null ? e.getSupportSessionId().toString() : "",
-                        e.getChanges().toString()
-                ));
-                if (rows.size() >= maxExportRows) {
-                    break;
-                }
-            }
-            page++;
-        } while (slice.hasNext() && rows.size() < maxExportRows);
-        return tabularExportPort.exportCsv(headers, rows, "AuditEvent");
+    private RoleSnapshot toRoleSnapshot(Role r) {
+        return new RoleSnapshot(r.getId(), r.getName(), r.getDescription(), r.isSystemRole(),
+                r.getPermissions() != null ? List.copyOf(r.getPermissions()) : List.of());
+    }
+
+    private ApiTokenSnapshot toApiTokenSnapshot(ApiToken t, List<String> scopes) {
+        return new ApiTokenSnapshot(t.getId(), t.getName(), t.getTokenPrefix(), scopes, t.getExpiresAt(), t.isRevoked());
+    }
+
+    private TenantSettingSnapshot toSettingSnapshot(TenantSetting s) {
+        return new TenantSettingSnapshot(s.getId(), s.getSettingKey(), s.getSettingValue(), s.getValueType());
+    }
+
+    private List<String> parseScopes(String scopesCsv) {
+        if (scopesCsv == null || scopesCsv.isBlank()) {
+            return List.of();
+        }
+        return java.util.Arrays.stream(scopesCsv.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .toList();
     }
 }

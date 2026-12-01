@@ -3,6 +3,9 @@ package com.ims.catalog.application;
 import com.ims.catalog.domain.model.*;
 import com.ims.catalog.domain.service.PartParameterValidator;
 import com.ims.catalog.infrastructure.persistence.*;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.CatalogAuditEntry;
+import com.ims.common.audit.snapshot.CatalogSnapshots.PartCategorySnapshot;
 import com.ims.shared.exception.*;
 
 import com.ims.entitlement.spi.Feature;
@@ -56,10 +59,12 @@ public class PartCategoryService {
 
     private final PartCategoryRepository categoryRepository;
     private final PartRepository partRepository;
+    private final AuditRecorder auditRecorder;
 
-    public PartCategoryService(PartCategoryRepository categoryRepository, PartRepository partRepository) {
+    public PartCategoryService(PartCategoryRepository categoryRepository, PartRepository partRepository, AuditRecorder auditRecorder) {
         this.categoryRepository = categoryRepository;
         this.partRepository = partRepository;
+        this.auditRecorder = auditRecorder;
     }
 
     @Transactional(readOnly = true)
@@ -116,12 +121,14 @@ public class PartCategoryService {
         }
 
         PartCategory saved = categoryRepository.save(category);
+        auditRecorder.record(CatalogAuditEntry.createCategory(toSnapshot(saved)));
         return toView(saved, 0L);
     }
 
     @Transactional
     public CategoryView updateCategory(UUID id, UpdateCategoryCommand cmd) {
         PartCategory category = requireCategory(id);
+        PartCategorySnapshot before = toSnapshot(category);
 
         if (Boolean.TRUE.equals(cmd.structural()) && !category.isStructural()) {
             if (partRepository.existsByCategoryId(id)) {
@@ -156,6 +163,7 @@ public class PartCategoryService {
             recomputeSubtreePathStrings(saved.getPath());
             saved = requireCategory(id);
         }
+        auditRecorder.record(CatalogAuditEntry.editCategory(before, toSnapshot(saved)));
         return toView(saved, partRepository.countByCategoryId(id));
     }
 
@@ -166,6 +174,7 @@ public class PartCategoryService {
     @Transactional
     public CategoryView moveSubtree(UUID categoryId, UUID newParentId) {
         PartCategory category = requireCategory(categoryId);
+        PartCategorySnapshot before = toSnapshot(category);
         if (newParentId != null && newParentId.equals(categoryId)) {
             throw new ValidationException("Cannot move a category under itself");
         }
@@ -193,6 +202,7 @@ public class PartCategoryService {
         PartCategory movedRoot = requireCategory(categoryId);
         recomputeSubtreePathStrings(movedRoot.getPath());
         movedRoot = requireCategory(categoryId);
+        auditRecorder.record(CatalogAuditEntry.moveCategory(before, toSnapshot(movedRoot)));
         return toView(movedRoot, partRepository.countByCategoryId(categoryId));
     }
 
@@ -203,6 +213,7 @@ public class PartCategoryService {
     @Transactional
     public void deleteCategory(UUID categoryId, String mode) {
         PartCategory category = requireCategory(categoryId);
+        PartCategorySnapshot before = toSnapshot(category);
         boolean cascade = "CASCADE".equalsIgnoreCase(mode);
 
         if (!cascade) {
@@ -234,6 +245,14 @@ public class PartCategoryService {
                 categoryRepository.delete(node);
             }
         }
+        auditRecorder.record(CatalogAuditEntry.deleteCategory(before, mode));
+    }
+
+    private PartCategorySnapshot toSnapshot(PartCategory c) {
+        return new PartCategorySnapshot(
+                c.getId(), c.getName(), c.getDescription(), c.getParentId(),
+                c.getPathString(), c.isStructural(), c.getDefaultLocationId(), null
+        );
     }
 
     @Transactional(readOnly = true)

@@ -3,6 +3,10 @@ package com.ims.catalog.application;
 import com.ims.catalog.domain.model.*;
 import com.ims.catalog.domain.service.PartParameterValidator;
 import com.ims.catalog.infrastructure.persistence.*;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.CatalogAuditEntry;
+import com.ims.common.audit.snapshot.CatalogSnapshots.BomItemSnapshot;
+import com.ims.common.audit.snapshot.CatalogSnapshots.BomSubstituteSnapshot;
 import com.ims.shared.exception.*;
 
 import com.ims.entitlement.spi.Feature;
@@ -69,15 +73,18 @@ public class BomService {
     private final BomItemRepository bomItemRepository;
     private final BomItemSubstituteRepository substituteRepository;
     private final PartService partService;
+    private final AuditRecorder auditRecorder;
 
     public BomService(
             BomItemRepository bomItemRepository,
             BomItemSubstituteRepository substituteRepository,
-            PartService partService
+            PartService partService,
+            AuditRecorder auditRecorder
     ) {
         this.bomItemRepository = bomItemRepository;
         this.substituteRepository = substituteRepository;
         this.partService = partService;
+        this.auditRecorder = auditRecorder;
     }
 
     @Transactional(readOnly = true)
@@ -213,6 +220,7 @@ public class BomService {
         item.setNotes(cmd.notes());
 
         BomItem saved = bomItemRepository.saveAndFlush(item);
+        auditRecorder.record(CatalogAuditEntry.createBomItem(toBomSnapshot(saved, assembly.getIpn(), subPart.getIpn())));
         return toView(saved);
     }
 
@@ -220,7 +228,11 @@ public class BomService {
     public void deleteBomItem(UUID bomItemId) {
         BomItem item = bomItemRepository.findById(bomItemId)
                 .orElseThrow(() -> new ResourceNotFoundException("BOM item not found"));
+        Part assembly = partService.requirePart(item.getPartId());
+        Part subPart = partService.requirePart(item.getSubPartId());
+        BomItemSnapshot snap = toBomSnapshot(item, assembly.getIpn(), subPart.getIpn());
         bomItemRepository.delete(item);
+        auditRecorder.record(CatalogAuditEntry.deleteBomItem(snap));
     }
 
     @Transactional
@@ -234,11 +246,34 @@ public class BomService {
         if (substituteRepository.existsByBomItemIdAndPartId(bomItemId, substitutePartId)) {
             throw new ConflictException("Substitute already registered on this BOM item");
         }
+        Part assembly = partService.requirePart(item.getPartId());
+        Part comp = partService.requirePart(item.getSubPartId());
+        BomItemSnapshot before = toBomSnapshot(item, assembly.getIpn(), comp.getIpn());
+
         BomItemSubstitute s = new BomItemSubstitute();
         s.setBomItemId(bomItemId);
         s.setPartId(substitutePartId);
         BomItemSubstitute saved = substituteRepository.saveAndFlush(s);
+
+        BomItemSnapshot after = toBomSnapshot(item, assembly.getIpn(), comp.getIpn());
+        auditRecorder.record(CatalogAuditEntry.editBomItem(before, after));
         return new BomSubstituteView(saved.getId(), bomItemId, sub.getId(), sub.getIpn(), sub.getName());
+    }
+
+    private BomItemSnapshot toBomSnapshot(BomItem item, String assemblyIpn, String componentIpn) {
+        List<BomSubstituteSnapshot> subs = substituteRepository.findByBomItemIdOrderByCreatedAtAsc(item.getId())
+                .stream()
+                .map(s -> {
+                    String subIpn = partService.findPartsByIds(List.of(s.getPartId())).stream()
+                            .findFirst().map(Part::getIpn).orElse("");
+                    return new BomSubstituteSnapshot(s.getId(), s.getPartId(), subIpn);
+                })
+                .toList();
+        return new BomItemSnapshot(
+                item.getId(), item.getPartId(), assemblyIpn, item.getSubPartId(), componentIpn,
+                item.getQuantity(), item.getReference(), item.getNotes(),
+                item.isOptional(), item.isAllowVariants(), null, subs
+        );
     }
 
     @Transactional
