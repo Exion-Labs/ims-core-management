@@ -1390,20 +1390,9 @@ public class SalesOrderService {
         LocalDate today = LocalDate.now();
 
         List<SalesOrder> orders = salesOrderRepository.findByCustomerIdAndStatusNot(customerId, "CANCELLED");
-        Set<UUID> soIds = new HashSet<>();
-        for (SalesOrder so : orders) {
-            soIds.add(so.getId());
-        }
-        Map<UUID, List<SalesOrderLineItem>> linesBySo = new HashMap<>();
-        Map<UUID, List<SalesOrderPayment>> paymentsBySo = new HashMap<>();
-        if (!soIds.isEmpty()) {
-            for (SalesOrderLineItem l : lineItemRepository.findBySalesOrderIdInOrderByCreatedAtAsc(soIds)) {
-                linesBySo.computeIfAbsent(l.getSalesOrderId(), k -> new ArrayList<>()).add(l);
-            }
-            for (SalesOrderPayment p : paymentRepository.findBySalesOrderIdInOrderByPaidAtAsc(soIds)) {
-                paymentsBySo.computeIfAbsent(p.getSalesOrderId(), k -> new ArrayList<>()).add(p);
-            }
-        }
+        OrderFinancialLines financialLines = loadLinesAndPayments(orders);
+        Map<UUID, List<SalesOrderLineItem>> linesBySo = financialLines.linesBySo();
+        Map<UUID, List<SalesOrderPayment>> paymentsBySo = financialLines.paymentsBySo();
 
         BigDecimal openInCust = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
         BigDecimal overdueInCust = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
@@ -1684,18 +1673,9 @@ public class SalesOrderService {
                 Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(SalesOrder::getCreatedAt));
 
-        Set<UUID> soIds = new HashSet<>();
-        for (SalesOrder so : orders) soIds.add(so.getId());
-        Map<UUID, List<SalesOrderLineItem>> linesBySo = new HashMap<>();
-        Map<UUID, List<SalesOrderPayment>> paymentsBySo = new HashMap<>();
-        if (!soIds.isEmpty()) {
-            for (SalesOrderLineItem l : lineItemRepository.findBySalesOrderIdInOrderByCreatedAtAsc(soIds)) {
-                linesBySo.computeIfAbsent(l.getSalesOrderId(), k -> new ArrayList<>()).add(l);
-            }
-            for (SalesOrderPayment p : paymentRepository.findBySalesOrderIdInOrderByPaidAtAsc(soIds)) {
-                paymentsBySo.computeIfAbsent(p.getSalesOrderId(), k -> new ArrayList<>()).add(p);
-            }
-        }
+        OrderFinancialLines financialLines = loadLinesAndPayments(orders);
+        Map<UUID, List<SalesOrderLineItem>> linesBySo = financialLines.linesBySo();
+        Map<UUID, List<SalesOrderPayment>> paymentsBySo = financialLines.paymentsBySo();
 
         List<StatementInvoiceLine> invoiceLines = new ArrayList<>();
         BigDecimal totalInvoiced = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
@@ -2478,5 +2458,28 @@ public class SalesOrderService {
                 a.getQuantity(),
                 a.isShipped()
         );
+    }
+
+    private record OrderFinancialLines(
+            Map<UUID, List<SalesOrderLineItem>> linesBySo,
+            Map<UUID, List<SalesOrderPayment>> paymentsBySo
+    ) {}
+
+    private OrderFinancialLines loadLinesAndPayments(List<SalesOrder> orders) {
+        Set<UUID> soIds = new HashSet<>();
+        for (SalesOrder so : orders) {
+            soIds.add(so.getId());
+        }
+        Map<UUID, List<SalesOrderLineItem>> linesBySo = new HashMap<>();
+        Map<UUID, List<SalesOrderPayment>> paymentsBySo = new HashMap<>();
+        if (!soIds.isEmpty()) {
+            for (SalesOrderLineItem l : lineItemRepository.findBySalesOrderIdInOrderByCreatedAtAsc(soIds)) {
+                linesBySo.computeIfAbsent(l.getSalesOrderId(), k -> new ArrayList<>()).add(l);
+            }
+            for (SalesOrderPayment p : paymentRepository.findBySalesOrderIdInOrderByPaidAtAsc(soIds)) {
+                paymentsBySo.computeIfAbsent(p.getSalesOrderId(), k -> new ArrayList<>()).add(p);
+            }
+        }
+        return new OrderFinancialLines(linesBySo, paymentsBySo);
     }
 }

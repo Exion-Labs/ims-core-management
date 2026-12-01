@@ -1111,27 +1111,20 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
     }
 
     private String normalizeResolution(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return PurchaseReturnOrder.ResolutionType.REPLACEMENT.name();
-        }
-        try {
-            return PurchaseReturnOrder.ResolutionType.valueOf(raw.trim().toUpperCase(Locale.ROOT)).name();
-        } catch (IllegalArgumentException e) {
-            throw new ValidationException("Invalid resolutionType: " + raw);
-        }
+        return PaymentTermsUtils.normalizeEnumValue(
+                raw, PurchaseReturnOrder.ResolutionType.class, PurchaseReturnOrder.ResolutionType.REPLACEMENT, "resolutionType"
+        );
     }
 
     private String normalizePaymentMethod(String raw, String settlementType) {
-        if (raw == null || raw.isBlank()) {
-            if ("SUPPLIER_CREDIT_NOTE".equals(settlementType)) return "CREDIT_NOTE";
-            if ("PO_BALANCE_OFFSET".equals(settlementType)) return "PO_OFFSET";
-            return "BANK_TRANSFER";
-        }
-        String norm = raw.trim().toUpperCase(Locale.ROOT);
-        if (!Set.of("CASH", "BANK_TRANSFER", "CHECK", "CREDIT_NOTE", "PO_OFFSET", "OTHER").contains(norm)) {
-            throw new ValidationException("Invalid paymentMethod: " + raw);
-        }
-        return norm;
+        String defaultMethod = switch (settlementType) {
+            case "SUPPLIER_CREDIT_NOTE" -> "CREDIT_NOTE";
+            case "PO_BALANCE_OFFSET" -> "PO_OFFSET";
+            default -> "BANK_TRANSFER";
+        };
+        return PaymentTermsUtils.normalizePaymentMethod(
+                raw, defaultMethod, Set.of("CASH", "BANK_TRANSFER", "CHECK", "CREDIT_NOTE", "PO_OFFSET", "OTHER")
+        );
     }
 
     private BigDecimal convertAmount(BigDecimal amount, String fromCurrency, String toCurrency) {

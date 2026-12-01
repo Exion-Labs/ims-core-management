@@ -59,8 +59,43 @@ public final class HtmlDocumentBuilder {
 
     public static String renderDocument(DocumentSpec spec) {
         DocumentHeader header = spec.header();
+        String leftHeaderHtml = """
+                <h1 style="margin:0;font-size:22px">%s</h1>
+                <p style="margin:4px 0;color:#52525B">%s: <strong>%s</strong></p>
+                """.formatted(
+                escape(header.heading()),
+                escape(header.partnerLabel()),
+                escape(header.partnerName())
+        );
+        String rightHeaderHtml = """
+                <div>Status: <strong>%s</strong></div>
+                <div>Resolution: <strong>%s</strong></div>
+                <div>Currency: <strong>%s</strong></div>
+                """.formatted(
+                escape(header.status()),
+                escape(header.resolutionType()),
+                escape(header.currency())
+        );
+        return renderDocument(
+                header.title(),
+                leftHeaderHtml,
+                rightHeaderHtml,
+                spec.columns(),
+                spec.rowsHtml(),
+                spec.totalsHtml()
+        );
+    }
+
+    public static String renderDocument(
+            String title,
+            String leftHeaderHtml,
+            String rightHeaderHtml,
+            List<TableColumn> columns,
+            String rowsHtml,
+            String totalsHtml
+    ) {
         StringBuilder headCells = new StringBuilder();
-        for (TableColumn col : spec.columns()) {
+        for (TableColumn col : columns) {
             String align = col.alignRight() ? ";text-align:right" : "";
             headCells.append("<th style=\"")
                     .append(CELL_BASE)
@@ -76,13 +111,10 @@ public final class HtmlDocumentBuilder {
                 <body style="font-family:Inter,system-ui,sans-serif;color:#18181B;padding:32px;max-width:860px;margin:auto">
                   <div style="display:flex;justify-content:space-between;border-bottom:2px solid #18181B;padding-bottom:16px">
                     <div>
-                      <h1 style="margin:0;font-size:22px">%s</h1>
-                      <p style="margin:4px 0;color:#52525B">%s: <strong>%s</strong></p>
+                      %s
                     </div>
                     <div style="text-align:right;font-size:13px">
-                      <div>Status: <strong>%s</strong></div>
-                      <div>Resolution: <strong>%s</strong></div>
-                      <div>Currency: <strong>%s</strong></div>
+                      %s
                     </div>
                   </div>
                   <table style="width:100%%;border-collapse:collapse;margin-top:24px;font-size:13px">
@@ -96,16 +128,12 @@ public final class HtmlDocumentBuilder {
                   </div>
                 </body></html>
                 """.formatted(
-                escape(header.title()),
-                escape(header.heading()),
-                escape(header.partnerLabel()),
-                escape(header.partnerName()),
-                escape(header.status()),
-                escape(header.resolutionType()),
-                escape(header.currency()),
+                escape(title),
+                leftHeaderHtml,
+                rightHeaderHtml,
                 headCells.toString(),
-                spec.rowsHtml(),
-                spec.totalsHtml()
+                rowsHtml,
+                totalsHtml
         );
     }
 }

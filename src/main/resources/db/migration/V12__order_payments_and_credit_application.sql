@@ -30,6 +30,12 @@ WHERE UPPER(so.status) <> 'CANCELLED'
   AND EXISTS (
       SELECT 1 FROM sales_order_line_items sol WHERE sol.sales_order_id = so.id
   )
+  AND NOT EXISTS (
+      SELECT 1 FROM sales_order_line_items sol
+      WHERE sol.sales_order_id = so.id
+        AND sol.sale_price_currency IS NOT NULL
+        AND UPPER(sol.sale_price_currency) <> UPPER(so.currency)
+  )
   AND (
       SELECT CASE
           WHEN UPPER(COALESCE(so.discount_type, 'NONE')) = 'PERCENTAGE' THEN
@@ -66,6 +72,16 @@ WHERE UPPER(po.status) <> 'CANCELLED'
   AND (
       EXISTS (SELECT 1 FROM purchase_order_line_items pol WHERE pol.purchase_order_id = po.id)
       OR EXISTS (SELECT 1 FROM purchase_order_extra_lines poe WHERE poe.purchase_order_id = po.id)
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM purchase_order_line_items pol
+      WHERE pol.purchase_order_id = po.id
+        AND UPPER(pol.currency) <> UPPER(po.currency)
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM purchase_order_extra_lines poe
+      WHERE poe.purchase_order_id = po.id
+        AND UPPER(poe.currency) <> UPPER(po.currency)
   )
   AND (
       (

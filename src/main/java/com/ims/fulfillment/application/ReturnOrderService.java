@@ -969,27 +969,20 @@ public class ReturnOrderService {
     }
 
     private String normalizeResolution(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return ReturnOrder.ResolutionType.REFUND.name();
-        }
-        try {
-            return ReturnOrder.ResolutionType.valueOf(raw.trim().toUpperCase(Locale.ROOT)).name();
-        } catch (IllegalArgumentException e) {
-            throw new ValidationException("Invalid resolutionType: " + raw);
-        }
+        return PaymentTermsUtils.normalizeEnumValue(
+                raw, ReturnOrder.ResolutionType.class, ReturnOrder.ResolutionType.REFUND, "resolutionType"
+        );
     }
 
     private String normalizePaymentMethod(String raw, String settlementType) {
-        if (raw == null || raw.isBlank()) {
-            if ("STORE_CREDIT".equals(settlementType)) return "STORE_CREDIT";
-            if ("INVOICE_BALANCE_OFFSET".equals(settlementType)) return "INVOICE_OFFSET";
-            return "CASH";
-        }
-        String norm = raw.trim().toUpperCase(Locale.ROOT);
-        if (!Set.of("CASH", "CARD", "BANK_TRANSFER", "CHECK", "STORE_CREDIT", "INVOICE_OFFSET", "OTHER").contains(norm)) {
-            throw new ValidationException("Invalid paymentMethod: " + raw);
-        }
-        return norm;
+        String defaultMethod = switch (settlementType) {
+            case "STORE_CREDIT" -> "STORE_CREDIT";
+            case "INVOICE_BALANCE_OFFSET" -> "INVOICE_OFFSET";
+            default -> "CASH";
+        };
+        return PaymentTermsUtils.normalizePaymentMethod(
+                raw, defaultMethod, Set.of("CASH", "CARD", "BANK_TRANSFER", "CHECK", "STORE_CREDIT", "INVOICE_OFFSET", "OTHER")
+        );
     }
 
     private void syncSalesOrderPaymentStatus(SalesOrder so) {

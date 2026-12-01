@@ -6,6 +6,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Pure, zero-dependency utility for B2B payment terms, due dates,
@@ -156,6 +157,33 @@ public final class PaymentTermsUtils {
             return AgingBucket.DAYS_31_60;
         }
         return AgingBucket.DAYS_61_PLUS;
+    }
+
+    public static <E extends Enum<E>> String normalizeEnumValue(
+            String raw,
+            Class<E> enumClass,
+            E defaultValue,
+            String fieldName
+    ) {
+        if (raw == null || raw.isBlank()) {
+            return defaultValue.name();
+        }
+        try {
+            return Enum.valueOf(enumClass, raw.trim().toUpperCase(Locale.ROOT)).name();
+        } catch (IllegalArgumentException e) {
+            throw new ValidationException("Invalid " + fieldName + ": " + raw);
+        }
+    }
+
+    public static String normalizePaymentMethod(String raw, String defaultMethod, Set<String> allowedMethods) {
+        if (raw == null || raw.isBlank()) {
+            return defaultMethod;
+        }
+        String norm = raw.trim().toUpperCase(Locale.ROOT);
+        if (!allowedMethods.contains(norm)) {
+            throw new ValidationException("Invalid paymentMethod: " + raw);
+        }
+        return norm;
     }
 }
 

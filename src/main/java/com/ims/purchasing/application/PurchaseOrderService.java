@@ -21,6 +21,7 @@ import com.ims.purchasing.infrastructure.persistence.PurchaseOrderPaymentReposit
 import com.ims.purchasing.infrastructure.persistence.PurchaseOrderRepository;
 import com.ims.purchasing.infrastructure.persistence.PurchaseReturnOrderRepository;
 import com.ims.purchasing.infrastructure.persistence.PurchaseReturnSettlementRepository;
+import com.ims.shared.HtmlDocumentBuilder;
 import com.ims.shared.OrderDiscountCalculator;
 import com.ims.shared.PaymentTermsUtils;
 import com.ims.shared.exception.BusinessRuleException;
@@ -1191,56 +1192,44 @@ public class PurchaseOrderService {
         }
         summaryRows.append("<div>Paid / Credited: ").append(po.paidAmount().add(po.appliedRtvOffsetAmount())).append(" ").append(escapeHtml(po.currency())).append("</div>");
         summaryRows.append("<div><strong>Balance Due: ").append(po.balanceDue()).append(" ").append(escapeHtml(po.currency())).append("</strong> (").append(escapeHtml(po.paymentStatus())).append(")</div>");
-        return """
-                <!DOCTYPE html>
-                <html><head><meta charset="utf-8"><title>%s</title></head>
-                <body style="font-family:Inter,system-ui,sans-serif;color:#18181B;padding:32px;max-width:860px;margin:auto">
-                  <div style="display:flex;justify-content:space-between;border-bottom:2px solid #18181B;padding-bottom:16px">
-                    <div>
-                      <h1 style="margin:0;font-size:24px">PURCHASE ORDER %s</h1>
-                      <p style="margin:4px 0;color:#52525B">Supplier: <strong>%s</strong></p>
-                    </div>
-                    <div style="text-align:right;font-size:13px">
-                      <div>Status: <strong>%s</strong></div>
-                      <div>Currency: <strong>%s</strong></div>
-                      <div>Issue Date: %s | Terms: %s | Due: %s</div>
-                    </div>
-                  </div>
-                  <table style="width:100%%;border-collapse:collapse;margin-top:24px;font-size:13px">
-                    <thead>
-                      <tr style="background:#f7f7f8;text-align:left">
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7">Vendor SKU</th>
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7">Part</th>
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Qty (Packs)</th>
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Unit Price</th>
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Disc %%</th>
-                        <th style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right">Line Total</th>
-                      </tr>
-                    </thead>
-                    <tbody>%s</tbody>
-                  </table>
-                  <div style="margin-top:20px;text-align:right;font-size:13px;line-height:1.7">
-                    %s
-                    <div style="margin-top:8px;font-size:16px;border-top:2px solid #18181B;padding-top:8px">
-                      Total: <strong>%s %s</strong> (≈ %s %s)
-                    </div>
-                  </div>
-                </body></html>
+        summaryRows.append("<div style=\"margin-top:8px;font-size:16px;border-top:2px solid #18181B;padding-top:8px\">Total: <strong>")
+                .append(po.totalAmount()).append(" ").append(escapeHtml(po.currency()))
+                .append("</strong> (≈ ").append(po.totalAmountInBase()).append(" ").append(escapeHtml(po.tenantBaseCurrency()))
+                .append(")</div>");
+
+        String leftHeaderHtml = """
+                <h1 style="margin:0;font-size:24px">PURCHASE ORDER %s</h1>
+                <p style="margin:4px 0;color:#52525B">Supplier: <strong>%s</strong></p>
                 """.formatted(
                 escapeHtml(po.reference()),
-                escapeHtml(po.reference()),
-                escapeHtml(po.supplierName()),
+                escapeHtml(po.supplierName())
+        );
+        String rightHeaderHtml = """
+                <div>Status: <strong>%s</strong></div>
+                <div>Currency: <strong>%s</strong></div>
+                <div>Issue Date: %s | Terms: %s | Due: %s</div>
+                """.formatted(
                 escapeHtml(po.status()),
                 escapeHtml(po.currency()),
                 po.issueDate() != null ? po.issueDate().toString() : "Draft",
                 escapeHtml(po.paymentTerms()),
-                po.dueDate() != null ? po.dueDate().toString() : "—",
+                po.dueDate() != null ? po.dueDate().toString() : "—"
+        );
+        List<HtmlDocumentBuilder.TableColumn> columns = List.of(
+                new HtmlDocumentBuilder.TableColumn("Vendor SKU", false),
+                new HtmlDocumentBuilder.TableColumn("Part", false),
+                new HtmlDocumentBuilder.TableColumn("Qty (Packs)", true),
+                new HtmlDocumentBuilder.TableColumn("Unit Price", true),
+                new HtmlDocumentBuilder.TableColumn("Disc %", true),
+                new HtmlDocumentBuilder.TableColumn("Line Total", true)
+        );
+        return HtmlDocumentBuilder.renderDocument(
+                po.reference(),
+                leftHeaderHtml,
+                rightHeaderHtml,
+                columns,
                 rowsHtml.toString(),
-                summaryRows.toString(),
-                po.totalAmount(),
-                escapeHtml(po.currency()),
-                po.totalAmountInBase(),
-                escapeHtml(po.tenantBaseCurrency())
+                summaryRows.toString()
         );
     }
 
