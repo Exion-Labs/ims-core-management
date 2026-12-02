@@ -89,5 +89,19 @@ class PlatformServiceTest {
         Page<PlatformService.TenantSummaryView> tenants = service.listTenants(null, PageRequest.of(0, 10));
         assertThat(tenants.getContent()).hasSize(1);
         assertThat(tenants.getContent().getFirst().planCode()).isEqualTo("PRO");
+
+        when(tenantReadPort.findById(tId)).thenReturn(Optional.of(summary));
+        when(tenantReadPort.countUsersForTenant(tId)).thenReturn(5L);
+        when(catalogReadPort.countParts()).thenReturn(2L);
+        when(stockReadPort.countLocations()).thenReturn(3L);
+        when(stockReadPort.countStockItems()).thenReturn(4L);
+        when(usageSnapshotRepository.findByTenantIdAndSnapshotDate(any(), any())).thenReturn(Optional.empty());
+        when(usageSnapshotRepository.saveAndFlush(any(TenantUsageSnapshot.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        var actor = new JwtTokenService.PlatformUserPrincipal(opId, "platform@ims.dev", "Admin", "PLATFORM_ADMIN");
+        TenantUsageSnapshot snap = service.captureUsageSnapshot(actor, tId);
+        assertThat(snap.getPartsCount()).isEqualTo(2L);
+        assertThat(snap.getLocationsCount()).isEqualTo(3L);
+        verify(platformAuditRecorder, org.mockito.Mockito.times(3)).recordInNewTransaction(any());
     }
 }

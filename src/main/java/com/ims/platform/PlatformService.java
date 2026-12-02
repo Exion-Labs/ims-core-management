@@ -256,7 +256,6 @@ public class PlatformService implements ApplicationRunner {
         return updated;
     }
 
-    @Transactional
     public TenantUsageSnapshot captureUsageSnapshot(JwtTokenService.PlatformUserPrincipal actor, UUID tenantId) {
         TenantReadPort.TenantSummary tenant = tenantReadPort.findById(tenantId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Tenant not found"));
@@ -282,7 +281,9 @@ public class PlatformService implements ApplicationRunner {
         snap.setUsersCount(usersCount);
         snap.setStockItemsCount(counts[2]);
         TenantUsageSnapshot saved = usageSnapshotRepository.saveAndFlush(snap);
-        platformAuditRecorder.record(PlatformAuditEntry.usageSnapshotCaptured(actor, tenantId, tenant.slug(), counts[0], counts[1]));
+        platformAuditRecorder.recordInNewTransaction(
+                PlatformAuditEntry.usageSnapshotCaptured(actor, tenantId, tenant.slug(), counts[0], counts[1])
+        );
         return saved;
     }
 
