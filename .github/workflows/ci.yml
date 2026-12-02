@@ -58,7 +58,7 @@ jobs:
           cache: "maven"
 
       - name: Run ArchUnit, Testcontainers & JaCoCo verification suite
-        run: mvn -B clean verify
+        run: mvn -B -Dmaven.artifact.threads=2 -Daether.connector.http.retryHandler.count=5 clean verify
 
       - name: SonarCloud Scan
         env:

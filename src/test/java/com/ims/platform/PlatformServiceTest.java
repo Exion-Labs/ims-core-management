@@ -1,0 +1,93 @@
+package com.ims.platform;
+
+import com.ims.catalog.spi.CatalogReadPort;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.outbox.OutboxEventRepository;
+import com.ims.config.security.JwtTokenService;
+import com.ims.entitlement.spi.EntitlementAdminPort;
+import com.ims.identity.spi.TenantProvisioningPort;
+import com.ims.identity.spi.TenantReadPort;
+import com.ims.stock.spi.StockReadPort;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class PlatformServiceTest {
+
+    @Mock private PlatformUserRepository platformUserRepository;
+    @Mock private TenantUsageSnapshotRepository usageSnapshotRepository;
+    @Mock private SupportSessionRepository supportSessionRepository;
+    @Mock private PlatformAuditLogRepository platformAuditLogRepository;
+    @Mock private PlatformAuditRecorder platformAuditRecorder;
+    @Mock private TenantReadPort tenantReadPort;
+    @Mock private EntitlementAdminPort entitlementAdminPort;
+    @Mock private OutboxEventRepository outboxEventRepository;
+    @Mock private AuditRecorder auditRecorder;
+    @Mock private CatalogReadPort catalogReadPort;
+    @Mock private StockReadPort stockReadPort;
+    @Mock private JwtTokenService jwtTokenService;
+    @Mock private PasswordEncoder passwordEncoder;
+    @Mock private TenantProvisioningPort tenantProvisioningPort;
+
+    @InjectMocks
+    private PlatformService service;
+
+    @Test
+    void loginSeedAndListTenantsWork() throws Exception {
+        when(platformUserRepository.findByEmailIgnoreCase("platform@ims.dev")).thenReturn(Optional.empty());
+        when(passwordEncoder.encode("Password123!")).thenReturn("hash");
+        service.run(null);
+        verify(platformUserRepository).saveAndFlush(any(PlatformUser.class));
+
+        assertThatThrownBy(() -> service.login("platform@ims.dev", "wrong"))
+                .isInstanceOf(ResponseStatusException.class);
+
+        UUID opId = UUID.randomUUID();
+        PlatformUser op = new PlatformUser();
+        op.setId(opId);
+        op.setEmail("platform@ims.dev");
+        op.setFullName("Admin");
+        op.setRole("PLATFORM_ADMIN");
+        op.setActive(true);
+        op.setPasswordHash("hash");
+
+        when(platformUserRepository.findByEmailIgnoreCase("platform@ims.dev")).thenReturn(Optional.of(op));
+        when(passwordEncoder.matches("Password123!", "hash")).thenReturn(true);
+        when(jwtTokenService.createPlatformAccessToken(opId, "platform@ims.dev", "Admin", "PLATFORM_ADMIN"))
+                .thenReturn("plat-jwt");
+
+        PlatformService.PlatformLoginResponse resp = service.login("platform@ims.dev", "Password123!");
+        assertThat(resp.accessToken()).isEqualTo("plat-jwt");
+
+        UUID tId = UUID.randomUUID();
+        var summary = new TenantReadPort.TenantSummary(tId, "Acme", "acme", "ACTIVE", "USD", "UTC", Instant.now());
+        when(tenantReadPort.findPage(null, PageRequest.of(0, 10))).thenReturn(new PageImpl<>(List.of(summary)));
+        when(entitlementAdminPort.getTenantPlanSummaries(List.of(tId)))
+                .thenReturn(Map.of(tId, new EntitlementAdminPort.TenantPlanSummary("PRO", "Professional")));
+        when(tenantReadPort.countUsersByTenantIds(List.of(tId))).thenReturn(Map.of(tId, 5L));
+
+        Page<PlatformService.TenantSummaryView> tenants = service.listTenants(null, PageRequest.of(0, 10));
+        assertThat(tenants.getContent()).hasSize(1);
+        assertThat(tenants.getContent().getFirst().planCode()).isEqualTo("PRO");
+    }
+}
