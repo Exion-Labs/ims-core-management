@@ -74,4 +74,54 @@ class StockLocationServiceTest {
         assertThatThrownBy(() -> service.updateLocation(parentId, new StockLocationService.UpdateLocationCommand(null, null, null, true, null, null)))
                 .isInstanceOf(BusinessRuleException.class);
     }
+
+    @Test
+    void moveSubtreeAndDeleteLocationHandleValidationReparentAndCascade() {
+        UUID rootId = UUID.randomUUID();
+        UUID childId = UUID.randomUUID();
+        UUID otherParentId = UUID.randomUUID();
+
+        StockLocation root = new StockLocation();
+        root.setId(rootId);
+        root.setName("Main WH");
+        root.setPath("wh1");
+        root.setPathString("Main WH");
+        root.setStructural(false);
+
+        StockLocation child = new StockLocation();
+        child.setId(childId);
+        child.setName("Aisle 1");
+        child.setParentId(rootId);
+        child.setPath("wh1.a1");
+        child.setPathString("Main WH / Aisle 1");
+
+        StockLocation otherParent = new StockLocation();
+        otherParent.setId(otherParentId);
+        otherParent.setName("Overflow WH");
+        otherParent.setPath("wh2");
+        otherParent.setPathString("Overflow WH");
+
+        when(locationRepository.findById(rootId)).thenReturn(Optional.of(root));
+        when(locationRepository.findById(childId)).thenReturn(Optional.of(child));
+        when(locationRepository.findById(otherParentId)).thenReturn(Optional.of(otherParent));
+        when(locationRepository.findAllByOrderByPathStringAsc()).thenReturn(List.of(root, child, otherParent));
+        when(locationRepository.findSubtree(any())).thenAnswer(inv -> new java.util.ArrayList<>(List.of(child)));
+        when(locationRepository.save(any(StockLocation.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        assertThatThrownBy(() -> service.moveSubtree(rootId, rootId))
+                .isInstanceOf(ValidationException.class);
+        assertThatThrownBy(() -> service.moveSubtree(rootId, childId))
+                .isInstanceOf(ValidationException.class);
+
+        StockLocationService.LocationView moved = service.moveSubtree(childId, otherParentId);
+        assertThat(moved.parentId()).isEqualTo(otherParentId);
+
+        when(locationRepository.findByParentIdOrderByNameAsc(childId)).thenReturn(List.of());
+        service.deleteLocation(childId, "REPARENT");
+        verify(stockItemRepository).reassignLocation(childId, otherParentId);
+
+        when(locationRepository.findSubtree("wh2")).thenAnswer(inv -> new java.util.ArrayList<>(List.of(otherParent)));
+        service.deleteLocation(otherParentId, "CASCADE");
+        verify(stockItemRepository).reassignLocation(otherParentId, null);
+    }
 }

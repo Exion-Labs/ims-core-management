@@ -15,6 +15,7 @@ import com.ims.purchasing.infrastructure.persistence.PurchaseOrderRepository;
 import com.ims.purchasing.infrastructure.persistence.PurchaseReturnOrderRepository;
 import com.ims.purchasing.infrastructure.persistence.PurchaseReturnSettlementRepository;
 import com.ims.shared.exception.BusinessRuleException;
+import com.ims.shared.exception.ConflictException;
 import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
 import com.ims.stock.spi.StockReadPort;
@@ -23,6 +24,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -38,6 +41,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
 class PurchaseOrderServiceTest {
 
     @Mock private PurchaseOrderRepository poRepository;
@@ -92,5 +96,32 @@ class PurchaseOrderServiceTest {
         assertThat(view.reference()).isEqualTo("PO-0001");
         assertThat(view.status()).isEqualTo("PENDING");
         verify(auditRecorder).record(any());
+
+        PurchaseOrder cancelled = new PurchaseOrder();
+        cancelled.setId(view.id());
+        cancelled.setStatus("CANCELLED");
+        when(poRepository.findByIdForUpdate(view.id())).thenReturn(Optional.of(cancelled));
+        assertThatThrownBy(() -> service.updatePaymentTerms(view.id(), new PurchaseOrderService.UpdatePurchaseOrderPaymentTermsCommand("NET_15", null)))
+                .isInstanceOf(ConflictException.class);
+
+        PurchaseOrder pending = new PurchaseOrder();
+        pending.setId(view.id());
+        pending.setReference("PO-0001");
+        pending.setSupplierId(supId);
+        pending.setStatus("PENDING");
+        pending.setCurrency("USD");
+        pending.setDiscountType("NONE");
+        pending.setDiscountValue(BigDecimal.ZERO);
+        pending.setPaymentStatus("UNPAID");
+        pending.setPaymentTerms("NET_30");
+        pending.setCreatedAt(Instant.now());
+        pending.setUpdatedAt(Instant.now());
+        when(poRepository.findByIdForUpdate(view.id())).thenReturn(Optional.of(pending));
+        when(partnerReadPort.getCompanySummaries(any())).thenReturn(Map.of(supId, sup));
+
+        PurchaseOrderService.PurchaseOrderView updated = service.updatePaymentTerms(
+                view.id(), new PurchaseOrderService.UpdatePurchaseOrderPaymentTermsCommand("NET_15", null)
+        );
+        assertThat(updated.paymentTerms()).isEqualTo("NET_15");
     }
 }

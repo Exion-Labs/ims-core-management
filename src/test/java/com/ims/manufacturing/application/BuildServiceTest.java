@@ -4,11 +4,14 @@ import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditRecorder;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
+import com.ims.manufacturing.domain.model.BuildAllocation;
+import com.ims.manufacturing.domain.model.BuildLine;
 import com.ims.manufacturing.domain.model.BuildOrder;
 import com.ims.manufacturing.infrastructure.persistence.BuildAllocationRepository;
 import com.ims.manufacturing.infrastructure.persistence.BuildLineRepository;
 import com.ims.manufacturing.infrastructure.persistence.BuildOrderRepository;
 import com.ims.shared.exception.BusinessRuleException;
+import com.ims.shared.exception.ConflictException;
 import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
 import com.ims.stock.spi.StockReadPort;
@@ -87,5 +90,59 @@ class BuildServiceTest {
         assertThatThrownBy(() -> service.createBuildOrder(
                 new BuildService.CreateBuildOrderCommand(partId, null, BigDecimal.ONE, null, null, locId, null, null, false)))
                 .isInstanceOf(BusinessRuleException.class);
+    }
+
+    @Test
+    void startBuildAndAllocateStockTransitionStatusAndRecordAudit() {
+        UUID buildId = UUID.randomUUID();
+        UUID partId = UUID.randomUUID();
+        UUID lineId = UUID.randomUUID();
+        UUID subPartId = UUID.randomUUID();
+        UUID stockItemId = UUID.randomUUID();
+
+        BuildOrder build = new BuildOrder();
+        build.setId(buildId);
+        build.setReference("BO-0001");
+        build.setPartId(partId);
+        build.setQuantity(new BigDecimal("2"));
+        build.setCompleted(BigDecimal.ZERO);
+        build.setStatus(BuildOrder.Status.PENDING.name());
+
+        when(buildOrderRepository.findByIdForUpdate(buildId)).thenReturn(java.util.Optional.of(build));
+        when(buildOrderRepository.saveAndFlush(any(BuildOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(catalogReadPort.getPartSummaries(any())).thenReturn(Map.of(
+                partId, new CatalogReadPort.PartSummary(partId, "ASM-1", "Board", "", "EA", "A", true, true, false, false, false, true, false),
+                subPartId, new CatalogReadPort.PartSummary(subPartId, "R-1", "Res", "", "EA", "A", true, false, true, false, true, false, false)
+        ));
+        when(buildLineRepository.findByBuildOrderIdOrderByCreatedAtAsc(buildId)).thenReturn(List.of());
+        when(allocationRepository.findByBuildOrderIdOrderByCreatedAtAsc(buildId)).thenReturn(List.of());
+
+        BuildService.BuildOrderView started = service.startBuild(buildId);
+        assertThat(started.status()).isEqualTo("PRODUCTION");
+
+        // Starting an already PRODUCTION build fails with ConflictException
+        assertThatThrownBy(() -> service.startBuild(buildId)).isInstanceOf(ConflictException.class);
+
+        BuildLine line = new BuildLine();
+        line.setId(lineId);
+        line.setBuildOrderId(buildId);
+        line.setSubPartId(subPartId);
+        line.setQuantity(new BigDecimal("10"));
+        line.setConsumed(BigDecimal.ZERO);
+
+        when(buildLineRepository.findByIdAndBuildOrderIdForUpdate(lineId, buildId)).thenReturn(java.util.Optional.of(line));
+        when(stockOperationsPort.lockStockItemForUpdate(stockItemId)).thenReturn(
+                new StockReadPort.StockItemSnapshot(stockItemId, subPartId, null, null, new BigDecimal("20"), null, null, null, BigDecimal.ZERO, "OK", true, null, null, true)
+        );
+        when(allocationRepository.sumUnconsumedAllocatedQuantity(stockItemId)).thenReturn(new BigDecimal("5"));
+        when(allocationRepository.saveAndFlush(any(BuildAllocation.class))).thenAnswer(inv -> {
+            BuildAllocation a = inv.getArgument(0);
+            a.setId(UUID.randomUUID());
+            return a;
+        });
+
+        var alloc = service.allocateStock(buildId, new BuildService.AllocateStockCommand(lineId, stockItemId, new BigDecimal("4"), null));
+        assertThat(alloc.quantity()).isEqualByComparingTo("4");
+        verify(stockOperationsPort).adjustAllocatedToBuildsDelta(subPartId, new BigDecimal("4"));
     }
 }

@@ -10,6 +10,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -59,5 +60,25 @@ class WebhookDeliveryServiceTest {
 
         when(subscriptionRepository.findByOrderByCreatedAtDesc()).thenReturn(List.of());
         assertThat(service.listSubscriptions()).isEmpty();
+
+        UUID subId = UUID.randomUUID();
+        WebhookSubscription existing = new WebhookSubscription();
+        existing.setId(subId);
+        existing.setName("To Delete");
+        existing.setTargetUrl("https://example.com/del");
+        existing.setEventTypes(List.of("*"));
+        existing.setEnabled(true);
+        when(subscriptionRepository.findById(subId)).thenReturn(Optional.of(existing));
+
+        service.deleteSubscription(subId);
+        verify(subscriptionRepository).delete(existing);
+
+        assertThatThrownBy(() -> WebhookDeliveryService.validateWebhookUrl("ftp://example.com/hook"))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> WebhookDeliveryService.validateWebhookUrl("https://localhost/hook"))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThat(WebhookDeliveryService.signPayload("whsec_test", "{\"ok\":true}"))
+                .startsWith("sha256=");
+        assertThat(service.supports("ANY_EVENT")).isTrue();
     }
 }
