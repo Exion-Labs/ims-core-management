@@ -72,8 +72,8 @@ public class TabularExportService implements TabularExportPort {
     @Override
     public byte[] exportXlsx(String sheetName, List<String> headers, List<List<String>> rows, String entityType) {
         try (ByteArrayOutputStream out = new ByteArrayOutputStream();
-             Workbook wb = new Workbook(out, "IMS", "1.0")) {
-            Worksheet ws = wb.newWorksheet(sheetName != null ? sheetName : "Export");
+             Workbook wb = new Workbook(out, "IMS", "1.0");
+             Worksheet ws = wb.newWorksheet(sheetName != null ? sheetName : "Export")) {
             for (int c = 0; c < headers.size(); c++) {
                 ws.value(0, c, escapeFormulaCell(headers.get(c)));
             }
@@ -83,6 +83,7 @@ public class TabularExportService implements TabularExportPort {
                     ws.value(r + 1, c, escapeFormulaCell(row.get(c)));
                 }
             }
+            ws.finish();
             wb.finish();
             if (!"AuditEvent".equalsIgnoreCase(entityType)) {
                 auditRecorder.recordInCurrentTenantNewTx(
