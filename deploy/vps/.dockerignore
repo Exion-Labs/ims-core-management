@@ -1,0 +1,4 @@
+# Keep secrets and compose configs out of Docker build context while allowing target/*.jar
+.env
+.env.*
+docker-compose.yml
