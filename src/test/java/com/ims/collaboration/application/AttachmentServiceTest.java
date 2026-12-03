@@ -84,4 +84,19 @@ class AttachmentServiceTest {
             assertThat(dl.downloadUrl()).contains("spec_sheet.pdf");
         });
     }
+
+    @Test
+    void blankOptionalS3VariablesFallBackWithoutCrashingStartup() {
+        AttachmentService service = new AttachmentService(
+                attachmentRepository,
+                entitlementFacade,
+                auditRecorder,
+                "",
+                "",
+                "",
+                "",
+                ""
+        );
+        assertThat(service).isNotNull();
+    }
 }
