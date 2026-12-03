@@ -215,14 +215,18 @@ jobs:
           FIXES=""
           OTHER=""
 
+          RE_BREAKING='^[a-zA-Z]+(\([^)]+\))?!:'
+          RE_FEAT='^feat(\([^)]+\))?:'
+          RE_FIX='^fix(\([^)]+\))?:'
+
           while IFS='|' read -r HASH SUBJECT; do
             [[ -z "$HASH" ]] && continue
             LINE="- ${SUBJECT} (${HASH})"
-            if [[ "$SUBJECT" =~ ^[a-zA-Z]+(\([^)]+\))?!: ]]; then
+            if [[ "$SUBJECT" =~ $RE_BREAKING ]]; then
               BREAKING+="${LINE}"$'\n'
-            elif [[ "$SUBJECT" =~ ^feat(\([^)]+\))?: ]]; then
+            elif [[ "$SUBJECT" =~ $RE_FEAT ]]; then
               FEATURES+="${LINE}"$'\n'
-            elif [[ "$SUBJECT" =~ ^fix(\([^)]+\))?: ]]; then
+            elif [[ "$SUBJECT" =~ $RE_FIX ]]; then
               FIXES+="${LINE}"$'\n'
             else
               OTHER+="${LINE}"$'\n'
