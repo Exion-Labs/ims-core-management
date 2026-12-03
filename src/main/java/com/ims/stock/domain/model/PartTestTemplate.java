@@ -1,7 +1,6 @@
 package com.ims.stock.domain.model;
 
 import com.ims.common.VersionedTenantEntity;
-import com.ims.common.audit.Audited;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -13,7 +12,6 @@ import java.util.UUID;
  */
 @Entity
 @Table(name = "part_test_templates")
-@Audited
 public class PartTestTemplate extends VersionedTenantEntity {
 
     @Column(name = "part_id", nullable = false)

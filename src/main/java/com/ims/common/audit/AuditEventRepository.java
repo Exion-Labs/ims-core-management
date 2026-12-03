@@ -19,5 +19,7 @@ public interface AuditEventRepository extends Repository<AuditEvent, UUID>, JpaS
 
     Optional<AuditEvent> findById(UUID id);
 
+    boolean existsByEventKey(String eventKey);
+
     Page<AuditEvent> findAll(Specification<AuditEvent> spec, Pageable pageable);
 }

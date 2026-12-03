@@ -1,7 +1,6 @@
 package com.ims.purchasing.domain.model;
 
 import com.ims.common.VersionedTenantEntity;
-import com.ims.common.audit.Audited;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -11,7 +10,6 @@ import java.util.UUID;
 
 @Entity
 @Table(name = "purchase_return_orders")
-@Audited
 public class PurchaseReturnOrder extends VersionedTenantEntity {
 
     public enum Status {

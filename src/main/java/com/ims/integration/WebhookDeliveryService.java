@@ -1,6 +1,9 @@
 package com.ims.integration;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.CollaborationAuditEntry;
+import com.ims.common.audit.snapshot.CollaborationSnapshots.WebhookSnapshot;
 import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
@@ -55,16 +58,19 @@ public class WebhookDeliveryService implements OutboxEventHandler {
     private final WebhookSubscriptionRepository subscriptionRepository;
     private final EntitlementFacade EntitlementFacade;
     private final ObjectMapper objectMapper;
+    private final AuditRecorder auditRecorder;
     private final HttpClient httpClient;
 
     public WebhookDeliveryService(
             WebhookSubscriptionRepository subscriptionRepository,
             EntitlementFacade EntitlementFacade,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            AuditRecorder auditRecorder
     ) {
         this.subscriptionRepository = subscriptionRepository;
         this.EntitlementFacade = EntitlementFacade;
         this.objectMapper = objectMapper;
+        this.auditRecorder = auditRecorder;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .followRedirects(HttpClient.Redirect.NEVER)
@@ -90,7 +96,9 @@ public class WebhookDeliveryService implements OutboxEventHandler {
         sub.setSecret(cmd.secret() != null && !cmd.secret().isBlank() ? cmd.secret().trim() : generateSecret());
         sub.setEventTypes(cmd.eventTypes() != null ? cmd.eventTypes() : List.of("*"));
         sub.setEnabled(cmd.enabled() == null || cmd.enabled());
-        return toView(subscriptionRepository.saveAndFlush(sub));
+        WebhookSubscription saved = subscriptionRepository.saveAndFlush(sub);
+        auditRecorder.record(CollaborationAuditEntry.createWebhook(toSnapshot(saved)));
+        return toView(saved);
     }
 
     @Transactional
@@ -98,7 +106,16 @@ public class WebhookDeliveryService implements OutboxEventHandler {
     public void deleteSubscription(UUID id) {
         WebhookSubscription sub = subscriptionRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Webhook subscription not found"));
+        WebhookSnapshot snap = toSnapshot(sub);
         subscriptionRepository.delete(sub);
+        auditRecorder.record(CollaborationAuditEntry.deleteWebhook(snap));
+    }
+
+    private WebhookSnapshot toSnapshot(WebhookSubscription sub) {
+        return new WebhookSnapshot(
+                sub.getId(), sub.getName(), sub.getTargetUrl(),
+                sub.getEventTypes() != null ? List.copyOf(sub.getEventTypes()) : List.of(), sub.isEnabled()
+        );
     }
 
     public static void validateWebhookUrl(String rawUrl) {

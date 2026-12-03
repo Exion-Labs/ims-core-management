@@ -1,7 +1,13 @@
 package com.ims.purchasing.application;
 
 import com.ims.catalog.spi.CatalogReadPort;
-import com.ims.common.audit.AuditService;
+import com.ims.common.audit.AuditAction;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.PurchasingAuditEntry;
+import com.ims.common.audit.snapshot.PurchasingSnapshots.PoExtraLineSnapshot;
+import com.ims.common.audit.snapshot.PurchasingSnapshots.PoLineSnapshot;
+import com.ims.common.audit.snapshot.PurchasingSnapshots.PoPaymentSnapshot;
+import com.ims.common.audit.snapshot.PurchasingSnapshots.PurchaseOrderSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.entitlement.spi.EntitlementFacade;
@@ -322,7 +328,7 @@ public class PurchaseOrderService {
     private final StockOperationsPort stockOperationsPort;
     private final ReferenceSequenceService sequenceService;
     private final EntitlementFacade entitlementFacade;
-    private final AuditService auditService;
+    private final AuditRecorder auditRecorder;
     private final OutboxWriter outboxWriter;
 
     public PurchaseOrderService(
@@ -339,7 +345,7 @@ public class PurchaseOrderService {
             StockOperationsPort stockOperationsPort,
             ReferenceSequenceService sequenceService,
             EntitlementFacade entitlementFacade,
-            AuditService auditService,
+            AuditRecorder auditRecorder,
             OutboxWriter outboxWriter
     ) {
         this.poRepository = poRepository;
@@ -355,7 +361,7 @@ public class PurchaseOrderService {
         this.stockOperationsPort = stockOperationsPort;
         this.sequenceService = sequenceService;
         this.entitlementFacade = entitlementFacade;
-        this.auditService = auditService;
+        this.auditRecorder = auditRecorder;
         this.outboxWriter = outboxWriter;
     }
 
@@ -524,7 +530,9 @@ public class PurchaseOrderService {
         po.setNotes(cmd.notes());
 
         PurchaseOrder saved = poRepository.saveAndFlush(po);
-        return toPurchaseOrderView(saved);
+        PurchaseOrderView createdView = toPurchaseOrderView(saved);
+        auditRecorder.record(PurchasingAuditEntry.createPo(toPoSnapshot(createdView)));
+        return createdView;
     }
 
     @Transactional
@@ -533,6 +541,7 @@ public class PurchaseOrderService {
         if (PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())) {
             throw new ConflictException("Cannot update payment terms on a cancelled purchase order");
         }
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
         LocalDate anchor = po.getIssueDate() != null
                 ? po.getIssueDate()
                 : (po.getCreatedAt() != null ? po.getCreatedAt().atZone(java.time.ZoneOffset.UTC).toLocalDate() : LocalDate.now());
@@ -545,9 +554,9 @@ public class PurchaseOrderService {
         po.setPaymentTerms(resolved.terms().name());
         po.setDueDate(resolved.dueDate());
         PurchaseOrder saved = poRepository.saveAndFlush(po);
-        auditService.record("PurchaseOrder", saved.getId(), "PAYMENT_TERMS_UPDATE",
-                Map.of("paymentTerms", saved.getPaymentTerms(), "dueDate", saved.getDueDate().toString()), null);
-        return toPurchaseOrderView(saved);
+        PurchaseOrderView view = toPurchaseOrderView(saved);
+        auditRecorder.record(PurchasingAuditEntry.editPo(before, toPoSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -557,6 +566,7 @@ public class PurchaseOrderService {
                 || PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())) {
             throw new ConflictException("Cannot add line items to a completed or cancelled PO");
         }
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
         if (cmd.supplierPartId() == null) {
             throw new ValidationException("supplierPartId is required");
         }
@@ -607,7 +617,9 @@ public class PurchaseOrderService {
         }
 
         refreshAndSavePaymentStatus(po);
-        return toPurchaseOrderView(po);
+        PurchaseOrderView view = toPurchaseOrderView(po);
+        auditRecorder.record(PurchasingAuditEntry.editPo(before, toPoSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -625,6 +637,7 @@ public class PurchaseOrderService {
         if (cmd.quantity() == null || cmd.quantity().compareTo(BigDecimal.ZERO) <= 0) {
             throw new ValidationException("Order quantity (packs) must be positive");
         }
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
 
         BigDecimal oldQty = line.getQuantity();
         BigDecimal unitPrice = cmd.unitPrice();
@@ -665,7 +678,9 @@ public class PurchaseOrderService {
         }
 
         refreshAndSavePaymentStatus(po, !allLines.isEmpty() || !allExtras.isEmpty(), newTotal);
-        return toPurchaseOrderView(po);
+        PurchaseOrderView view = toPurchaseOrderView(po);
+        auditRecorder.record(PurchasingAuditEntry.editPo(before, toPoSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -680,6 +695,7 @@ public class PurchaseOrderService {
         if (anyReceived) {
             throw new ConflictException("Cannot change order discount after stock has been received");
         }
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
 
         OrderDiscountCalculator.NormalizedHeaderDiscount header =
                 OrderDiscountCalculator.normalizeHeaderDiscount(cmd.discountType(), cmd.discountValue());
@@ -698,20 +714,15 @@ public class PurchaseOrderService {
         BigDecimal newTotal = computeTotalAmount(breakdown, allExtras);
         assertTotalCoversSettled(poId, newTotal);
 
-        String oldType = po.getDiscountType();
-        BigDecimal oldVal = po.getDiscountValue();
         po.setDiscountType(header.type().name());
         po.setDiscountValue(header.value());
         po.setPaymentStatus(PaymentTermsUtils.computePaymentStatus(
                 po.getStatus(), !allLines.isEmpty() || !allExtras.isEmpty(), newTotal, computeNetSettled(poId)));
         PurchaseOrder saved = poRepository.saveAndFlush(po);
 
-        auditService.record("PurchaseOrder", saved.getId(), "DISCOUNT_UPDATE",
-                Map.of(
-                        "discountType", Map.of("from", oldType, "to", saved.getDiscountType()),
-                        "discountValue", Map.of("from", oldVal, "to", saved.getDiscountValue())
-                ), null);
-        return toPurchaseOrderView(saved);
+        PurchaseOrderView view = toPurchaseOrderView(saved);
+        auditRecorder.record(PurchasingAuditEntry.editPo(before, toPoSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -722,6 +733,7 @@ public class PurchaseOrderService {
         if (line.getReceived().compareTo(BigDecimal.ZERO) > 0) {
             throw new ConflictException("Cannot delete a PO line item that has already received stock");
         }
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
         List<PurchaseOrderLineItem> remainingLines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId).stream()
                 .filter(l -> !l.getId().equals(line.getId()))
                 .toList();
@@ -736,7 +748,9 @@ public class PurchaseOrderService {
         lineRepository.delete(line);
         lineRepository.flush();
         refreshAndSavePaymentStatus(po, !remainingLines.isEmpty() || !allExtras.isEmpty(), newTotal);
-        return toPurchaseOrderView(po);
+        PurchaseOrderView view = toPurchaseOrderView(po);
+        auditRecorder.record(PurchasingAuditEntry.editPo(before, toPoSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -745,6 +759,7 @@ public class PurchaseOrderService {
         if (cmd.description() == null || cmd.description().isBlank()) {
             throw new ValidationException("Extra line description is required");
         }
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
         PurchaseOrderExtraLine extra = new PurchaseOrderExtraLine();
         extra.setPurchaseOrderId(po.getId());
         extra.setReference(cmd.reference());
@@ -754,7 +769,9 @@ public class PurchaseOrderService {
         extra.setCurrency(po.getCurrency());
         extraLineRepository.saveAndFlush(extra);
         refreshAndSavePaymentStatus(po);
-        return toPurchaseOrderView(po);
+        PurchaseOrderView view = toPurchaseOrderView(po);
+        auditRecorder.record(PurchasingAuditEntry.editPo(before, toPoSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -768,6 +785,7 @@ public class PurchaseOrderService {
         if (lines.isEmpty()) {
             throw new BusinessRuleException("Cannot place a purchase order with zero line items");
         }
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
 
         String oldStatus = po.getStatus();
         po.setStatus(PurchaseOrder.Status.PLACED.name());
@@ -788,11 +806,11 @@ public class PurchaseOrderService {
             }
         }
 
-        auditService.record("PurchaseOrder", saved.getId(), "STATUS_CHANGE",
-                Map.of("status", Map.of("from", oldStatus, "to", saved.getStatus())), null);
+        PurchaseOrderView view = toPurchaseOrderView(saved);
+        auditRecorder.record(PurchasingAuditEntry.poAction(AuditAction.PLACE, before, toPoSnapshot(view), null, null, Map.of()));
         outboxWriter.enqueue("purchase_order.placed", "PurchaseOrder", saved.getId(),
                 Map.of("reference", saved.getReference(), "supplierId", saved.getSupplierId().toString()));
-        return toPurchaseOrderView(saved);
+        return view;
     }
 
     @Transactional
@@ -803,11 +821,12 @@ public class PurchaseOrderService {
                 || PurchaseOrder.Status.CANCELLED.name().equals(oldStatus)) {
             throw new ConflictException("Cannot place a completed or cancelled order on hold");
         }
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
         po.setStatus(PurchaseOrder.Status.ON_HOLD.name());
         PurchaseOrder saved = poRepository.saveAndFlush(po);
-        auditService.record("PurchaseOrder", saved.getId(), "STATUS_CHANGE",
-                Map.of("status", Map.of("from", oldStatus, "to", saved.getStatus())), null);
-        return toPurchaseOrderView(saved);
+        PurchaseOrderView view = toPurchaseOrderView(saved);
+        auditRecorder.record(PurchasingAuditEntry.poAction(AuditAction.HOLD, before, toPoSnapshot(view), null, null, Map.of()));
+        return view;
     }
 
     @Transactional
@@ -822,6 +841,7 @@ public class PurchaseOrderService {
         if (netSettled.compareTo(BigDecimal.ZERO) > 0) {
             throw new BusinessRuleException("Cannot cancel purchase order with active payments or return offsets (" + netSettled + "); void them first");
         }
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
 
         if (PurchaseOrder.Status.PLACED.name().equals(oldStatus)
                 || PurchaseOrder.Status.IN_PROGRESS.name().equals(oldStatus)
@@ -837,9 +857,9 @@ public class PurchaseOrderService {
         po.setStatus(PurchaseOrder.Status.CANCELLED.name());
         po.setPaymentStatus("UNPAID");
         PurchaseOrder saved = poRepository.saveAndFlush(po);
-        auditService.record("PurchaseOrder", saved.getId(), "STATUS_CHANGE",
-                Map.of("status", Map.of("from", oldStatus, "to", saved.getStatus())), null);
-        return toPurchaseOrderView(saved);
+        PurchaseOrderView view = toPurchaseOrderView(saved);
+        auditRecorder.record(PurchasingAuditEntry.poAction(AuditAction.CANCEL, before, toPoSnapshot(view), null, null, Map.of()));
+        return view;
     }
 
     @Transactional
@@ -852,6 +872,7 @@ public class PurchaseOrderService {
         if (requests == null || requests.isEmpty()) {
             throw new ValidationException("At least one receive line request is required");
         }
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
 
         List<PurchaseOrderLineItem> poLinesBeforeReceive = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
         var receiveBreakdown = computeBreakdown(po, poLinesBeforeReceive);
@@ -922,10 +943,10 @@ public class PurchaseOrderService {
         }
         PurchaseOrder savedPo = poRepository.saveAndFlush(po);
 
-        if (!oldStatus.equals(savedPo.getStatus())) {
-            auditService.record("PurchaseOrder", savedPo.getId(), "STATUS_CHANGE",
-                    Map.of("status", Map.of("from", oldStatus, "to", savedPo.getStatus())), null);
-        }
+        auditRecorder.record(PurchasingAuditEntry.poAction(
+                AuditAction.RECEIVE, before, toPoSnapshot(toPurchaseOrderView(savedPo)), null, null,
+                Map.of("itemsCreated", createdStock.size(), "linesReceived", requests.size())
+        ));
         outboxWriter.enqueue("purchase_order.received", "PurchaseOrder", savedPo.getId(),
                 Map.of("reference", savedPo.getReference(), "status", savedPo.getStatus(), "itemsCreated", createdStock.size()));
 
@@ -942,6 +963,7 @@ public class PurchaseOrderService {
         if (PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())) {
             throw new ConflictException("Cannot record payment on a cancelled purchase order");
         }
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
         String method = cmd.paymentMethod() != null && !cmd.paymentMethod().isBlank()
                 ? cmd.paymentMethod().trim().toUpperCase(Locale.ROOT)
                 : "BANK_TRANSFER";
@@ -980,11 +1002,14 @@ public class PurchaseOrderService {
         }
 
         refreshAndSavePaymentStatus(po, !lines.isEmpty() || !extras.isEmpty(), totalAmount);
-        auditService.record("PurchaseOrder", po.getId(), "PAYMENT_RECORDED",
-                Map.of("method", method, "amount", amount.toPlainString(), "paymentStatus", po.getPaymentStatus()), null);
+        PurchaseOrderView view = toPurchaseOrderView(po);
+        auditRecorder.record(PurchasingAuditEntry.poAction(
+                AuditAction.RECORD_PAYMENT, before, toPoSnapshot(view), null, null,
+                Map.of("method", method, "amount", amount.toPlainString(), "paymentStatus", po.getPaymentStatus())
+        ));
         outboxWriter.enqueue("purchase_order.payment_recorded", "PurchaseOrder", po.getId(),
                 Map.of("reference", po.getReference(), "method", method, "amount", amount.toPlainString()));
-        return toPurchaseOrderView(po);
+        return view;
     }
 
     @Transactional
@@ -995,6 +1020,7 @@ public class PurchaseOrderService {
         if (payment.isVoided()) {
             throw new ConflictException("Payment is already voided");
         }
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
 
         String reason = cmd != null && cmd.reason() != null && !cmd.reason().isBlank() ? cmd.reason().trim() : null;
         Instant now = Instant.now();
@@ -1050,9 +1076,31 @@ public class PurchaseOrderService {
         paymentRepository.saveAndFlush(payment);
 
         refreshAndSavePaymentStatus(po);
-        auditService.record("PurchaseOrder", po.getId(), "PAYMENT_VOIDED",
-                Map.of("paymentId", payment.getId().toString(), "amount", payment.getAmount().toPlainString()), null);
-        return toPurchaseOrderView(po);
+        PurchaseOrderView view = toPurchaseOrderView(po);
+        auditRecorder.record(PurchasingAuditEntry.poAction(
+                AuditAction.VOID_PAYMENT, before, toPoSnapshot(view), reason, null,
+                Map.of("paymentId", payment.getId().toString(), "amount", payment.getAmount().toPlainString())
+        ));
+        return view;
+    }
+
+    private PurchaseOrderSnapshot toPoSnapshot(PurchaseOrderView v) {
+        List<PoLineSnapshot> lineSnaps = v.lines() != null ? v.lines().stream().map(l -> new PoLineSnapshot(
+                l.id(), l.partId(), l.partIpn(), l.quantity(), l.received(),
+                l.unitPrice(), l.discountPercent(), l.lineTotal(), l.destinationLocationId(), l.reference()
+        )).toList() : List.of();
+        List<PoExtraLineSnapshot> extraSnaps = v.extraLines() != null ? v.extraLines().stream().map(e -> new PoExtraLineSnapshot(
+                e.id(), e.description(), e.quantity(), e.unitPrice(), e.lineTotal()
+        )).toList() : List.of();
+        List<PoPaymentSnapshot> paySnaps = v.payments() != null ? v.payments().stream().map(p -> new PoPaymentSnapshot(
+                p.id(), p.amount(), p.currency(), p.paymentMethod(), p.reference(), p.paidAt(), p.voided(), p.voidReason()
+        )).toList() : List.of();
+        return new PurchaseOrderSnapshot(
+                v.id(), v.reference(), v.supplierId(), v.supplierName(), v.status(), v.currency(),
+                v.paymentTerms(), v.issueDate(), v.targetDate(), v.dueDate(), v.discountType(),
+                v.discountValue(), v.subtotal(), v.totalAmount(), v.paidAmount(), v.balanceDue(),
+                v.paymentStatus(), v.supplierReference(), v.notes(), lineSnaps, extraSnaps, paySnaps
+        );
     }
 
     @Transactional(readOnly = true)

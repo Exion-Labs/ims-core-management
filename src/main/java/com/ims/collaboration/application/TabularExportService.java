@@ -4,7 +4,8 @@ import com.fasterxml.jackson.dataformat.csv.CsvGenerator;
 import com.fasterxml.jackson.dataformat.csv.CsvMapper;
 import com.fasterxml.jackson.dataformat.csv.CsvSchema;
 import com.ims.collaboration.spi.TabularExportPort;
-import com.ims.common.audit.AuditService;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.CollaborationAuditEntry;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import org.dhatim.fastexcel.Workbook;
@@ -24,10 +25,10 @@ import java.util.Map;
 public class TabularExportService implements TabularExportPort {
 
     private final CsvMapper csvMapper;
-    private final AuditService auditService;
+    private final AuditRecorder auditRecorder;
 
-    public TabularExportService(AuditService auditService) {
-        this.auditService = auditService;
+    public TabularExportService(AuditRecorder auditRecorder) {
+        this.auditRecorder = auditRecorder;
         this.csvMapper = new CsvMapper();
         this.csvMapper.enable(CsvGenerator.Feature.ALWAYS_QUOTE_STRINGS);
     }
@@ -57,7 +58,11 @@ public class TabularExportService implements TabularExportPort {
                 writer.write(escaped);
             }
             writer.close();
-            auditService.record(entityType, null, "EXPORT", Map.of("format", "CSV", "rows", rows.size()), null);
+            if (!"AuditEvent".equalsIgnoreCase(entityType)) {
+                auditRecorder.recordInCurrentTenantNewTx(
+                        CollaborationAuditEntry.dataExported(entityType, "CSV", rows.size(), Map.of())
+                );
+            }
             return out.toByteArray();
         } catch (IOException e) {
             throw new IllegalStateException("Failed to export CSV", e);
@@ -67,8 +72,8 @@ public class TabularExportService implements TabularExportPort {
     @Override
     public byte[] exportXlsx(String sheetName, List<String> headers, List<List<String>> rows, String entityType) {
         try (ByteArrayOutputStream out = new ByteArrayOutputStream();
-             Workbook wb = new Workbook(out, "IMS", "1.0")) {
-            Worksheet ws = wb.newWorksheet(sheetName != null ? sheetName : "Export");
+             Workbook wb = new Workbook(out, "IMS", "1.0");
+             Worksheet ws = wb.newWorksheet(sheetName != null ? sheetName : "Export")) {
             for (int c = 0; c < headers.size(); c++) {
                 ws.value(0, c, escapeFormulaCell(headers.get(c)));
             }
@@ -78,8 +83,13 @@ public class TabularExportService implements TabularExportPort {
                     ws.value(r + 1, c, escapeFormulaCell(row.get(c)));
                 }
             }
+            ws.finish();
             wb.finish();
-            auditService.record(entityType, null, "EXPORT", Map.of("format", "XLSX", "rows", rows.size()), null);
+            if (!"AuditEvent".equalsIgnoreCase(entityType)) {
+                auditRecorder.recordInCurrentTenantNewTx(
+                        CollaborationAuditEntry.dataExported(entityType, "XLSX", rows.size(), Map.of())
+                );
+            }
             return out.toByteArray();
         } catch (IOException e) {
             throw new IllegalStateException("Failed to export XLSX", e);

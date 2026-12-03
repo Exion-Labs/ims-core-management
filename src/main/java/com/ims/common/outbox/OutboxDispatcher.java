@@ -64,7 +64,7 @@ public class OutboxDispatcher {
         event.setAttempts(event.getAttempts() + 1);
         try {
             TenantContext.runAs(event.getTenantId(), () ->
-                    AuditContext.runWith(AuditContext.Snapshot.systemJob("OutboxDispatcher"), () -> {
+                    AuditContext.runWith(AuditContext.Snapshot.systemJob("OutboxDispatcher", event.getId().toString()), () -> {
                         for (OutboxEventHandler handler : handlers) {
                             if (handler.supports(event.getEventType())) {
                                 try {

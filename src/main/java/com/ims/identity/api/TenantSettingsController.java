@@ -1,7 +1,8 @@
 package com.ims.identity.api;
 
 import com.ims.shared.PaginationUtils;
-import com.ims.common.audit.AuditEvent;
+import com.ims.common.audit.AuditTrailQueryService;
+import com.ims.common.idempotency.IdempotencyExempt;
 import com.ims.common.sequence.ReferenceSequence;
 import com.ims.config.security.TenantUserPrincipal;
 import com.ims.entitlement.spi.Feature;
@@ -60,9 +61,14 @@ public class TenantSettingsController {
     public record SequenceUpdateDto(@NotBlank @Size(max = 20) String prefix, @Min(1) @Max(12) int padding, @Min(1) long nextValue) {}
 
     private final TenantManagementService managementService;
+    private final AuditTrailQueryService auditTrailQueryService;
 
-    public TenantSettingsController(TenantManagementService managementService) {
+    public TenantSettingsController(
+            TenantManagementService managementService,
+            AuditTrailQueryService auditTrailQueryService
+    ) {
         this.managementService = managementService;
+        this.auditTrailQueryService = auditTrailQueryService;
     }
 
     @GetMapping("/me")
@@ -194,36 +200,48 @@ public class TenantSettingsController {
         return managementService.updateReferenceSequence(sequenceKey, dto.prefix(), dto.padding(), dto.nextValue());
     }
 
-    @GetMapping("/settings/audit-events")
+    @PostMapping("/settings/audit-events/query")
     @PreAuthorize("hasAuthority('ADMIN:VIEW')")
-    public Page<AuditEvent> searchAuditEvents(
-            @RequestParam(required = false) String entityType,
-            @RequestParam(required = false) UUID entityId,
-            @RequestParam(required = false) UUID actorId,
-            @RequestParam(required = false) String action,
-            @RequestParam(required = false) Instant from,
-            @RequestParam(required = false) Instant to,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "25") int size
+    @IdempotencyExempt(reason = "Read-only cursor-paged audit query exposed via POST")
+    public AuditTrailQueryService.CursorPage<AuditTrailQueryService.AuditEntryDto> queryAuditEvents(
+            @RequestBody(required = false) AuditTrailQueryService.AuditQueryRequest request
     ) {
-        return managementService.searchAuditEvents(
-                entityType, entityId, actorId, action, from, to,
-                PaginationUtils.pageable(page, size, 100, org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "occurredAt"))
-        );
+        AuditTrailQueryService.AuditQueryRequest effective = request != null
+                ? request
+                : new AuditTrailQueryService.AuditQueryRequest(
+                        null, null, null, null, null, null, null, null, null, null, null, null, null
+                );
+        return auditTrailQueryService.query(effective);
+    }
+
+    @GetMapping("/settings/audit-events/{id}")
+    @PreAuthorize("hasAuthority('ADMIN:VIEW')")
+    public AuditTrailQueryService.AuditEntryDetailDto getAuditEventDetail(@PathVariable UUID id) {
+        return auditTrailQueryService.getDetail(id);
     }
 
     @GetMapping("/settings/audit-events/export")
     @PreAuthorize("hasAuthority('ADMIN:VIEW')")
     @RequiresFeature(Feature.IMPORT_EXPORT)
     public ResponseEntity<byte[]> exportAuditEventsCsv(
+            @RequestParam(required = false) String category,
             @RequestParam(required = false) String entityType,
             @RequestParam(required = false) UUID entityId,
-            @RequestParam(required = false) UUID actorId,
             @RequestParam(required = false) String action,
+            @RequestParam(required = false) String outcome,
+            @RequestParam(required = false) String actorType,
+            @RequestParam(required = false) UUID actorId,
+            @RequestParam(required = false) String correlationId,
             @RequestParam(required = false) Instant from,
-            @RequestParam(required = false) Instant to
+            @RequestParam(required = false) Instant to,
+            @RequestParam(required = false) String search
     ) {
-        byte[] csv = managementService.exportAuditEventsCsv(entityType, entityId, actorId, action, from, to);
+        byte[] csv = auditTrailQueryService.exportCsv(
+                new AuditTrailQueryService.AuditQueryRequest(
+                        null, null, category, entityType, entityId, action, outcome,
+                        actorType, actorId, correlationId, from, to, search
+                )
+        );
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"audit-events.csv\"")
                 .contentType(MediaType.parseMediaType("text/csv"))

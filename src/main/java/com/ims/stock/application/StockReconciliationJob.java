@@ -5,6 +5,7 @@ import com.ims.stock.infrastructure.persistence.*;
 import com.ims.shared.exception.*;
 
 import com.ims.catalog.spi.CatalogReadPort;
+import com.ims.common.audit.AuditContext;
 import com.ims.config.tenant.TenantContext;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -73,7 +74,9 @@ public class StockReconciliationJob {
 
     public ReconciliationReport reconcileTenant(UUID tenantId) {
         return TenantContext.callUncheckedAs(tenantId, () ->
-                requiresNewTx.execute(status -> reconcileCurrentTenant())
+                AuditContext.callWith(AuditContext.Snapshot.systemJob("StockReconciliationJob"), () ->
+                        requiresNewTx.execute(status -> reconcileCurrentTenant())
+                )
         );
     }
 

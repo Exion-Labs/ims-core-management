@@ -1,7 +1,12 @@
 package com.ims.fulfillment.application;
 
 import com.ims.catalog.spi.CatalogReadPort;
-import com.ims.common.audit.AuditService;
+import com.ims.common.audit.AuditAction;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.FulfillmentAuditEntry;
+import com.ims.common.audit.snapshot.FulfillmentSnapshots.ReturnOrderSnapshot;
+import com.ims.common.audit.snapshot.FulfillmentSnapshots.RmaLineSnapshot;
+import com.ims.common.audit.snapshot.FulfillmentSnapshots.RmaSettlementSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.entitlement.spi.Feature;
@@ -226,7 +231,7 @@ public class ReturnOrderService {
     private final StockOperationsPort stockOperationsPort;
     private final PurchaseReturnReadPort purchaseReturnReadPort;
     private final ReferenceSequenceService sequenceService;
-    private final AuditService auditService;
+    private final AuditRecorder auditRecorder;
     private final OutboxWriter outboxWriter;
 
     public ReturnOrderService(
@@ -245,7 +250,7 @@ public class ReturnOrderService {
             StockOperationsPort stockOperationsPort,
             PurchaseReturnReadPort purchaseReturnReadPort,
             ReferenceSequenceService sequenceService,
-            AuditService auditService,
+            AuditRecorder auditRecorder,
             OutboxWriter outboxWriter
     ) {
         this.returnOrderRepository = returnOrderRepository;
@@ -263,7 +268,7 @@ public class ReturnOrderService {
         this.stockOperationsPort = stockOperationsPort;
         this.purchaseReturnReadPort = purchaseReturnReadPort;
         this.sequenceService = sequenceService;
-        this.auditService = auditService;
+        this.auditRecorder = auditRecorder;
         this.outboxWriter = outboxWriter;
     }
 
@@ -355,9 +360,10 @@ public class ReturnOrderService {
         ro.setTargetDate(cmd.targetDate());
         ro.setNotes(cmd.notes());
         ReturnOrder saved = returnOrderRepository.saveAndFlush(ro);
-        auditService.record("ReturnOrder", saved.getId(), "CREATE", Map.of("reference", saved.getReference()), null);
+        ReturnOrderView view = toView(saved, true);
+        auditRecorder.record(FulfillmentAuditEntry.createRma(toRmaSnapshot(view)));
         outboxWriter.enqueue("return_order.created", "ReturnOrder", saved.getId(), Map.of("reference", saved.getReference()));
-        return toView(saved, true);
+        return view;
     }
 
     @Transactional
@@ -366,6 +372,7 @@ public class ReturnOrderService {
         if ("CANCELLED".equals(ro.getStatus())) {
             throw new ConflictException("Cannot update a cancelled return order");
         }
+        ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
         if (cmd.resolutionType() != null) {
             ro.setResolutionType(normalizeResolution(cmd.resolutionType()));
         }
@@ -376,7 +383,9 @@ public class ReturnOrderService {
         if (cmd.targetDate() != null) ro.setTargetDate(cmd.targetDate());
         if (cmd.notes() != null) ro.setNotes(cmd.notes());
         ReturnOrder saved = returnOrderRepository.saveAndFlush(ro);
-        return toView(saved, true);
+        ReturnOrderView view = toView(saved, true);
+        auditRecorder.record(FulfillmentAuditEntry.editRma(before, toRmaSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -388,6 +397,7 @@ public class ReturnOrderService {
         if (cmd.stockItemId() == null && cmd.partId() == null) {
             throw new ValidationException("Either stockItemId (shipped lot) or partId (counter return) is required");
         }
+        ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
 
         UUID resolvedPartId;
         UUID resolvedStockId = null;
@@ -450,7 +460,9 @@ public class ReturnOrderService {
             ro.setStatus("IN_PROGRESS");
             returnOrderRepository.saveAndFlush(ro);
         }
-        return toView(ro, true);
+        ReturnOrderView view = toView(ro, true);
+        auditRecorder.record(FulfillmentAuditEntry.editRma(before, toRmaSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -465,6 +477,7 @@ public class ReturnOrderService {
         if (!"PENDING".equals(line.getOutcome())) {
             throw new ConflictException("Cannot edit a return line after it has been received (" + line.getOutcome() + ")");
         }
+        ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
         if (line.getStockItemId() != null) {
             StockReadPort.StockItemSnapshot item = stockReadPort.requireStockItemSnapshot(line.getStockItemId());
             BigDecimal otherPending = lineItemRepository.sumPendingQuantityByStockItemId(item.id())
@@ -481,7 +494,9 @@ public class ReturnOrderService {
         }
         if (cmd.notes() != null) line.setNotes(cmd.notes());
         lineItemRepository.saveAndFlush(line);
-        return toView(ro, true);
+        ReturnOrderView view = toView(ro, true);
+        auditRecorder.record(FulfillmentAuditEntry.editRma(before, toRmaSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -496,9 +511,12 @@ public class ReturnOrderService {
         if (!"PENDING".equals(line.getOutcome())) {
             throw new ConflictException("Cannot delete a return line after it has been received (" + line.getOutcome() + ")");
         }
+        ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
         lineItemRepository.delete(line);
         lineItemRepository.flush();
-        return toView(ro, true);
+        ReturnOrderView view = toView(ro, true);
+        auditRecorder.record(FulfillmentAuditEntry.editRma(before, toRmaSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -513,6 +531,7 @@ public class ReturnOrderService {
         if (!"PENDING".equals(line.getOutcome())) {
             throw new ConflictException("Return line has already been dispositioned (" + line.getOutcome() + ")");
         }
+        ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
 
         String outcome = cmd.outcome() != null ? cmd.outcome().trim().toUpperCase(Locale.ROOT) : "QUARANTINED";
         String targetStatus = switch (outcome) {
@@ -568,9 +587,12 @@ public class ReturnOrderService {
             ro.setStatus("IN_PROGRESS");
         }
         ReturnOrder saved = returnOrderRepository.saveAndFlush(ro);
-        auditService.record("ReturnOrder", saved.getId(), "STATUS_CHANGE",
-                Map.of("outcome", line.getOutcome(), "status", saved.getStatus()), null);
-        return toView(saved, true);
+        ReturnOrderView view = toView(saved, true);
+        auditRecorder.record(FulfillmentAuditEntry.rmaAction(
+                AuditAction.RECEIVE, before, toRmaSnapshot(view), null,
+                Map.of("outcome", line.getOutcome(), "lineId", line.getId().toString())
+        ));
+        return view;
     }
 
     @Transactional
@@ -582,6 +604,7 @@ public class ReturnOrderService {
         if (ro.getReplacementSalesOrderId() != null) {
             throw new ConflictException("Return order already has a linked replacement sales order");
         }
+        ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
 
         UUID replacementSoId;
         if (cmd != null && cmd.existingSalesOrderId() != null) {
@@ -629,9 +652,12 @@ public class ReturnOrderService {
             ro.setResolutionType(ReturnOrder.ResolutionType.EXCHANGE.name());
         }
         ReturnOrder saved = returnOrderRepository.saveAndFlush(ro);
-        auditService.record("ReturnOrder", saved.getId(), "REPLACEMENT_LINKED",
-                Map.of("replacementSalesOrderId", replacementSoId.toString()), null);
-        return toView(saved, true);
+        ReturnOrderView view = toView(saved, true);
+        auditRecorder.record(FulfillmentAuditEntry.rmaAction(
+                AuditAction.LINK_REPLACEMENT, before, toRmaSnapshot(view), null,
+                Map.of("replacementSalesOrderId", replacementSoId.toString())
+        ));
+        return view;
     }
 
     @Transactional
@@ -640,6 +666,7 @@ public class ReturnOrderService {
         if ("CANCELLED".equals(ro.getStatus())) {
             throw new ConflictException("Cannot record settlement on a cancelled return order");
         }
+        ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
 
         String settlementType = cmd.settlementType().trim().toUpperCase(Locale.ROOT);
         if (!Set.of("CUSTOMER_REFUND", "CUSTOMER_PAYMENT", "STORE_CREDIT", "INVOICE_BALANCE_OFFSET").contains(settlementType)) {
@@ -711,11 +738,14 @@ public class ReturnOrderService {
 
             syncSalesOrderPaymentStatus(linkedSo);
 
-            auditService.record("ReturnOrder", ro.getId(), "SETTLEMENT_RECORDED",
-                    Map.of("type", settlementType, "amount", amount.toPlainString(), "salesOrderId", linkedSo.getId().toString()), null);
+            ReturnOrderView view = toView(ro, true);
+            auditRecorder.record(FulfillmentAuditEntry.rmaAction(
+                    AuditAction.RECORD_SETTLEMENT, before, toRmaSnapshot(view), null,
+                    Map.of("type", settlementType, "amount", amount.toPlainString(), "salesOrderId", linkedSo.getId().toString())
+            ));
             outboxWriter.enqueue("return_order.settled", "ReturnOrder", ro.getId(),
                     Map.of("reference", ro.getReference(), "settlementType", settlementType, "amount", amount.toPlainString()));
-            return toView(ro, true);
+            return view;
         } else {
             if (remaining.compareTo(BigDecimal.ZERO) >= 0) {
                 throw new BusinessRuleException("No refund or store credit is due to the customer (remainingBalance: " + remaining + ")");
@@ -745,11 +775,14 @@ public class ReturnOrderService {
         );
         settlementRepository.saveAndFlush(settlement);
 
-        auditService.record("ReturnOrder", ro.getId(), "SETTLEMENT_RECORDED",
-                Map.of("type", settlementType, "amount", amount.toPlainString()), null);
+        ReturnOrderView view = toView(ro, true);
+        auditRecorder.record(FulfillmentAuditEntry.rmaAction(
+                AuditAction.RECORD_SETTLEMENT, before, toRmaSnapshot(view), null,
+                Map.of("type", settlementType, "amount", amount.toPlainString())
+        ));
         outboxWriter.enqueue("return_order.settled", "ReturnOrder", ro.getId(),
                 Map.of("reference", ro.getReference(), "settlementType", settlementType, "amount", amount.toPlainString()));
-        return toView(ro, true);
+        return view;
     }
 
     @Transactional
@@ -782,6 +815,7 @@ public class ReturnOrderService {
         if (settlement.isVoided()) {
             throw new ConflictException("Settlement is already voided");
         }
+        ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
 
         if ("STORE_CREDIT".equals(settlement.getSettlementType())) {
             BigDecimal rem = settlement.getRemainingCreditAmount() != null ? settlement.getRemainingCreditAmount() : BigDecimal.ZERO;
@@ -815,9 +849,12 @@ public class ReturnOrderService {
         settlement.setVoidReason(reason);
         settlementRepository.saveAndFlush(settlement);
 
-        auditService.record("ReturnOrder", ro.getId(), "SETTLEMENT_VOIDED",
-                Map.of("settlementId", settlement.getId().toString(), "amount", settlement.getAmount().toPlainString()), null);
-        return toView(ro, true);
+        ReturnOrderView view = toView(ro, true);
+        auditRecorder.record(FulfillmentAuditEntry.rmaAction(
+                AuditAction.VOID_SETTLEMENT, before, toRmaSnapshot(view), reason,
+                Map.of("settlementId", settlement.getId().toString(), "amount", settlement.getAmount().toPlainString())
+        ));
+        return view;
     }
 
     @Transactional
@@ -836,10 +873,29 @@ public class ReturnOrderService {
         if (hasActiveSettlements) {
             throw new BusinessRuleException("Cannot cancel a return order with recorded financial settlements");
         }
+        ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
         ro.setStatus("CANCELLED");
         ReturnOrder saved = returnOrderRepository.saveAndFlush(ro);
-        auditService.record("ReturnOrder", saved.getId(), "STATUS_CHANGE", Map.of("status", "CANCELLED"), null);
-        return toView(saved, true);
+        ReturnOrderView view = toView(saved, true);
+        auditRecorder.record(FulfillmentAuditEntry.rmaAction(AuditAction.CANCEL, before, toRmaSnapshot(view), null, Map.of()));
+        return view;
+    }
+
+    private ReturnOrderSnapshot toRmaSnapshot(ReturnOrderView v) {
+        List<RmaLineSnapshot> lineSnaps = v.lines() != null ? v.lines().stream().map(l -> new RmaLineSnapshot(
+                l.id(), l.partId(), l.partIpn(), l.stockItemId(), l.quantity(),
+                l.receivedLocationId() != null ? l.quantity() : BigDecimal.ZERO,
+                l.unitCreditPrice(), null, l.outcome()
+        )).toList() : List.of();
+        List<RmaSettlementSnapshot> settleSnaps = v.settlements() != null ? v.settlements().stream().map(s -> new RmaSettlementSnapshot(
+                s.id(), s.settlementType(), s.amount(), s.remainingCreditAmount(),
+                s.currency(), s.reference(), s.voided(), s.voidReason()
+        )).toList() : List.of();
+        return new ReturnOrderSnapshot(
+                v.id(), v.reference(), v.customerId(), v.customerName(), v.salesOrderId(),
+                v.salesOrderReference(), v.replacementSalesOrderId(), v.status(), v.currency(),
+                v.returnCreditTotal(), v.targetDate(), v.notes(), lineSnaps, settleSnaps
+        );
     }
 
     @Transactional(readOnly = true)
