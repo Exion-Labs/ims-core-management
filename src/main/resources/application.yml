@@ -41,6 +41,9 @@ management:
 ims:
   signup:
     enabled: ${IMS_SIGNUP_ENABLED:false}
+  platform:
+    admin-email: ${IMS_PLATFORM_ADMIN_EMAIL:platform@ims.dev}
+    admin-password: ${IMS_PLATFORM_ADMIN_PASSWORD:Password123!}
   outbox:
     poll-interval-ms: 2000
   idempotency:

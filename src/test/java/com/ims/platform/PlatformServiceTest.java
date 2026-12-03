@@ -8,9 +8,9 @@ import com.ims.entitlement.spi.EntitlementAdminPort;
 import com.ims.identity.spi.TenantProvisioningPort;
 import com.ims.identity.spi.TenantReadPort;
 import com.ims.stock.spi.StockReadPort;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
@@ -49,8 +49,29 @@ class PlatformServiceTest {
     @Mock private PasswordEncoder passwordEncoder;
     @Mock private TenantProvisioningPort tenantProvisioningPort;
 
-    @InjectMocks
     private PlatformService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new PlatformService(
+                platformUserRepository,
+                usageSnapshotRepository,
+                supportSessionRepository,
+                platformAuditLogRepository,
+                platformAuditRecorder,
+                tenantReadPort,
+                entitlementAdminPort,
+                outboxEventRepository,
+                auditRecorder,
+                catalogReadPort,
+                stockReadPort,
+                jwtTokenService,
+                passwordEncoder,
+                tenantProvisioningPort,
+                "platform@ims.dev",
+                "Password123!"
+        );
+    }
 
     @Test
     void loginSeedAndListTenantsWork() throws Exception {
@@ -103,5 +124,42 @@ class PlatformServiceTest {
         assertThat(snap.getPartsCount()).isEqualTo(2L);
         assertThat(snap.getLocationsCount()).isEqualTo(3L);
         verify(platformAuditRecorder, org.mockito.Mockito.times(3)).recordInNewTransaction(any());
+    }
+
+    @Test
+    void customPlatformAdminRotatesPasswordWhenSecretChanges() {
+        PlatformService customService = new PlatformService(
+                platformUserRepository,
+                usageSnapshotRepository,
+                supportSessionRepository,
+                platformAuditLogRepository,
+                platformAuditRecorder,
+                tenantReadPort,
+                entitlementAdminPort,
+                outboxEventRepository,
+                auditRecorder,
+                catalogReadPort,
+                stockReadPort,
+                jwtTokenService,
+                passwordEncoder,
+                tenantProvisioningPort,
+                "ops@acme.io",
+                "NewProdSecret!"
+        );
+
+        PlatformUser existing = new PlatformUser();
+        existing.setEmail("ops@acme.io");
+        existing.setPasswordHash("old-hash");
+        existing.setActive(false);
+
+        when(platformUserRepository.findByEmailIgnoreCase("ops@acme.io")).thenReturn(Optional.of(existing));
+        when(passwordEncoder.matches("NewProdSecret!", "old-hash")).thenReturn(false);
+        when(passwordEncoder.encode("NewProdSecret!")).thenReturn("new-hash");
+
+        customService.run(null);
+
+        assertThat(existing.getPasswordHash()).isEqualTo("new-hash");
+        assertThat(existing.isActive()).isTrue();
+        verify(platformUserRepository).saveAndFlush(existing);
     }
 }
