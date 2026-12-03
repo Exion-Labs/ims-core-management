@@ -96,11 +96,17 @@ public class AttachmentService {
         this.attachmentRepository = attachmentRepository;
         this.EntitlementFacade = EntitlementFacade;
         this.auditRecorder = auditRecorder;
-        this.bucketName = bucketName;
+        this.bucketName = (bucketName == null || bucketName.isBlank()) ? "ims-dev-files" : bucketName.trim();
+        String resolvedEndpoint = (endpoint == null || endpoint.isBlank()) ? "http://localhost:3900" : endpoint.trim();
+        String resolvedRegion = (region == null || region.isBlank()) ? "us-east-1" : region.trim();
+        String resolvedAccessKey = (accessKey == null || accessKey.isBlank()) ? "GKdevAccessKey0000000000" : accessKey.trim();
+        String resolvedSecretKey = (secretKey == null || secretKey.isBlank())
+                ? "devSecretKey00000000000000000000000000000000"
+                : secretKey.trim();
         this.presigner = S3Presigner.builder()
-                .endpointOverride(URI.create(endpoint))
-                .region(Region.of(region))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accessKey, secretKey)))
+                .endpointOverride(URI.create(resolvedEndpoint))
+                .region(Region.of(resolvedRegion))
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(resolvedAccessKey, resolvedSecretKey)))
                 .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
                 .build();
     }

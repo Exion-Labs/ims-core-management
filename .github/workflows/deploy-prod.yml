@@ -109,15 +109,21 @@ jobs:
             docker compose up -d --build --remove-orphans backend
             HEALTHY=0
             for i in $(seq 1 60); do
-              if curl -fsS http://127.0.0.1:${PORT:-8080}/actuator/health >/dev/null 2>&1 || wget -q --spider http://127.0.0.1:${PORT:-8080}/actuator/health; then
+              if curl -fsS --max-time 2 http://127.0.0.1:${PORT:-8080}/actuator/health >/dev/null 2>&1; then
                 HEALTHY=1
                 break
+              fi
+              STATE=$(docker inspect -f '{{.State.Restarting}} {{.State.Status}}' ims-backend 2>/dev/null || echo "")
+              if echo "$STATE" | grep -Eq '^true | exited| dead'; then
+                echo "ERROR: ims-backend crashed during startup ($STATE):" >&2
+                docker logs --tail=100 ims-backend
+                exit 1
               fi
               sleep 2
             done
             if [ "$HEALTHY" -ne 1 ]; then
-              echo "ERROR: ims-backend did not become healthy within 120s" >&2
-              docker compose logs --tail=80 backend
+              echo "ERROR: ims-backend did not become healthy within 120s:" >&2
+              docker logs --tail=100 ims-backend
               exit 1
             fi
             if [ -f ~/app/seed_sample_data.sql ]; then
