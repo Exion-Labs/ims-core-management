@@ -15,6 +15,7 @@ import com.ims.config.tenant.TenantContext;
 import com.ims.identity.spi.TenantProvisioningPort;
 import com.ims.identity.spi.TenantReadPort;
 import com.ims.stock.spi.StockReadPort;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.data.domain.Page;
@@ -77,6 +78,8 @@ public class PlatformService implements ApplicationRunner {
     private final JwtTokenService jwtTokenService;
     private final PasswordEncoder passwordEncoder;
     private final TenantProvisioningPort tenantProvisioningPort;
+    private final String adminEmail;
+    private final String adminPassword;
 
     public PlatformService(
             PlatformUserRepository platformUserRepository,
@@ -92,7 +95,9 @@ public class PlatformService implements ApplicationRunner {
             StockReadPort stockReadPort,
             JwtTokenService jwtTokenService,
             PasswordEncoder passwordEncoder,
-            TenantProvisioningPort tenantProvisioningPort
+            TenantProvisioningPort tenantProvisioningPort,
+            @Value("${ims.platform.admin-email:platform@ims.dev}") String adminEmail,
+            @Value("${ims.platform.admin-password:Password123!}") String adminPassword
     ) {
         this.platformUserRepository = platformUserRepository;
         this.usageSnapshotRepository = usageSnapshotRepository;
@@ -108,19 +113,26 @@ public class PlatformService implements ApplicationRunner {
         this.jwtTokenService = jwtTokenService;
         this.passwordEncoder = passwordEncoder;
         this.tenantProvisioningPort = tenantProvisioningPort;
+        this.adminEmail = (adminEmail == null || adminEmail.isBlank()) ? "platform@ims.dev" : adminEmail.trim();
+        this.adminPassword = (adminPassword == null || adminPassword.isBlank()) ? "Password123!" : adminPassword;
     }
 
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
-        if (platformUserRepository.findByEmailIgnoreCase("platform@ims.dev").isEmpty()) {
+        PlatformUser existing = platformUserRepository.findByEmailIgnoreCase(adminEmail).orElse(null);
+        if (existing == null) {
             PlatformUser admin = new PlatformUser();
-            admin.setEmail("platform@ims.dev");
+            admin.setEmail(adminEmail);
             admin.setFullName("IMS Platform Operator");
-            admin.setPasswordHash(passwordEncoder.encode("Password123!"));
+            admin.setPasswordHash(passwordEncoder.encode(adminPassword));
             admin.setRole("PLATFORM_ADMIN");
             admin.setActive(true);
             platformUserRepository.saveAndFlush(admin);
+        } else if (!passwordEncoder.matches(adminPassword, existing.getPasswordHash())) {
+            existing.setPasswordHash(passwordEncoder.encode(adminPassword));
+            existing.setActive(true);
+            platformUserRepository.saveAndFlush(existing);
         }
     }
 

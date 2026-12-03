@@ -1,0 +1,63 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: ims-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ims}
+      POSTGRES_USER: ${DB_USER:-ims}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - ims_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-ims} -d ${POSTGRES_DB:-ims}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ims-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    environment:
+      PORT: 8080
+      JAVA_TOOL_OPTIONS: ${JAVA_OPTS:--Xms256m -Xmx512m}
+      DB_URL: ${DB_URL:-jdbc:postgresql://postgres:5432/ims}
+      DB_USER: ${DB_USER:-ims}
+      DB_PASSWORD: ${DB_PASSWORD:-}
+      IMS_SIGNUP_ENABLED: ${IMS_SIGNUP_ENABLED:-false}
+      IMS_PLATFORM_ADMIN_EMAIL: ${IMS_PLATFORM_ADMIN_EMAIL:-platform@ims.dev}
+      IMS_PLATFORM_ADMIN_PASSWORD: ${IMS_PLATFORM_ADMIN_PASSWORD:-}
+      IMS_JWT_SECRET: ${IMS_JWT_SECRET:-}
+      IMS_PROXY_SECRET: ${IMS_PROXY_SECRET:-}
+      IMS_S3_ENDPOINT: ${IMS_S3_ENDPOINT:-http://localhost:3900}
+      IMS_S3_REGION: ${IMS_S3_REGION:-us-east-1}
+      IMS_S3_BUCKET: ${IMS_S3_BUCKET:-ims-prod-files}
+      IMS_S3_ACCESS_KEY: ${IMS_S3_ACCESS_KEY:-}
+      IMS_S3_SECRET_KEY: ${IMS_S3_SECRET_KEY:-}
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8080/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # Optional: If you run another JAR/service on the same VPS, place its files in
+  # ~/app/other-service/ (safe from backend CI deploys) and uncomment below:
+  # other-service:
+  #   build:
+  #     context: ./other-service
+  #     dockerfile: Dockerfile
+  #   restart: unless-stopped
+
+volumes:
+  ims_pg_data:
