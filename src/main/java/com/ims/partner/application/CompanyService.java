@@ -1,7 +1,14 @@
 package com.ims.partner.application;
 
 import com.ims.catalog.spi.CatalogReadPort;
-import com.ims.common.audit.AuditService;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.PartnerAuditEntry;
+import com.ims.common.audit.snapshot.PartnerSnapshots.AddressSnapshot;
+import com.ims.common.audit.snapshot.PartnerSnapshots.CompanySnapshot;
+import com.ims.common.audit.snapshot.PartnerSnapshots.ContactSnapshot;
+import com.ims.common.audit.snapshot.PartnerSnapshots.ManufacturerPartSnapshot;
+import com.ims.common.audit.snapshot.PartnerSnapshots.SupplierPartSnapshot;
+import com.ims.common.audit.snapshot.PartnerSnapshots.SupplierPriceBreakSnapshot;
 import com.ims.partner.domain.model.*;
 import com.ims.partner.infrastructure.persistence.*;
 import com.ims.shared.PaymentTermsUtils;
@@ -16,6 +23,7 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
+import java.util.Objects;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
@@ -226,7 +234,7 @@ public class CompanyService {
     private final CatalogReadPort catalogReadPort;
     private final CurrencyService currencyService;
     private final EntitlementFacade EntitlementFacade;
-    private final AuditService auditService;
+    private final AuditRecorder auditRecorder;
 
     public CompanyService(
             CompanyRepository companyRepository,
@@ -238,7 +246,7 @@ public class CompanyService {
             CatalogReadPort catalogReadPort,
             CurrencyService currencyService,
             EntitlementFacade EntitlementFacade,
-            AuditService auditService
+            AuditRecorder auditRecorder
     ) {
         this.companyRepository = companyRepository;
         this.contactRepository = contactRepository;
@@ -249,7 +257,7 @@ public class CompanyService {
         this.catalogReadPort = catalogReadPort;
         this.currencyService = currencyService;
         this.EntitlementFacade = EntitlementFacade;
-        this.auditService = auditService;
+        this.auditRecorder = auditRecorder;
     }
 
     // =========================================================================
@@ -335,19 +343,14 @@ public class CompanyService {
         c.setCreditHoldReason(cmd.creditHoldReason() != null && !cmd.creditHoldReason().isBlank() ? cmd.creditHoldReason().trim() : null);
 
         Company saved = companyRepository.saveAndFlush(c);
-        if (saved.getCreditLimit() != null || saved.isCreditHold()) {
-            auditService.record("Company", saved.getId(), "CREDIT_CONTROLS_UPDATE",
-                    Map.of(
-                            "creditLimit", saved.getCreditLimit() != null ? saved.getCreditLimit().toPlainString() : "UNLIMITED",
-                            "creditHold", saved.isCreditHold()
-                    ), null);
-        }
+        auditRecorder.record(PartnerAuditEntry.createCompany(toCompanySnapshot(saved)));
         return toCompanyView(saved);
     }
 
     @Transactional
     public CompanyView updateCompany(UUID id, CreateCompanyCommand cmd) {
         Company c = requireCompany(id);
+        CompanySnapshot before = toCompanySnapshot(c);
         BigDecimal prevLimit = c.getCreditLimit();
         boolean prevHold = c.isCreditHold();
         if (cmd.name() != null && !cmd.name().isBlank()) {
@@ -399,35 +402,40 @@ public class CompanyService {
         }
 
         Company saved = companyRepository.saveAndFlush(c);
-        boolean limitChanged = (prevLimit == null && saved.getCreditLimit() != null)
-                || (prevLimit != null && (saved.getCreditLimit() == null || prevLimit.compareTo(saved.getCreditLimit()) != 0));
-        if (limitChanged || prevHold != saved.isCreditHold()) {
-            auditService.record("Company", saved.getId(), "CREDIT_CONTROLS_UPDATE",
-                    Map.of(
-                            "creditLimit", saved.getCreditLimit() != null ? saved.getCreditLimit().toPlainString() : "UNLIMITED",
-                            "creditHold", saved.isCreditHold()
-                    ), null);
-        }
+        CompanySnapshot after = toCompanySnapshot(saved);
+        boolean creditChanged = (prevLimit == null && saved.getCreditLimit() != null)
+                || (prevLimit != null && (saved.getCreditLimit() == null || prevLimit.compareTo(saved.getCreditLimit()) != 0))
+                || prevHold != saved.isCreditHold()
+                || !Objects.equals(before.creditHoldReason(), after.creditHoldReason());
+        boolean profileChanged = !Objects.equals(before.name(), after.name())
+                || !Objects.equals(before.description(), after.description())
+                || !Objects.equals(before.website(), after.website())
+                || !Objects.equals(before.currency(), after.currency())
+                || before.supplier() != after.supplier()
+                || before.customer() != after.customer()
+                || before.manufacturer() != after.manufacturer()
+                || !Objects.equals(before.taxId(), after.taxId())
+                || !Objects.equals(before.defaultPaymentTerms(), after.defaultPaymentTerms());
+        auditRecorder.record(PartnerAuditEntry.editCompany(before, after, creditChanged && !profileChanged));
         return toCompanyView(saved);
     }
 
     @Transactional
     public CompanyView clearCreditLimit(UUID id) {
         Company c = requireCompany(id);
-        BigDecimal prevLimit = c.getCreditLimit();
+        CompanySnapshot before = toCompanySnapshot(c);
         c.setCreditLimit(null);
         Company saved = companyRepository.saveAndFlush(c);
-        if (prevLimit != null) {
-            auditService.record("Company", saved.getId(), "CREDIT_CONTROLS_UPDATE",
-                    Map.of("creditLimit", "UNLIMITED", "creditHold", saved.isCreditHold()), null);
-        }
+        auditRecorder.record(PartnerAuditEntry.editCompany(before, toCompanySnapshot(saved), true));
         return toCompanyView(saved);
     }
 
     @Transactional
     public void deleteCompany(UUID id) {
         Company c = requireCompany(id);
+        CompanySnapshot snap = toCompanySnapshot(c);
         companyRepository.delete(c);
+        auditRecorder.record(PartnerAuditEntry.deleteCompany(snap));
     }
 
     @Transactional(readOnly = true)
@@ -440,7 +448,7 @@ public class CompanyService {
 
     @Transactional
     public ContactView createContact(UUID companyId, CreateContactCommand cmd) {
-        requireCompany(companyId);
+        Company company = requireCompany(companyId);
         if (cmd.name() == null || cmd.name().isBlank()) {
             throw new ValidationException("Contact name is required");
         }
@@ -451,18 +459,21 @@ public class CompanyService {
         c.setEmail(cmd.email());
         c.setPhone(cmd.phone());
         c.setPrimaryContact(Boolean.TRUE.equals(cmd.primaryContact()));
-        return toContactView(contactRepository.saveAndFlush(c));
+        Contact saved = contactRepository.saveAndFlush(c);
+        auditRecorder.record(PartnerAuditEntry.createContact(toContactSnapshot(saved, company.getName())));
+        return toContactView(saved);
     }
 
     @Transactional
     public ContactView updateContact(UUID companyId, UUID contactId, CreateContactCommand cmd) {
-        requireCompany(companyId);
+        Company company = requireCompany(companyId);
         if (cmd.name() == null || cmd.name().isBlank()) {
             throw new ValidationException("Contact name is required");
         }
         Contact c = contactRepository.findById(contactId)
                 .filter(ct -> ct.getCompanyId().equals(companyId))
                 .orElseThrow(() -> new ResourceNotFoundException("Contact not found"));
+        ContactSnapshot before = toContactSnapshot(c, company.getName());
         c.setName(cmd.name().trim());
         c.setRoleTitle(cmd.roleTitle());
         c.setEmail(cmd.email());
@@ -470,16 +481,20 @@ public class CompanyService {
         if (cmd.primaryContact() != null) {
             c.setPrimaryContact(cmd.primaryContact());
         }
-        return toContactView(contactRepository.saveAndFlush(c));
+        Contact saved = contactRepository.saveAndFlush(c);
+        auditRecorder.record(PartnerAuditEntry.editContact(before, toContactSnapshot(saved, company.getName())));
+        return toContactView(saved);
     }
 
     @Transactional
     public void deleteContact(UUID companyId, UUID contactId) {
-        requireCompany(companyId);
+        Company company = requireCompany(companyId);
         Contact c = contactRepository.findById(contactId)
                 .filter(ct -> ct.getCompanyId().equals(companyId))
                 .orElseThrow(() -> new ResourceNotFoundException("Contact not found"));
+        ContactSnapshot snap = toContactSnapshot(c, company.getName());
         contactRepository.delete(c);
+        auditRecorder.record(PartnerAuditEntry.deleteContact(snap));
     }
 
     @Transactional(readOnly = true)
@@ -492,7 +507,7 @@ public class CompanyService {
 
     @Transactional
     public AddressView createAddress(UUID companyId, CreateAddressCommand cmd) {
-        requireCompany(companyId);
+        Company company = requireCompany(companyId);
         if (cmd.label() == null || cmd.label().isBlank() || cmd.line1() == null || cmd.line1().isBlank()) {
             throw new ValidationException("Address label and line1 are required");
         }
@@ -507,18 +522,21 @@ public class CompanyService {
         a.setCountry(cmd.country() != null && !cmd.country().isBlank() ? cmd.country().trim() : "US");
         a.setPrimaryShipping(Boolean.TRUE.equals(cmd.primaryShipping()));
         a.setPrimaryBilling(Boolean.TRUE.equals(cmd.primaryBilling()));
-        return toAddressView(addressRepository.saveAndFlush(a));
+        Address saved = addressRepository.saveAndFlush(a);
+        auditRecorder.record(PartnerAuditEntry.createAddress(toAddressSnapshot(saved, company.getName())));
+        return toAddressView(saved);
     }
 
     @Transactional
     public AddressView updateAddress(UUID companyId, UUID addressId, CreateAddressCommand cmd) {
-        requireCompany(companyId);
+        Company company = requireCompany(companyId);
         if (cmd.label() == null || cmd.label().isBlank() || cmd.line1() == null || cmd.line1().isBlank()) {
             throw new ValidationException("Address label and line1 are required");
         }
         Address a = addressRepository.findById(addressId)
                 .filter(ad -> ad.getCompanyId().equals(companyId))
                 .orElseThrow(() -> new ResourceNotFoundException("Address not found"));
+        AddressSnapshot before = toAddressSnapshot(a, company.getName());
         a.setLabel(cmd.label().trim());
         a.setLine1(cmd.line1().trim());
         a.setLine2(cmd.line2());
@@ -532,16 +550,20 @@ public class CompanyService {
         if (cmd.primaryBilling() != null) {
             a.setPrimaryBilling(cmd.primaryBilling());
         }
-        return toAddressView(addressRepository.saveAndFlush(a));
+        Address saved = addressRepository.saveAndFlush(a);
+        auditRecorder.record(PartnerAuditEntry.editAddress(before, toAddressSnapshot(saved, company.getName())));
+        return toAddressView(saved);
     }
 
     @Transactional
     public void deleteAddress(UUID companyId, UUID addressId) {
-        requireCompany(companyId);
+        Company company = requireCompany(companyId);
         Address a = addressRepository.findById(addressId)
                 .filter(ad -> ad.getCompanyId().equals(companyId))
                 .orElseThrow(() -> new ResourceNotFoundException("Address not found"));
+        AddressSnapshot snap = toAddressSnapshot(a, company.getName());
         addressRepository.delete(a);
+        auditRecorder.record(PartnerAuditEntry.deleteAddress(snap));
     }
 
     private ContactView toContactView(Contact c) {
@@ -645,6 +667,9 @@ public class CompanyService {
         mp.setDescription(cmd.description());
         mp.setDatasheetUrl(cmd.datasheetUrl());
         ManufacturerPart saved = manufacturerPartRepository.saveAndFlush(mp);
+        auditRecorder.record(PartnerAuditEntry.createManufacturerPart(new ManufacturerPartSnapshot(
+                saved.getId(), part.id(), part.ipn(), mfr.getId(), mfr.getName(), saved.getMpn(), saved.getDescription()
+        )));
 
         return new ManufacturerPartView(
                 saved.getId(),
@@ -739,6 +764,11 @@ public class CompanyService {
         sp.setActive(true);
 
         SupplierPart saved = supplierPartRepository.saveAndFlush(sp);
+        auditRecorder.record(PartnerAuditEntry.createSupplierPart(new SupplierPartSnapshot(
+                saved.getId(), part.id(), part.ipn(), supplier.getId(), supplier.getName(),
+                saved.getSku(), saved.getManufacturerPartId(), saved.getPackQuantity(),
+                saved.getCurrency(), saved.getCustomBarcode()
+        )));
         return enrichSupplierPart(saved);
     }
 
@@ -761,29 +791,57 @@ public class CompanyService {
         }
 
         List<SupplierPriceBreak> existingList = priceBreakRepository.findBySupplierPartIdOrderByMinQuantityAsc(supplierPartId);
-        SupplierPriceBreak pb = existingList.stream()
+        SupplierPriceBreak existingPb = existingList.stream()
                 .filter(b -> b.getMinQuantity().compareTo(cmd.minQuantity()) == 0)
                 .findFirst()
-                .orElseGet(() -> {
-                    SupplierPriceBreak created = new SupplierPriceBreak();
-                    created.setSupplierPartId(supplierPartId);
-                    created.setMinQuantity(cmd.minQuantity());
-                    return created;
-                });
+                .orElse(null);
+        SupplierPriceBreakSnapshot beforePb = existingPb != null ? toPriceBreakSnapshot(existingPb, sp.getSku()) : null;
+        SupplierPriceBreak pb = existingPb != null ? existingPb : new SupplierPriceBreak();
+        if (existingPb == null) {
+            pb.setSupplierPartId(supplierPartId);
+            pb.setMinQuantity(cmd.minQuantity());
+        }
 
         pb.setUnitPrice(cmd.unitPrice());
         pb.setCurrency(currency);
         SupplierPriceBreak saved = priceBreakRepository.saveAndFlush(pb);
+        auditRecorder.record(PartnerAuditEntry.upsertPriceBreak(beforePb, toPriceBreakSnapshot(saved, sp.getSku())));
         return toPriceBreakView(saved, sp.getPackQuantity(), baseCurrency);
     }
 
     @Transactional
     public void deletePriceBreak(UUID supplierPartId, UUID priceBreakId) {
-        requireSupplierPart(supplierPartId);
+        SupplierPart sp = requireSupplierPart(supplierPartId);
         SupplierPriceBreak pb = priceBreakRepository.findById(priceBreakId)
                 .filter(b -> b.getSupplierPartId().equals(supplierPartId))
                 .orElseThrow(() -> new ResourceNotFoundException("Price break not found"));
+        SupplierPriceBreakSnapshot snap = toPriceBreakSnapshot(pb, sp.getSku());
         priceBreakRepository.delete(pb);
+        auditRecorder.record(PartnerAuditEntry.deletePriceBreak(snap));
+    }
+
+    private CompanySnapshot toCompanySnapshot(Company c) {
+        return new CompanySnapshot(
+                c.getId(), c.getName(), c.getDescription(), c.getWebsite(), c.getDefaultCurrency(),
+                c.isSupplier(), c.isCustomer(), c.isManufacturer(), c.getTaxId(),
+                c.getDefaultPaymentTerms(), c.getCreditLimit(), c.isCreditHold(), c.getCreditHoldReason()
+        );
+    }
+
+    private ContactSnapshot toContactSnapshot(Contact c, String companyName) {
+        return new ContactSnapshot(c.getId(), c.getCompanyId(), companyName, c.getName(), c.getRoleTitle(), c.getEmail(), c.getPhone());
+    }
+
+    private AddressSnapshot toAddressSnapshot(Address a, String companyName) {
+        return new AddressSnapshot(
+                a.getId(), a.getCompanyId(), companyName, a.getLabel(), a.getLine1(), a.getLine2(),
+                a.getCity(), a.getStateRegion(), a.getPostalCode(), a.getCountry(),
+                a.isPrimaryShipping(), a.isPrimaryBilling()
+        );
+    }
+
+    private SupplierPriceBreakSnapshot toPriceBreakSnapshot(SupplierPriceBreak pb, String sku) {
+        return new SupplierPriceBreakSnapshot(pb.getId(), pb.getSupplierPartId(), sku, pb.getMinQuantity(), pb.getUnitPrice(), pb.getCurrency());
     }
 
     /**

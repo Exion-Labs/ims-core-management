@@ -1,6 +1,5 @@
 package com.ims.common;
 
-import com.ims.common.audit.AuditIgnore;
 import jakarta.persistence.Column;
 import jakarta.persistence.MappedSuperclass;
 import jakarta.persistence.Version;
@@ -14,7 +13,6 @@ import jakarta.persistence.Version;
 public abstract class VersionedTenantEntity extends BaseTenantEntity {
 
     @Version
-    @AuditIgnore
     @Column(name = "version", nullable = false)
     private Long version = 0L;
 

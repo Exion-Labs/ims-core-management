@@ -1,7 +1,6 @@
 package com.ims.common;
 
 import com.ims.common.audit.AuditContext;
-import com.ims.common.audit.AuditIgnore;
 import jakarta.persistence.Column;
 import jakarta.persistence.Id;
 import jakarta.persistence.MappedSuperclass;
@@ -32,19 +31,15 @@ public abstract class BaseTenantEntity {
     @Column(name = "tenant_id", nullable = false, updatable = false)
     private UUID tenantId;
 
-    @AuditIgnore
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
-    @AuditIgnore
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt = Instant.now();
 
-    @AuditIgnore
     @Column(name = "created_by", updatable = false)
     private UUID createdBy;
 
-    @AuditIgnore
     @Column(name = "updated_by")
     private UUID updatedBy;
 

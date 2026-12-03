@@ -3,6 +3,9 @@ package com.ims.collaboration.application;
 import com.ims.collaboration.domain.model.Note;
 import com.ims.collaboration.infrastructure.persistence.NoteRepository;
 import com.ims.collaboration.spi.SearchContributor;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.CollaborationAuditEntry;
+import com.ims.common.audit.snapshot.CollaborationSnapshots.NoteSnapshot;
 import com.ims.shared.exception.ResourceNotFoundException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -25,9 +28,11 @@ public class NoteService implements SearchContributor {
     ) {}
 
     private final NoteRepository noteRepository;
+    private final AuditRecorder auditRecorder;
 
-    public NoteService(NoteRepository noteRepository) {
+    public NoteService(NoteRepository noteRepository, AuditRecorder auditRecorder) {
         this.noteRepository = noteRepository;
+        this.auditRecorder = auditRecorder;
     }
 
     @Transactional(readOnly = true)
@@ -44,14 +49,22 @@ public class NoteService implements SearchContributor {
         note.setEntityType(entityType);
         note.setEntityId(entityId);
         note.setContent(content);
-        return toView(noteRepository.save(note));
+        Note saved = noteRepository.save(note);
+        auditRecorder.record(CollaborationAuditEntry.createNote(toSnapshot(saved)));
+        return toView(saved);
     }
 
     @Transactional
     public void deleteNote(UUID id) {
         Note note = noteRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Note not found"));
+        NoteSnapshot snap = toSnapshot(note);
         noteRepository.delete(note);
+        auditRecorder.record(CollaborationAuditEntry.deleteNote(snap));
+    }
+
+    private NoteSnapshot toSnapshot(Note n) {
+        return new NoteSnapshot(n.getId(), n.getEntityType(), n.getEntityId(), n.getContent());
     }
 
     @Override

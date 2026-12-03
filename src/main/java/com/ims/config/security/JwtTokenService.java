@@ -67,6 +67,34 @@ public class JwtTokenService {
                 .compact();
     }
 
+    public String createSupportAccessToken(
+            UUID userId,
+            UUID tenantId,
+            String email,
+            String fullName,
+            Set<String> permissions,
+            UUID supportSessionId,
+            UUID platformUserId,
+            String platformActorEmail,
+            Instant expiresAt
+    ) {
+        Instant now = Instant.now();
+        return Jwts.builder()
+                .subject(userId.toString())
+                .audience().add(AUDIENCE_TENANT).and()
+                .claim("tid", tenantId.toString())
+                .claim("email", email)
+                .claim("name", fullName)
+                .claim("perms", List.copyOf(permissions))
+                .claim("sid", supportSessionId.toString())
+                .claim("puid", platformUserId != null ? platformUserId.toString() : null)
+                .claim("pactor", platformActorEmail)
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(expiresAt))
+                .signWith(tenantSigningKey)
+                .compact();
+    }
+
     @SuppressWarnings("unchecked")
     public TenantUserPrincipal parseTenantAccessToken(String token) {
         Claims claims = Jwts.parser()
@@ -83,7 +111,13 @@ public class JwtTokenService {
         List<String> permsList = claims.get("perms", List.class);
         Set<String> perms = permsList != null ? Set.copyOf(permsList) : Set.of();
 
-        return new TenantUserPrincipal(userId, tenantId, email, name, perms, false, null);
+        String sidStr = claims.get("sid", String.class);
+        String puidStr = claims.get("puid", String.class);
+        UUID sid = sidStr != null && !sidStr.isBlank() ? UUID.fromString(sidStr) : null;
+        UUID puid = puidStr != null && !puidStr.isBlank() ? UUID.fromString(puidStr) : null;
+        String pactor = claims.get("pactor", String.class);
+
+        return new TenantUserPrincipal(userId, tenantId, email, name, perms, false, null, sid, puid, pactor);
     }
 
     public record PlatformUserPrincipal(UUID userId, String email, String fullName, String role) {}

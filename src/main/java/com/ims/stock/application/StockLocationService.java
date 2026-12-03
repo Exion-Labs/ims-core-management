@@ -2,6 +2,9 @@ package com.ims.stock.application;
 
 import com.ims.stock.domain.model.*;
 import com.ims.stock.infrastructure.persistence.*;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.WarehouseConfigAuditEntry;
+import com.ims.common.audit.snapshot.WarehouseConfigSnapshots.StockLocationSnapshot;
 import com.ims.shared.exception.*;
 
 import com.ims.entitlement.spi.EntitlementFacade;
@@ -60,15 +63,18 @@ public class StockLocationService {
     private final StockLocationRepository locationRepository;
     private final StockItemRepository stockItemRepository;
     private final EntitlementFacade EntitlementFacade;
+    private final AuditRecorder auditRecorder;
 
     public StockLocationService(
             StockLocationRepository locationRepository,
             StockItemRepository stockItemRepository,
-            EntitlementFacade EntitlementFacade
+            EntitlementFacade EntitlementFacade,
+            AuditRecorder auditRecorder
     ) {
         this.locationRepository = locationRepository;
         this.stockItemRepository = stockItemRepository;
         this.EntitlementFacade = EntitlementFacade;
+        this.auditRecorder = auditRecorder;
     }
 
     @Transactional(readOnly = true)
@@ -133,12 +139,14 @@ public class StockLocationService {
         }
 
         StockLocation saved = locationRepository.save(loc);
+        auditRecorder.record(WarehouseConfigAuditEntry.createLocation(toSnapshot(saved)));
         return toView(saved, 0L);
     }
 
     @Transactional
     public LocationView updateLocation(UUID id, UpdateLocationCommand cmd) {
         StockLocation loc = requireLocation(id);
+        StockLocationSnapshot before = toSnapshot(loc);
 
         if (Boolean.TRUE.equals(cmd.structural()) && !loc.isStructural()) {
             if (stockItemRepository.existsByLocationId(id)) {
@@ -176,12 +184,14 @@ public class StockLocationService {
             recomputeSubtreePathStrings(saved.getPath());
             saved = requireLocation(id);
         }
+        auditRecorder.record(WarehouseConfigAuditEntry.editLocation(before, toSnapshot(saved)));
         return toView(saved, stockItemRepository.countByLocationId(id));
     }
 
     @Transactional
     public LocationView moveSubtree(UUID locationId, UUID newParentId) {
         StockLocation loc = requireLocation(locationId);
+        StockLocationSnapshot before = toSnapshot(loc);
         if (newParentId != null && newParentId.equals(locationId)) {
             throw new ValidationException("Cannot move a location under itself");
         }
@@ -206,12 +216,14 @@ public class StockLocationService {
         StockLocation movedRoot = requireLocation(locationId);
         recomputeSubtreePathStrings(movedRoot.getPath());
         movedRoot = requireLocation(locationId);
+        auditRecorder.record(WarehouseConfigAuditEntry.moveLocation(before, toSnapshot(movedRoot)));
         return toView(movedRoot, stockItemRepository.countByLocationId(locationId));
     }
 
     @Transactional
     public void deleteLocation(UUID locationId, String mode) {
         StockLocation loc = requireLocation(locationId);
+        StockLocationSnapshot before = toSnapshot(loc);
         boolean cascade = "CASCADE".equalsIgnoreCase(mode);
 
         if (!cascade) {
@@ -240,6 +252,14 @@ public class StockLocationService {
                 locationRepository.delete(node);
             }
         }
+        auditRecorder.record(WarehouseConfigAuditEntry.deleteLocation(before, mode));
+    }
+
+    private StockLocationSnapshot toSnapshot(StockLocation l) {
+        return new StockLocationSnapshot(
+                l.getId(), l.getName(), l.getDescription(), l.getParentId(), l.getPathString(),
+                l.getLocationType(), l.isStructural(), l.isExternalLocation(), l.getCustomBarcode()
+        );
     }
 
     @Transactional(readOnly = true)

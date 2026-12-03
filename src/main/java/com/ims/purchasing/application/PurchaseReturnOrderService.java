@@ -1,7 +1,12 @@
 package com.ims.purchasing.application;
 
 import com.ims.catalog.spi.CatalogReadPort;
-import com.ims.common.audit.AuditService;
+import com.ims.common.audit.AuditAction;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.PurchasingAuditEntry;
+import com.ims.common.audit.snapshot.PurchasingSnapshots.PurchaseReturnSnapshot;
+import com.ims.common.audit.snapshot.PurchasingSnapshots.RtvLineSnapshot;
+import com.ims.common.audit.snapshot.PurchasingSnapshots.RtvSettlementSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.entitlement.spi.Feature;
@@ -235,7 +240,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
     private final StockReadPort stockReadPort;
     private final StockOperationsPort stockOperationsPort;
     private final ReferenceSequenceService sequenceService;
-    private final AuditService auditService;
+    private final AuditRecorder auditRecorder;
     private final OutboxWriter outboxWriter;
 
     public PurchaseReturnOrderService(
@@ -252,7 +257,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             StockReadPort stockReadPort,
             StockOperationsPort stockOperationsPort,
             ReferenceSequenceService sequenceService,
-            AuditService auditService,
+            AuditRecorder auditRecorder,
             OutboxWriter outboxWriter
     ) {
         this.rtvRepository = rtvRepository;
@@ -268,7 +273,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         this.stockReadPort = stockReadPort;
         this.stockOperationsPort = stockOperationsPort;
         this.sequenceService = sequenceService;
-        this.auditService = auditService;
+        this.auditRecorder = auditRecorder;
         this.outboxWriter = outboxWriter;
     }
 
@@ -435,19 +440,22 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             }
         }
 
-        auditService.record("PurchaseReturnOrder", saved.getId(), "CREATE",
-                Map.of("reference", saved.getReference(), "supplierId", saved.getSupplierId().toString()), null);
+        PurchaseReturnOrderView createdView = toView(saved, true);
+        auditRecorder.record(PurchasingAuditEntry.createRtv(toRtvSnapshot(createdView)));
         outboxWriter.enqueue("purchase_return_order.created", "PurchaseReturnOrder", saved.getId(),
                 Map.of("reference", saved.getReference()));
-        return toView(saved, true);
+        return createdView;
     }
 
     @Transactional
     public PurchaseReturnOrderView addLineItem(UUID rtvId, AddReturnLineRequest cmd) {
         PurchaseReturnOrder rtv = requireRtvForUpdate(rtvId);
         requirePending(rtv);
+        PurchaseReturnSnapshot before = toRtvSnapshot(toView(rtv, true));
         addLineItemInternal(rtv, cmd);
-        return toView(rtv, true);
+        PurchaseReturnOrderView view = toView(rtv, true);
+        auditRecorder.record(PurchasingAuditEntry.editRtv(before, toRtvSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -456,6 +464,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         requirePending(rtv);
         PurchaseReturnLineItem line = lineRepository.findByIdAndPurchaseReturnOrderIdForUpdate(lineId, rtv.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("Supplier return line not found: " + lineId));
+        PurchaseReturnSnapshot before = toRtvSnapshot(toView(rtv, true));
 
         StockReadPort.StockItemSnapshot item = stockReadPort.requireStockItemSnapshot(line.getStockItemId());
         validateStockAvailableForRtv(item, cmd.quantity(), line.getQuantity());
@@ -475,7 +484,9 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         if (cmd.reason() != null) line.setReason(cmd.reason());
         if (cmd.notes() != null) line.setNotes(cmd.notes());
         lineRepository.saveAndFlush(line);
-        return toView(rtv, true);
+        PurchaseReturnOrderView view = toView(rtv, true);
+        auditRecorder.record(PurchasingAuditEntry.editRtv(before, toRtvSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -484,9 +495,12 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         requirePending(rtv);
         PurchaseReturnLineItem line = lineRepository.findByIdAndPurchaseReturnOrderIdForUpdate(lineId, rtv.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("Supplier return line not found: " + lineId));
+        PurchaseReturnSnapshot before = toRtvSnapshot(toView(rtv, true));
         lineRepository.delete(line);
         lineRepository.flush();
-        return toView(rtv, true);
+        PurchaseReturnOrderView view = toView(rtv, true);
+        auditRecorder.record(PurchasingAuditEntry.editRtv(before, toRtvSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -498,6 +512,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         if (lines.isEmpty()) {
             throw new BusinessRuleException("Cannot ship an empty supplier return order");
         }
+        PurchaseReturnSnapshot before = toRtvSnapshot(toView(rtv, true));
 
         // Deterministic ascending UUID locking to prevent PostgreSQL deadlocks
         lines.stream()
@@ -533,11 +548,11 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         PurchaseReturnOrder saved = rtvRepository.saveAndFlush(rtv);
         saved = refreshCompletionStatus(saved, lines, settlementRepository.findByPurchaseReturnOrderIdOrderBySettledAtAsc(saved.getId()));
 
-        auditService.record("PurchaseReturnOrder", saved.getId(), "STATUS_CHANGE",
-                Map.of("status", Map.of("from", "PENDING", "to", saved.getStatus())), null);
+        PurchaseReturnOrderView view = toView(saved, true);
+        auditRecorder.record(PurchasingAuditEntry.rtvAction(AuditAction.DISPATCH, before, toRtvSnapshot(view), null, Map.of()));
         outboxWriter.enqueue("purchase_return_order.shipped", "PurchaseReturnOrder", saved.getId(),
                 Map.of("reference", saved.getReference(), "status", saved.getStatus()));
-        return toView(saved, true);
+        return view;
     }
 
     @Transactional
@@ -550,6 +565,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         if (requests == null || requests.isEmpty()) {
             throw new ValidationException("At least one replacement receive request is required");
         }
+        PurchaseReturnSnapshot before = toRtvSnapshot(toView(rtv, true));
 
         for (ReceiveReplacementLineRequest req : requests) {
             PurchaseReturnLineItem line = lineRepository.findByIdAndPurchaseReturnOrderIdForUpdate(req.lineItemId(), rtv.getId())
@@ -587,9 +603,9 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         rtv.setStatus(PurchaseReturnOrder.Status.IN_PROGRESS.name());
         PurchaseReturnOrder saved = refreshCompletionStatus(rtvRepository.saveAndFlush(rtv), allLines, settlements);
 
-        auditService.record("PurchaseReturnOrder", saved.getId(), "REPLACEMENT_RECEIVED",
-                Map.of("status", saved.getStatus()), null);
-        return toView(saved, true);
+        PurchaseReturnOrderView view = toView(saved, true);
+        auditRecorder.record(PurchasingAuditEntry.rtvAction(AuditAction.RECEIVE_REPLACEMENT, before, toRtvSnapshot(view), null, Map.of()));
+        return view;
     }
 
     @Transactional
@@ -603,6 +619,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         }
         PurchaseReturnLineItem line = lineRepository.findByIdAndPurchaseReturnOrderIdForUpdate(lineId, rtv.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("Supplier return line not found: " + lineId));
+        PurchaseReturnSnapshot before = toRtvSnapshot(toView(rtv, true));
         if (cmd.expectedReplacementQty().compareTo(line.getReplacementReceivedQty()) < 0) {
             throw new BusinessRuleException("expectedReplacementQty cannot be less than already received (" + line.getReplacementReceivedQty() + ")");
         }
@@ -637,7 +654,9 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         PurchaseReturnOrder saved = PurchaseReturnOrder.Status.PENDING.name().equals(rtv.getStatus())
                 ? rtv
                 : refreshCompletionStatus(rtv, allLines, settlements);
-        return toView(saved, true);
+        PurchaseReturnOrderView view = toView(saved, true);
+        auditRecorder.record(PurchasingAuditEntry.editRtv(before, toRtvSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -647,6 +666,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 && !PurchaseReturnOrder.Status.IN_PROGRESS.name().equals(rtv.getStatus())) {
             throw new ConflictException("RTV must be SHIPPED or IN_PROGRESS to record supplier settlement (current: " + rtv.getStatus() + ")");
         }
+        PurchaseReturnSnapshot before = toRtvSnapshot(toView(rtv, true));
 
         String settlementType = cmd.settlementType().trim().toUpperCase(Locale.ROOT);
         if (!Set.of("SUPPLIER_REFUND", "SUPPLIER_CREDIT_NOTE", "PO_BALANCE_OFFSET").contains(settlementType)) {
@@ -715,11 +735,14 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             rtv.setStatus(PurchaseReturnOrder.Status.IN_PROGRESS.name());
             PurchaseReturnOrder saved = refreshCompletionStatus(rtvRepository.saveAndFlush(rtv), lines, updatedSettlements);
 
-            auditService.record("PurchaseReturnOrder", saved.getId(), "SETTLEMENT_RECORDED",
-                    Map.of("type", settlementType, "amount", amount.toPlainString(), "status", saved.getStatus()), null);
+            PurchaseReturnOrderView view = toView(saved, true);
+            auditRecorder.record(PurchasingAuditEntry.rtvAction(
+                    AuditAction.RECORD_SETTLEMENT, before, toRtvSnapshot(view), null,
+                    Map.of("type", settlementType, "amount", amount.toPlainString(), "linkedPurchaseOrderId", linkedPo.getId().toString())
+            ));
             outboxWriter.enqueue("purchase_return_order.settled", "PurchaseReturnOrder", saved.getId(),
                     Map.of("reference", saved.getReference(), "settlementType", settlementType, "amount", amount.toPlainString()));
-            return toView(saved, true);
+            return view;
         }
 
         if ("SUPPLIER_REFUND".equals(settlementType) && rtv.getPurchaseOrderId() != null) {
@@ -770,11 +793,14 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         rtv.setStatus(PurchaseReturnOrder.Status.IN_PROGRESS.name());
         PurchaseReturnOrder saved = refreshCompletionStatus(rtvRepository.saveAndFlush(rtv), lines, updatedSettlements);
 
-        auditService.record("PurchaseReturnOrder", saved.getId(), "SETTLEMENT_RECORDED",
-                Map.of("type", settlementType, "amount", amount.toPlainString(), "status", saved.getStatus()), null);
+        PurchaseReturnOrderView view = toView(saved, true);
+        auditRecorder.record(PurchasingAuditEntry.rtvAction(
+                AuditAction.RECORD_SETTLEMENT, before, toRtvSnapshot(view), null,
+                Map.of("type", settlementType, "amount", amount.toPlainString())
+        ));
         outboxWriter.enqueue("purchase_return_order.settled", "PurchaseReturnOrder", saved.getId(),
                 Map.of("reference", saved.getReference(), "settlementType", settlementType, "amount", amount.toPlainString()));
-        return toView(saved, true);
+        return view;
     }
 
     @Transactional
@@ -820,6 +846,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         if (settlement.isVoided()) {
             throw new ConflictException("Settlement is already voided");
         }
+        PurchaseReturnSnapshot before = toRtvSnapshot(toView(rtv, true));
         if ("SUPPLIER_CREDIT_NOTE".equals(settlement.getSettlementType())) {
             BigDecimal rem = settlement.getRemainingCreditAmount() != null ? settlement.getRemainingCreditAmount() : BigDecimal.ZERO;
             if (rem.compareTo(settlement.getAmount()) < 0) {
@@ -859,9 +886,12 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             rtv = rtvRepository.saveAndFlush(rtv);
         }
 
-        auditService.record("PurchaseReturnOrder", rtv.getId(), "SETTLEMENT_VOIDED",
-                Map.of("settlementId", settlement.getId().toString(), "amount", settlement.getAmount().toPlainString()), null);
-        return toView(rtv, true);
+        PurchaseReturnOrderView view = toView(rtv, true);
+        auditRecorder.record(PurchasingAuditEntry.rtvAction(
+                AuditAction.VOID_SETTLEMENT, before, toRtvSnapshot(view), reason,
+                Map.of("settlementId", settlement.getId().toString(), "amount", settlement.getAmount().toPlainString())
+        ));
+        return view;
     }
 
     @Transactional
@@ -870,11 +900,29 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         if (!PurchaseReturnOrder.Status.PENDING.name().equals(rtv.getStatus())) {
             throw new ConflictException("Only PENDING supplier return orders can be cancelled");
         }
+        PurchaseReturnSnapshot before = toRtvSnapshot(toView(rtv, true));
         rtv.setStatus(PurchaseReturnOrder.Status.CANCELLED.name());
         PurchaseReturnOrder saved = rtvRepository.saveAndFlush(rtv);
-        auditService.record("PurchaseReturnOrder", saved.getId(), "STATUS_CHANGE",
-                Map.of("status", Map.of("from", "PENDING", "to", "CANCELLED")), null);
-        return toView(saved, true);
+        PurchaseReturnOrderView view = toView(saved, true);
+        auditRecorder.record(PurchasingAuditEntry.rtvAction(AuditAction.CANCEL, before, toRtvSnapshot(view), null, Map.of()));
+        return view;
+    }
+
+    private PurchaseReturnSnapshot toRtvSnapshot(PurchaseReturnOrderView v) {
+        List<RtvLineSnapshot> lineSnaps = v.lines() != null ? v.lines().stream().map(l -> new RtvLineSnapshot(
+                l.id(), l.partId(), l.partIpn(), l.stockItemId(), l.quantity(),
+                l.replacementReceivedQty(), l.expectedReplacementQty(), l.unitDebitPrice(),
+                l.reason(), v.resolutionType()
+        )).toList() : List.of();
+        List<RtvSettlementSnapshot> settleSnaps = v.settlements() != null ? v.settlements().stream().map(s -> new RtvSettlementSnapshot(
+                s.id(), s.settlementType(), s.amount(), s.remainingCreditAmount(),
+                s.currency(), s.reference(), s.voided(), s.voidReason()
+        )).toList() : List.of();
+        return new PurchaseReturnSnapshot(
+                v.id(), v.reference(), v.supplierId(), v.supplierName(), v.purchaseOrderId(),
+                v.purchaseOrderReference(), v.status(), v.currency(), v.totalReturnValue(),
+                v.targetDate(), v.notes(), lineSnaps, settleSnaps
+        );
     }
 
     @Transactional(readOnly = true)

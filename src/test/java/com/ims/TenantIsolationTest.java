@@ -2,8 +2,8 @@ package com.ims;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.ims.common.audit.AuditEvent;
-import com.ims.common.audit.AuditService;
+import com.ims.common.audit.AuditTrailQueryService;
+import com.ims.identity.application.TenantManagementService;
 import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.domain.model.TenantFeatureOverride;
@@ -111,7 +111,10 @@ class TenantIsolationTest {
     private TenantSettingRepository tenantSettingRepository;
 
     @Autowired
-    private AuditService auditService;
+    private AuditTrailQueryService auditTrailQueryService;
+
+    @Autowired
+    private TenantManagementService tenantManagementService;
 
     @Autowired
     private OutboxWriter outboxWriter;
@@ -263,43 +266,40 @@ class TenantIsolationTest {
 
     @Test
     void auditEventsAreCapturedAtomicallyWithFieldDiffsNotOnRollbackAndIsolatedPerTenant() throws Exception {
-        // 1. Update a @Audited entity (TenantSetting) in Tenant A
+        // 1. Update a TenantSetting in Tenant A via the service (which records an explicit AuditEntry)
         TenantContext.runAs(tenantA.tenantId(), () ->
-                transactionTemplate.executeWithoutResult(status -> {
-                    TenantSetting setting = tenantSettingRepository.findBySettingKey("org.date_format").orElseThrow();
-                    setting.setSettingValue("DD/MM/YYYY");
-                    tenantSettingRepository.saveAndFlush(setting);
-                })
+                tenantManagementService.upsertSetting("org.date_format", "DD/MM/YYYY", "STRING")
         );
 
         // Verify AuditEvent was written with before/after diff
         TenantContext.runAs(tenantA.tenantId(), () -> {
-            Page<AuditEvent> audits = auditService.search(
-                    "TenantSetting", null, null, "UPDATE", null, null, PageRequest.of(0, 10)
-            );
-            assertThat(audits.getContent()).isNotEmpty();
-            AuditEvent latest = audits.getContent().getFirst();
-            assertThat(latest.getChanges()).containsKey("settingValue");
+            var audits = auditTrailQueryService.query(new AuditTrailQueryService.AuditQueryRequest(
+                    null, 10, null, "TENANT_SETTING", null, "EDIT", null, null, null, null, null, null, null
+            ));
+            assertThat(audits.content()).isNotEmpty();
+            var latest = audits.content().getFirst();
+            var detail = auditTrailQueryService.getDetail(latest.id());
+            assertThat(detail.properties()).anyMatch(p -> "settingValue".equals(p.name()) && p.changed());
         });
 
         // 2. Roll back a transaction and verify NO audit entry is persisted for the rolled-back mutation
         assertThatThrownBy(() ->
                 TenantContext.runAs(tenantA.tenantId(), () ->
                         transactionTemplate.executeWithoutResult(status -> {
-                            TenantSetting setting = tenantSettingRepository.findBySettingKey("org.date_format").orElseThrow();
-                            setting.setSettingValue("ROLLED_BACK_FORMAT");
-                            tenantSettingRepository.saveAndFlush(setting);
+                            tenantManagementService.upsertSetting("org.date_format", "ROLLED_BACK_FORMAT", "STRING");
                             throw new RuntimeException("Force rollback");
                         })
                 )
         ).isInstanceOf(RuntimeException.class);
 
         TenantContext.runAs(tenantA.tenantId(), () -> {
-            Page<AuditEvent> audits = auditService.search(
-                    "TenantSetting", null, null, "UPDATE", null, null, PageRequest.of(0, 10)
-            );
-            assertThat(audits.getContent())
-                    .noneMatch(a -> a.getChanges().toString().contains("ROLLED_BACK_FORMAT"));
+            var audits = auditTrailQueryService.query(new AuditTrailQueryService.AuditQueryRequest(
+                    null, 10, null, "TENANT_SETTING", null, "EDIT", null, null, null, null, null, null, null
+            ));
+            assertThat(audits.content()).noneMatch(a -> {
+                var detail = auditTrailQueryService.getDetail(a.id());
+                return detail.properties().stream().anyMatch(p -> "ROLLED_BACK_FORMAT".equals(p.after()));
+            });
         });
 
         // 3. Failed login is recorded in Tenant A's audit log
@@ -312,18 +312,18 @@ class TenantIsolationTest {
                 .andExpect(status().isUnauthorized());
 
         TenantContext.runAs(tenantA.tenantId(), () -> {
-            Page<AuditEvent> failedLogins = auditService.search(
-                    "UserAccount", null, null, "LOGIN_FAILED", null, null, PageRequest.of(0, 10)
-            );
-            assertThat(failedLogins.getContent()).isNotEmpty();
+            var failedLogins = auditTrailQueryService.query(new AuditTrailQueryService.AuditQueryRequest(
+                    null, 10, null, "USER_ACCESS", null, "LOGIN", "REJECTED", null, null, null, null, null, null
+            ));
+            assertThat(failedLogins.content()).isNotEmpty();
         });
 
         // 4. Tenant B never sees Tenant A's audit events
         TenantContext.runAs(tenantB.tenantId(), () -> {
-            Page<AuditEvent> bFailedLogins = auditService.search(
-                    "UserAccount", null, null, "LOGIN_FAILED", null, null, PageRequest.of(0, 10)
-            );
-            assertThat(bFailedLogins.getContent()).isEmpty();
+            var bFailedLogins = auditTrailQueryService.query(new AuditTrailQueryService.AuditQueryRequest(
+                    null, 10, null, "USER_ACCESS", null, "LOGIN", "REJECTED", null, null, null, null, null, null
+            ));
+            assertThat(bFailedLogins.content()).isEmpty();
         });
     }
 

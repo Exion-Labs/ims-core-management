@@ -1,7 +1,6 @@
 package com.ims.identity.domain.model;
 
 import com.ims.common.VersionedTenantEntity;
-import com.ims.common.audit.Audited;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -12,7 +11,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Entity
-@Audited(entityType = "Role")
 @Table(name = "roles")
 public class Role extends VersionedTenantEntity {
 

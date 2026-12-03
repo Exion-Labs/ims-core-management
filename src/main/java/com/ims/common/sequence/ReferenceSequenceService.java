@@ -1,5 +1,8 @@
 package com.ims.common.sequence;
 
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.IdentityAuditEntry;
+import com.ims.common.audit.snapshot.IdentitySnapshots.ReferenceSequenceSnapshot;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -13,9 +16,11 @@ import java.util.List;
 public class ReferenceSequenceService {
 
     private final ReferenceSequenceRepository repository;
+    private final AuditRecorder auditRecorder;
 
-    public ReferenceSequenceService(ReferenceSequenceRepository repository) {
+    public ReferenceSequenceService(ReferenceSequenceRepository repository, AuditRecorder auditRecorder) {
         this.repository = repository;
+        this.auditRecorder = auditRecorder;
     }
 
     @Transactional
@@ -41,16 +46,18 @@ public class ReferenceSequenceService {
 
     @Transactional
     public ReferenceSequence updateFormat(String sequenceKey, String prefix, int padding, long nextValue) {
-        ReferenceSequence seq = repository.findBySequenceKeyForUpdate(sequenceKey)
-                .orElseGet(() -> {
-                    ReferenceSequence created = new ReferenceSequence();
-                    created.setSequenceKey(sequenceKey);
-                    return created;
-                });
+        ReferenceSequence existing = repository.findBySequenceKeyForUpdate(sequenceKey).orElse(null);
+        ReferenceSequenceSnapshot before = existing != null ? toSnapshot(existing) : null;
+        ReferenceSequence seq = existing != null ? existing : new ReferenceSequence();
+        if (existing == null) {
+            seq.setSequenceKey(sequenceKey);
+        }
         seq.setPrefix(prefix);
         seq.setPadding(padding);
         seq.setNextValue(Math.max(1L, nextValue));
-        return repository.save(seq);
+        ReferenceSequence saved = repository.save(seq);
+        auditRecorder.record(IdentityAuditEntry.updateReferenceSequence(before, toSnapshot(saved)));
+        return saved;
     }
 
     @Transactional
@@ -74,5 +81,9 @@ public class ReferenceSequenceService {
                 repository.save(seq);
             }
         }
+    }
+
+    private ReferenceSequenceSnapshot toSnapshot(ReferenceSequence s) {
+        return new ReferenceSequenceSnapshot(s.getId(), s.getSequenceKey(), s.getPrefix(), s.getPadding(), s.getNextValue());
     }
 }

@@ -1,7 +1,6 @@
 package com.ims.stock.domain.model;
 
 import com.ims.common.VersionedTenantEntity;
-import com.ims.common.audit.Audited;
 import com.ims.config.hibernate.LtreeType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -15,7 +14,6 @@ import java.util.UUID;
  */
 @Entity
 @Table(name = "stock_locations")
-@Audited
 public class StockLocation extends VersionedTenantEntity {
 
     @Column(name = "name", nullable = false, length = 150)

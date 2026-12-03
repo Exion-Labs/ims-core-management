@@ -2,6 +2,9 @@ package com.ims.collaboration.application;
 
 import com.ims.collaboration.domain.model.Attachment;
 import com.ims.collaboration.infrastructure.persistence.AttachmentRepository;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.CollaborationAuditEntry;
+import com.ims.common.audit.snapshot.CollaborationSnapshots.AttachmentSnapshot;
 import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.config.tenant.TenantContext;
@@ -78,10 +81,12 @@ public class AttachmentService {
     private final EntitlementFacade EntitlementFacade;
     private final String bucketName;
     private final S3Presigner presigner;
+    private final AuditRecorder auditRecorder;
 
     public AttachmentService(
             AttachmentRepository attachmentRepository,
             EntitlementFacade EntitlementFacade,
+            AuditRecorder auditRecorder,
             @Value("${ims.storage.endpoint:http://localhost:3900}") String endpoint,
             @Value("${ims.storage.region:us-east-1}") String region,
             @Value("${ims.storage.bucket:ims-dev-files}") String bucketName,
@@ -90,6 +95,7 @@ public class AttachmentService {
     ) {
         this.attachmentRepository = attachmentRepository;
         this.EntitlementFacade = EntitlementFacade;
+        this.auditRecorder = auditRecorder;
         this.bucketName = bucketName;
         this.presigner = S3Presigner.builder()
                 .endpointOverride(URI.create(endpoint))
@@ -144,7 +150,9 @@ public class AttachmentService {
         Attachment attachment = attachmentRepository.findById(attachmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Attachment not found"));
         attachment.markReady();
-        return toView(attachmentRepository.save(attachment));
+        Attachment saved = attachmentRepository.save(attachment);
+        auditRecorder.record(CollaborationAuditEntry.createAttachment(toSnapshot(saved)));
+        return toView(saved);
     }
 
     @Transactional(readOnly = true)
@@ -188,7 +196,15 @@ public class AttachmentService {
     public void deleteAttachment(UUID attachmentId) {
         Attachment attachment = attachmentRepository.findById(attachmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Attachment not found"));
+        AttachmentSnapshot snap = toSnapshot(attachment);
         attachmentRepository.delete(attachment);
+        auditRecorder.record(CollaborationAuditEntry.deleteAttachment(snap));
+    }
+
+    private AttachmentSnapshot toSnapshot(Attachment a) {
+        return new AttachmentSnapshot(
+                a.getId(), a.getEntityType(), a.getEntityId(), a.getFileName(), a.getContentType(), a.getSizeBytes()
+        );
     }
 
     private AttachmentView toView(Attachment a) {

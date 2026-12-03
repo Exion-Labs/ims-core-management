@@ -1,9 +1,12 @@
 package com.ims.identity.application;
 
-import com.ims.common.audit.AuditService;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.IdentityAuditEntry;
+import com.ims.common.audit.snapshot.IdentitySnapshots.UserSnapshot;
 import com.ims.config.security.JwtTokenService;
 import com.ims.config.tenant.TenantContext;
 import com.ims.identity.domain.model.RefreshToken;
+import com.ims.identity.domain.model.Role;
 import com.ims.identity.domain.model.Tenant;
 import com.ims.identity.domain.model.UserAccount;
 import com.ims.identity.domain.model.UserRoleAssignment;
@@ -13,6 +16,8 @@ import com.ims.identity.infrastructure.persistence.TenantRepository;
 import com.ims.identity.infrastructure.persistence.UserAccountRepository;
 import com.ims.identity.infrastructure.persistence.UserRoleAssignmentRepository;
 import com.ims.identity.spi.TenantProvisioningPort;
+import com.ims.platform.PlatformAuditEntry;
+import com.ims.platform.PlatformAuditRecorder;
 import com.ims.shared.exception.ForbiddenException;
 import com.ims.shared.exception.ResourceNotFoundException;
 import com.ims.shared.exception.UnauthorizedException;
@@ -43,7 +48,8 @@ public class AuthenticationService {
     private final RoleRepository roleRepository;
     private final UserRoleAssignmentRepository userRoleAssignmentRepository;
     private final RefreshTokenRepository refreshTokenRepository;
-    private final AuditService auditService;
+    private final AuditRecorder auditRecorder;
+    private final PlatformAuditRecorder platformAuditRecorder;
     private final JwtTokenService jwtTokenService;
     private final PasswordEncoder passwordEncoder;
     private final TransactionTemplate transactionTemplate;
@@ -54,7 +60,8 @@ public class AuthenticationService {
             RoleRepository roleRepository,
             UserRoleAssignmentRepository userRoleAssignmentRepository,
             RefreshTokenRepository refreshTokenRepository,
-            AuditService auditService,
+            AuditRecorder auditRecorder,
+            PlatformAuditRecorder platformAuditRecorder,
             JwtTokenService jwtTokenService,
             PasswordEncoder passwordEncoder,
             TransactionTemplate transactionTemplate
@@ -64,7 +71,8 @@ public class AuthenticationService {
         this.roleRepository = roleRepository;
         this.userRoleAssignmentRepository = userRoleAssignmentRepository;
         this.refreshTokenRepository = refreshTokenRepository;
-        this.auditService = auditService;
+        this.auditRecorder = auditRecorder;
+        this.platformAuditRecorder = platformAuditRecorder;
         this.jwtTokenService = jwtTokenService;
         this.passwordEncoder = passwordEncoder;
         this.transactionTemplate = transactionTemplate;
@@ -72,26 +80,33 @@ public class AuthenticationService {
 
     public TenantProvisioningPort.AuthTokensResponse login(String email, String password) {
         String normalizedEmail = email.trim().toLowerCase(Locale.ROOT);
-        UserAccount user = userAccountRepository.findByEmailIgnoreCase(normalizedEmail)
-                .orElseThrow(() -> new UnauthorizedException("Invalid email or password."));
+        UserAccount user = userAccountRepository.findByEmailIgnoreCase(normalizedEmail).orElse(null);
+        if (user == null) {
+            platformAuditRecorder.recordInNewTransaction(PlatformAuditEntry.unknownTenantLogin(normalizedEmail));
+            throw new UnauthorizedException("Invalid email or password.");
+        }
         Tenant tenant = tenantRepository.findById(user.getTenantId())
                 .orElseThrow(() -> new UnauthorizedException("Tenant not found."));
 
         if (!Tenant.Status.ACTIVE.name().equals(tenant.getStatus())) {
+            auditRecorder.recordInNewTransactionForTenant(
+                    tenant.getId(),
+                    IdentityAuditEntry.loginRejected(user.getId(), user.getEmail(), "TENANT_SUSPENDED")
+            );
             throw new ForbiddenException("TENANT_SUSPENDED", "TENANT_SUSPENDED");
         }
         if (!UserAccount.Status.ACTIVE.name().equals(user.getStatus())) {
+            auditRecorder.recordInNewTransactionForTenant(
+                    tenant.getId(),
+                    IdentityAuditEntry.loginRejected(user.getId(), user.getEmail(), "USER_INACTIVE")
+            );
             throw new ForbiddenException("User account is not active.");
         }
 
         if (!passwordEncoder.matches(password, user.getPasswordHash())) {
-            auditService.recordInNewTransactionForTenant(
+            auditRecorder.recordInNewTransactionForTenant(
                     tenant.getId(),
-                    "UserAccount",
-                    user.getId(),
-                    "LOGIN_FAILED",
-                    Map.of("email", user.getEmail()),
-                    "Invalid password"
+                    IdentityAuditEntry.loginRejected(user.getId(), user.getEmail(), "INVALID_PASSWORD")
             );
             throw new UnauthorizedException("Invalid email or password.");
         }
@@ -100,13 +115,10 @@ public class AuthenticationService {
         user.setUpdatedAt(Instant.now());
         userAccountRepository.save(user);
 
-        auditService.recordInNewTransactionForTenant(
+        UserSnapshot snap = toUserSnapshot(user, tenant.getId());
+        auditRecorder.recordInNewTransactionForTenant(
                 tenant.getId(),
-                "UserAccount",
-                user.getId(),
-                "LOGIN",
-                Map.of("email", user.getEmail()),
-                null
+                IdentityAuditEntry.loginSuccess(snap)
         );
 
         return issueTokensForUser(user, tenant);
@@ -151,13 +163,12 @@ public class AuthenticationService {
         refreshTokenRepository.findByTokenHash(hash).ifPresent(rt -> {
             rt.setRevoked(true);
             refreshTokenRepository.save(rt);
-            auditService.recordInNewTransactionForTenant(
+            String actorEmail = userAccountRepository.findById(rt.getUserId())
+                    .map(UserAccount::getEmail)
+                    .orElse(null);
+            auditRecorder.recordInNewTransactionForTenant(
                     rt.getTenantId(),
-                    "UserAccount",
-                    rt.getUserId(),
-                    "LOGOUT",
-                    Map.of(),
-                    null
+                    IdentityAuditEntry.logout(rt.getUserId(), actorEmail)
             );
         });
     }
@@ -168,6 +179,7 @@ public class AuthenticationService {
         Tenant tenant = tenantRepository.findById(user.getTenantId())
                 .orElseThrow(() -> new ResourceNotFoundException("Tenant not found."));
 
+        UserSnapshot beforeSnap = toUserSnapshot(user, tenant.getId());
         user.setFullName(fullName.trim());
         user.setPasswordHash(passwordEncoder.encode(password));
         user.setStatus(UserAccount.Status.ACTIVE.name());
@@ -175,6 +187,12 @@ public class AuthenticationService {
         user.setLastLoginAt(Instant.now());
         user.setUpdatedAt(Instant.now());
         userAccountRepository.save(user);
+
+        UserSnapshot afterSnap = toUserSnapshot(user, tenant.getId());
+        auditRecorder.recordInNewTransactionForTenant(
+                tenant.getId(),
+                IdentityAuditEntry.acceptInvite(beforeSnap, afterSnap)
+        );
 
         return issueTokensForUser(user, tenant);
     }
@@ -190,6 +208,10 @@ public class AuthenticationService {
         user.setResetToken(token);
         user.setResetExpiresAt(Instant.now().plus(Duration.ofHours(1)));
         userAccountRepository.save(user);
+        auditRecorder.recordInNewTransactionForTenant(
+                user.getTenantId(),
+                IdentityAuditEntry.requestPasswordReset(user.getId(), user.getEmail())
+        );
         return token;
     }
 
@@ -206,14 +228,23 @@ public class AuthenticationService {
         user.setUpdatedAt(Instant.now());
         userAccountRepository.save(user);
 
-        auditService.recordInNewTransactionForTenant(
+        UserSnapshot snap = toUserSnapshot(user, user.getTenantId());
+        auditRecorder.recordInNewTransactionForTenant(
                 user.getTenantId(),
-                "UserAccount",
-                user.getId(),
-                "PASSWORD_RESET",
-                Map.of("email", user.getEmail()),
-                null
+                IdentityAuditEntry.resetPassword(snap)
         );
+    }
+
+    private UserSnapshot toUserSnapshot(UserAccount user, UUID tenantId) {
+        List<String> roleNames = TenantContext.callUncheckedAs(tenantId, () -> {
+            List<UserRoleAssignment> assignments = userRoleAssignmentRepository.findByUserId(user.getId());
+            return assignments.stream()
+                    .map(a -> roleRepository.findById(a.getRoleId()).map(Role::getName).orElse(null))
+                    .filter(java.util.Objects::nonNull)
+                    .sorted()
+                    .toList();
+        });
+        return new UserSnapshot(user.getId(), user.getEmail(), user.getFullName(), user.getStatus(), roleNames);
     }
 
     public Set<String> resolveEffectivePermissions(UUID tenantId, UUID userId) {

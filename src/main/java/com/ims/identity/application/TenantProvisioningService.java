@@ -1,6 +1,12 @@
 package com.ims.identity.application;
 
+import com.ims.common.audit.ActorType;
 import com.ims.common.audit.AuditContext;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.AuditSource;
+import com.ims.common.audit.IdentityAuditEntry;
+import com.ims.common.audit.snapshot.IdentitySnapshots.OrganizationSnapshot;
+import com.ims.common.audit.snapshot.IdentitySnapshots.UserSnapshot;
 import com.ims.common.events.TenantRegisteredEvent;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
@@ -46,6 +52,7 @@ public class TenantProvisioningService implements TenantProvisioningPort {
     private final PasswordEncoder passwordEncoder;
     private final TransactionTemplate transactionTemplate;
     private final List<TenantBootstrapContributor> bootstrapContributors;
+    private final AuditRecorder auditRecorder;
     private final boolean publicSignupEnabled;
 
     public TenantProvisioningService(
@@ -61,6 +68,7 @@ public class TenantProvisioningService implements TenantProvisioningPort {
             PasswordEncoder passwordEncoder,
             TransactionTemplate transactionTemplate,
             List<TenantBootstrapContributor> bootstrapContributors,
+            AuditRecorder auditRecorder,
             @Value("${ims.signup.enabled:true}") boolean publicSignupEnabled
     ) {
         this.tenantRepository = tenantRepository;
@@ -75,6 +83,7 @@ public class TenantProvisioningService implements TenantProvisioningPort {
         this.passwordEncoder = passwordEncoder;
         this.transactionTemplate = transactionTemplate;
         this.bootstrapContributors = bootstrapContributors;
+        this.auditRecorder = auditRecorder;
         this.publicSignupEnabled = publicSignupEnabled;
     }
 
@@ -114,7 +123,7 @@ public class TenantProvisioningService implements TenantProvisioningPort {
 
         TenantContext.runAs(savedTenant.getId(), () -> {
             AuditContext.Snapshot adminAudit = new AuditContext.Snapshot(
-                    AuditContext.ActorType.USER, savedAdmin.getId(), savedAdmin.getEmail(), null, UUID.randomUUID().toString(), null
+                    ActorType.USER, savedAdmin.getId(), savedAdmin.getEmail(), null, UUID.randomUUID().toString(), null, null, AuditSource.PUBLIC_AUTH, null
             );
             AuditContext.runWith(adminAudit, () -> transactionTemplate.executeWithoutResult(status -> {
                 Role adminRole = new Role();
@@ -160,6 +169,15 @@ public class TenantProvisioningService implements TenantProvisioningPort {
                 outboxWriter.enqueue(new TenantRegisteredEvent(
                         savedTenant.getId(), savedTenant.getSlug(), assignedPlanCode, Instant.now()
                 ));
+
+                auditRecorder.record(IdentityAuditEntry.createOrganization(new OrganizationSnapshot(
+                        savedTenant.getId(), savedTenant.getName(), savedTenant.getSlug(), savedTenant.getStatus(),
+                        savedTenant.getBaseCurrency(), savedTenant.getTimezone(), savedTenant.getLogoUrl()
+                )));
+                auditRecorder.record(IdentityAuditEntry.createAdminUser(new UserSnapshot(
+                        savedAdmin.getId(), savedAdmin.getEmail(), savedAdmin.getFullName(),
+                        savedAdmin.getStatus(), List.of("Administrator")
+                )));
             }));
         });
 

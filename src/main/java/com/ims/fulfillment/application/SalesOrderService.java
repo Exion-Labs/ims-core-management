@@ -1,7 +1,15 @@
 package com.ims.fulfillment.application;
 
 import com.ims.catalog.spi.CatalogReadPort;
-import com.ims.common.audit.AuditService;
+import com.ims.common.audit.AuditAction;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.FulfillmentAuditEntry;
+import com.ims.common.audit.snapshot.FulfillmentSnapshots.CustomerReceiptSnapshot;
+import com.ims.common.audit.snapshot.FulfillmentSnapshots.ReceiptAllocationSnapshot;
+import com.ims.common.audit.snapshot.FulfillmentSnapshots.SalesOrderSnapshot;
+import com.ims.common.audit.snapshot.FulfillmentSnapshots.SoLineSnapshot;
+import com.ims.common.audit.snapshot.FulfillmentSnapshots.SoPaymentSnapshot;
+import com.ims.common.audit.snapshot.FulfillmentSnapshots.SoShipmentSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.entitlement.spi.Feature;
@@ -451,7 +459,7 @@ public class SalesOrderService {
     private final StockReadPort stockReadPort;
     private final StockOperationsPort stockOperationsPort;
     private final ReferenceSequenceService sequenceService;
-    private final AuditService auditService;
+    private final AuditRecorder auditRecorder;
     private final OutboxWriter outboxWriter;
 
     public SalesOrderService(
@@ -469,7 +477,7 @@ public class SalesOrderService {
             StockReadPort stockReadPort,
             StockOperationsPort stockOperationsPort,
             ReferenceSequenceService sequenceService,
-            AuditService auditService,
+            AuditRecorder auditRecorder,
             OutboxWriter outboxWriter
     ) {
         this.salesOrderRepository = salesOrderRepository;
@@ -486,7 +494,7 @@ public class SalesOrderService {
         this.stockReadPort = stockReadPort;
         this.stockOperationsPort = stockOperationsPort;
         this.sequenceService = sequenceService;
-        this.auditService = auditService;
+        this.auditRecorder = auditRecorder;
         this.outboxWriter = outboxWriter;
     }
 
@@ -609,9 +617,10 @@ public class SalesOrderService {
         so.setDueDate(resolvedTerms.dueDate());
         so.setNotes(cmd.notes());
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
-        auditService.record("SalesOrder", saved.getId(), "CREATE", Map.of("reference", saved.getReference()), null);
+        SalesOrderView createdView = toView(saved, true);
+        auditRecorder.record(FulfillmentAuditEntry.createSo(toSoSnapshot(createdView)));
         outboxWriter.enqueue("sales_order.created", "SalesOrder", saved.getId(), Map.of("reference", saved.getReference()));
-        return toView(saved, true);
+        return createdView;
     }
 
     @Transactional
@@ -620,6 +629,7 @@ public class SalesOrderService {
         if ("CANCELLED".equals(so.getStatus())) {
             throw new ConflictException("Cannot update payment terms on a cancelled sales order");
         }
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         LocalDate anchor = so.getOrderDate() != null ? so.getOrderDate() : LocalDate.now();
         PaymentTermsUtils.ResolvedTerms resolved = PaymentTermsUtils.resolveTermsAndDueDate(
                 cmd.paymentTerms(),
@@ -630,9 +640,9 @@ public class SalesOrderService {
         so.setPaymentTerms(resolved.terms().name());
         so.setDueDate(resolved.dueDate());
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
-        auditService.record("SalesOrder", saved.getId(), "PAYMENT_TERMS_UPDATE",
-                Map.of("paymentTerms", saved.getPaymentTerms(), "dueDate", saved.getDueDate().toString()), null);
-        return toView(saved, true);
+        SalesOrderView view = toView(saved, true);
+        auditRecorder.record(FulfillmentAuditEntry.editSo(before, toSoSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -648,6 +658,7 @@ public class SalesOrderService {
         if (!part.salable()) {
             throw new BusinessRuleException("Part is not marked as salable");
         }
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         BigDecimal discountPct = OrderDiscountCalculator.normalizeDiscountPercent(cmd.discountPercent());
         SalesOrderLineItem line = new SalesOrderLineItem();
         line.setSalesOrderId(so.getId());
@@ -662,7 +673,9 @@ public class SalesOrderService {
         line.setNotes(cmd.notes());
         lineItemRepository.saveAndFlush(line);
         refreshAndSavePaymentStatus(so);
-        return toView(so, true);
+        SalesOrderView view = toView(so, true);
+        auditRecorder.record(FulfillmentAuditEntry.editSo(before, toSoSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -687,6 +700,7 @@ public class SalesOrderService {
                     "Cannot reduce quantity below already allocated/shipped amount (" + minAllowed + ")"
             );
         }
+        SalesOrderSnapshot beforeLineEdit = toSoSnapshot(toView(so, true));
         line.setQuantity(cmd.quantity());
         line.setSalePrice(cmd.salePrice());
         line.setDiscountPercent(OrderDiscountCalculator.normalizeDiscountPercent(cmd.discountPercent()));
@@ -706,7 +720,9 @@ public class SalesOrderService {
         BigDecimal newTotal = breakdown.netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
         assertTotalCoversSettled(so.getId(), newTotal);
         refreshAndSavePaymentStatus(so, allLines, newTotal);
-        return toView(so, true);
+        SalesOrderView view = toView(so, true);
+        auditRecorder.record(FulfillmentAuditEntry.editSo(beforeLineEdit, toSoSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -720,6 +736,7 @@ public class SalesOrderService {
         if (anyShipped) {
             throw new ConflictException("Cannot change order discount after items have been shipped");
         }
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
 
         OrderDiscountCalculator.NormalizedHeaderDiscount header =
                 OrderDiscountCalculator.normalizeHeaderDiscount(cmd.discountType(), cmd.discountValue());
@@ -737,19 +754,14 @@ public class SalesOrderService {
         BigDecimal newTotal = breakdown.netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
         assertTotalCoversSettled(so.getId(), newTotal);
 
-        String oldType = so.getDiscountType();
-        BigDecimal oldVal = so.getDiscountValue();
         so.setDiscountType(header.type().name());
         so.setDiscountValue(header.value());
         so.setPaymentStatus(PaymentTermsUtils.computePaymentStatus(
                 so.getStatus(), !allLines.isEmpty(), newTotal, computeNetSettled(so.getId())));
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
-        auditService.record("SalesOrder", saved.getId(), "DISCOUNT_UPDATE",
-                Map.of(
-                        "discountType", Map.of("from", oldType, "to", saved.getDiscountType()),
-                        "discountValue", Map.of("from", oldVal, "to", saved.getDiscountValue())
-                ), null);
-        return toView(saved, true);
+        SalesOrderView view = toView(saved, true);
+        auditRecorder.record(FulfillmentAuditEntry.editSo(before, toSoSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -769,6 +781,7 @@ public class SalesOrderService {
         if (hasAllocations) {
             throw new BusinessRuleException("Cannot delete a line with allocated stock; deallocate stock first");
         }
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         List<SalesOrderLineItem> remainingLines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId()).stream()
                 .filter(l -> !l.getId().equals(line.getId()))
                 .toList();
@@ -778,7 +791,9 @@ public class SalesOrderService {
         lineItemRepository.delete(line);
         lineItemRepository.flush();
         refreshAndSavePaymentStatus(so, remainingLines, newTotal);
-        return toView(so, true);
+        SalesOrderView view = toView(so, true);
+        auditRecorder.record(FulfillmentAuditEntry.editSo(before, toSoSnapshot(view)));
+        return view;
     }
 
     @Transactional
@@ -795,10 +810,16 @@ public class SalesOrderService {
         if (alloc.isShipped()) {
             throw new BusinessRuleException("Cannot deallocate an already shipped allocation");
         }
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         stockOperationsPort.adjustAllocatedToSalesDelta(line.getPartId(), alloc.getQuantity().negate());
         allocationRepository.delete(alloc);
         allocationRepository.flush();
-        return toView(so, true);
+        SalesOrderView view = toView(so, true);
+        auditRecorder.record(FulfillmentAuditEntry.soAction(
+                AuditAction.DEALLOCATE_STOCK, before, toSoSnapshot(view), null, null,
+                Map.of("stockItemId", alloc.getStockItemId().toString(), "quantity", alloc.getQuantity())
+        ));
+        return view;
     }
 
     @Transactional
@@ -812,10 +833,12 @@ public class SalesOrderService {
             throw new BusinessRuleException("Cannot issue a sales order with no line items");
         }
         enforceCreditHoldIfUnpaid(so, lines, "issuing order");
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         so.setStatus("IN_PROGRESS");
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
-        auditService.record("SalesOrder", saved.getId(), "STATUS_CHANGE", Map.of("from", "PENDING", "to", "IN_PROGRESS"), null);
-        return toView(saved, true);
+        SalesOrderView view = toView(saved, true);
+        auditRecorder.record(FulfillmentAuditEntry.soAction(AuditAction.ISSUE, before, toSoSnapshot(view), null, null, Map.of()));
+        return view;
     }
 
     @Transactional
@@ -824,6 +847,7 @@ public class SalesOrderService {
         if ("CANCELLED".equals(so.getStatus()) || "SHIPPED".equals(so.getStatus())) {
             throw new BusinessRuleException("Cannot create shipment for order in status " + so.getStatus());
         }
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         List<SalesOrderShipment> existing = shipmentRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
         String ref = cmd != null && cmd.reference() != null && !cmd.reference().isBlank()
                 ? cmd.reference().trim()
@@ -837,6 +861,10 @@ public class SalesOrderService {
             shipment.setNotes(cmd.notes());
         }
         SalesOrderShipment saved = shipmentRepository.saveAndFlush(shipment);
+        auditRecorder.record(FulfillmentAuditEntry.soAction(
+                AuditAction.CREATE_SHIPMENT, before, toSoSnapshot(toView(so, true)), null, saved.getReference(),
+                Map.of("shipmentReference", saved.getReference())
+        ));
         return toShipmentView(saved);
     }
 
@@ -877,6 +905,7 @@ public class SalesOrderService {
             );
         }
 
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         SalesOrderAllocation alloc = new SalesOrderAllocation();
         alloc.setLineItemId(line.getId());
         alloc.setShipmentId(cmd.shipmentId());
@@ -886,6 +915,10 @@ public class SalesOrderService {
         SalesOrderAllocation saved = allocationRepository.saveAndFlush(alloc);
 
         stockOperationsPort.adjustAllocatedToSalesDelta(line.getPartId(), cmd.quantity());
+        auditRecorder.record(FulfillmentAuditEntry.soAction(
+                AuditAction.ALLOCATE_STOCK, before, toSoSnapshot(toView(so, true)), null, null,
+                Map.of("stockItemId", item.id().toString(), "quantity", cmd.quantity())
+        ));
         return toAllocationView(saved, item);
     }
 
@@ -898,6 +931,7 @@ public class SalesOrderService {
         if (shipment.getShipmentDate() != null) {
             throw new BusinessRuleException("Shipment already completed");
         }
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
 
         List<SalesOrderLineItem> allLinesBeforeShip = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
         enforceCreditHoldIfUnpaid(so, allLinesBeforeShip, "completing shipment");
@@ -944,12 +978,16 @@ public class SalesOrderService {
         }
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
 
-        auditService.record("SalesOrder", saved.getId(), "STATUS_CHANGE", Map.of("shipment", shipment.getReference(), "status", "SHIPPED"), null);
+        SalesOrderView view = toView(saved, true);
+        auditRecorder.record(FulfillmentAuditEntry.soAction(
+                AuditAction.COMPLETE_SHIPMENT, before, toSoSnapshot(view), null, shipment.getReference(),
+                Map.of("shipmentReference", shipment.getReference())
+        ));
         outboxWriter.enqueue("sales_order.shipped", "SalesOrder", saved.getId(), Map.of(
                 "reference", saved.getReference(),
                 "shipmentReference", shipment.getReference()
         ));
-        return toView(saved, true);
+        return view;
     }
 
     @Transactional
@@ -962,6 +1000,7 @@ public class SalesOrderService {
         if (netSettled.compareTo(BigDecimal.ZERO) > 0) {
             throw new BusinessRuleException("Cannot cancel sales order with active payments or return offsets (" + netSettled + "); void them first");
         }
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
         for (SalesOrderLineItem line : lines) {
             List<SalesOrderAllocation> allocs = allocationRepository.findByLineItemIdOrderByCreatedAtAsc(line.getId());
@@ -975,8 +1014,9 @@ public class SalesOrderService {
         so.setStatus("CANCELLED");
         so.setPaymentStatus("UNPAID");
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
-        auditService.record("SalesOrder", saved.getId(), "STATUS_CHANGE", Map.of("status", "CANCELLED"), null);
-        return toView(saved, true);
+        SalesOrderView view = toView(saved, true);
+        auditRecorder.record(FulfillmentAuditEntry.soAction(AuditAction.CANCEL, before, toSoSnapshot(view), null, null, Map.of()));
+        return view;
     }
 
     // =========================================================================
@@ -989,6 +1029,7 @@ public class SalesOrderService {
         if ("CANCELLED".equals(so.getStatus())) {
             throw new ConflictException("Cannot record payment on a cancelled sales order");
         }
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         String method = cmd.paymentMethod() != null && !cmd.paymentMethod().isBlank()
                 ? cmd.paymentMethod().trim().toUpperCase(Locale.ROOT)
                 : "CASH";
@@ -1030,11 +1071,14 @@ public class SalesOrderService {
         }
 
         refreshAndSavePaymentStatus(so, lines, totalAmount);
-        auditService.record("SalesOrder", so.getId(), "PAYMENT_RECORDED",
-                Map.of("method", method, "amount", amount.toPlainString(), "paymentStatus", so.getPaymentStatus()), null);
+        SalesOrderView view = toView(so, true);
+        auditRecorder.record(FulfillmentAuditEntry.soAction(
+                AuditAction.RECORD_PAYMENT, before, toSoSnapshot(view), null, null,
+                Map.of("method", method, "amount", amount.toPlainString(), "paymentStatus", so.getPaymentStatus())
+        ));
         outboxWriter.enqueue("sales_order.payment_recorded", "SalesOrder", so.getId(),
                 Map.of("reference", so.getReference(), "method", method, "amount", amount.toPlainString()));
-        return toView(so, true);
+        return view;
     }
 
     @Transactional
@@ -1045,6 +1089,7 @@ public class SalesOrderService {
         if (payment.isVoided()) {
             throw new ConflictException("Payment is already voided");
         }
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
 
         String reason = cmd != null && cmd.reason() != null && !cmd.reason().isBlank() ? cmd.reason().trim() : null;
         Instant now = Instant.now();
@@ -1097,9 +1142,12 @@ public class SalesOrderService {
         paymentRepository.saveAndFlush(payment);
 
         refreshAndSavePaymentStatus(so);
-        auditService.record("SalesOrder", so.getId(), "PAYMENT_VOIDED",
-                Map.of("paymentId", payment.getId().toString(), "amount", payment.getAmount().toPlainString()), null);
-        return toView(so, true);
+        SalesOrderView view = toView(so, true);
+        auditRecorder.record(FulfillmentAuditEntry.soAction(
+                AuditAction.VOID_PAYMENT, before, toSoSnapshot(view), reason, null,
+                Map.of("paymentId", payment.getId().toString(), "amount", payment.getAmount().toPlainString())
+        ));
+        return view;
     }
 
     // =========================================================================
@@ -1136,6 +1184,8 @@ public class SalesOrderService {
 
         BigDecimal remainingToApply = totalAmount;
         List<SalesOrderPayment> createdPayments = new ArrayList<>();
+        Map<UUID, SalesOrderSnapshot> beforeSoSnapshots = new LinkedHashMap<>();
+        List<SalesOrder> touchedSos = new ArrayList<>();
 
         if (cmd.allocations() == null || cmd.allocations().isEmpty()) {
             List<SalesOrder> candidates = salesOrderRepository.findOpenByCustomerId(customer.id(), currency);
@@ -1179,11 +1229,13 @@ public class SalesOrderService {
                     BigDecimal soBalanceDue = soTotal.subtract(soSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
                     if (soBalanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
 
+                    beforeSoSnapshots.put(so.getId(), toSoSnapshot(toView(so, true)));
                     BigDecimal allocAmt = remainingToApply.min(soBalanceDue).setScale(4, RoundingMode.HALF_UP);
                     SalesOrderPayment sop = createReceiptAllocationPayment(so, receipt, allocAmt, method, receivedAt, cmd.notes());
                     createdPayments.add(sop);
                     remainingToApply = remainingToApply.subtract(allocAmt).setScale(4, RoundingMode.HALF_UP);
                     refreshAndSavePaymentStatus(so, lines, soTotal);
+                    touchedSos.add(so);
                 }
             }
         } else {
@@ -1227,22 +1279,36 @@ public class SalesOrderService {
                     throw new BusinessRuleException("Allocation (" + entry.getValue() + ") for " + so.getReference() + " exceeds balance due (" + soBalanceDue + ")");
                 }
 
+                beforeSoSnapshots.put(so.getId(), toSoSnapshot(toView(so, true)));
                 SalesOrderPayment sop = createReceiptAllocationPayment(so, receipt, entry.getValue(), method, receivedAt, cmd.notes());
                 createdPayments.add(sop);
                 remainingToApply = remainingToApply.subtract(entry.getValue()).setScale(4, RoundingMode.HALF_UP);
                 refreshAndSavePaymentStatus(so, lines, soTotal);
+                touchedSos.add(so);
             }
         }
 
         receipt.setUnappliedAmount(remainingToApply);
         receipt = receiptRepository.saveAndFlush(receipt);
 
-        auditService.record("CustomerPaymentReceipt", receipt.getId(), "CREATE",
-                Map.of("receiptNumber", receipt.getReceiptNumber(), "amount", receipt.getAmount().toPlainString(),
-                        "unappliedAmount", receipt.getUnappliedAmount().toPlainString()), null);
+        CustomerPaymentReceiptView receiptView = toReceiptView(receipt, customer.name(), createdPayments);
+        auditRecorder.record(FulfillmentAuditEntry.createReceipt(
+                toReceiptSnapshot(receiptView),
+                Map.of("allocatedOrderCount", touchedSos.size(), "unappliedAmount", receipt.getUnappliedAmount().toPlainString())
+        ));
+        for (SalesOrder touched : touchedSos) {
+            auditRecorder.record(FulfillmentAuditEntry.soAction(
+                    AuditAction.ALLOCATE_RECEIPT_PAYMENT,
+                    beforeSoSnapshots.get(touched.getId()),
+                    toSoSnapshot(toView(touched, true)),
+                    null,
+                    receipt.getReceiptNumber(),
+                    Map.of("receiptNumber", receipt.getReceiptNumber())
+            ));
+        }
         outboxWriter.enqueue("customer_payment_receipt.created", "CustomerPaymentReceipt", receipt.getId(),
                 Map.of("receiptNumber", receipt.getReceiptNumber(), "customerId", customer.id().toString()));
-        return toReceiptView(receipt, customer.name(), createdPayments);
+        return receiptView;
     }
 
     @Transactional(readOnly = true)
@@ -1352,6 +1418,16 @@ public class SalesOrderService {
             }
         }
 
+        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(receipt.getCustomerId());
+        CustomerReceiptSnapshot beforeReceiptSnap = toReceiptSnapshot(toReceiptView(receipt, customer.name(), linkedPayments));
+        Map<UUID, SalesOrderSnapshot> beforeSoSnapshots = new LinkedHashMap<>();
+        for (UUID soId : currentAffectedSoIds) {
+            SalesOrder so = lockedSos.get(soId);
+            if (so != null) {
+                beforeSoSnapshots.put(soId, toSoSnapshot(toView(so, true)));
+            }
+        }
+
         for (SalesOrderPayment p : activeAllocations) {
             p.setVoided(true);
             p.setVoidedAt(now);
@@ -1372,10 +1448,55 @@ public class SalesOrderService {
         receipt.setUnappliedAmount(BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP));
         receipt = receiptRepository.saveAndFlush(receipt);
 
-        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(receipt.getCustomerId());
-        auditService.record("CustomerPaymentReceipt", receipt.getId(), "VOID",
-                Map.of("receiptNumber", receipt.getReceiptNumber(), "affectedOrders", currentAffectedSoIds.size()), null);
-        return toReceiptView(receipt, customer.name(), linkedPayments);
+        CustomerPaymentReceiptView afterReceiptView = toReceiptView(receipt, customer.name(), linkedPayments);
+        auditRecorder.record(FulfillmentAuditEntry.voidReceipt(
+                beforeReceiptSnap, toReceiptSnapshot(afterReceiptView), reason
+        ));
+        for (UUID soId : currentAffectedSoIds) {
+            SalesOrder so = lockedSos.get(soId);
+            if (so != null) {
+                auditRecorder.record(FulfillmentAuditEntry.soAction(
+                        AuditAction.VOID_PAYMENT,
+                        beforeSoSnapshots.get(soId),
+                        toSoSnapshot(toView(so, true)),
+                        reason,
+                        receipt.getReceiptNumber(),
+                        Map.of("receiptNumber", receipt.getReceiptNumber())
+                ));
+            }
+        }
+        return afterReceiptView;
+    }
+
+    private SalesOrderSnapshot toSoSnapshot(SalesOrderView v) {
+        List<SoLineSnapshot> lineSnaps = v.lines() != null ? v.lines().stream().map(l -> new SoLineSnapshot(
+                l.id(), l.partId(), l.partIpn(), l.quantity(), l.shipped(), l.allocated(),
+                l.salePrice(), l.discountPercent(), l.lineTotal(), l.reference()
+        )).toList() : List.of();
+        List<SoShipmentSnapshot> shipSnaps = v.shipments() != null ? v.shipments().stream().map(s -> new SoShipmentSnapshot(
+                s.id(), s.reference(), s.trackingNumber(), s.invoiceNumber(), s.carrier(), s.shipmentDate(), s.shipped()
+        )).toList() : List.of();
+        List<SoPaymentSnapshot> paySnaps = v.payments() != null ? v.payments().stream().map(p -> new SoPaymentSnapshot(
+                p.id(), p.amount(), p.currency(), p.paymentMethod(), p.receiptNumber(),
+                p.reference(), p.paidAt(), p.voided(), p.voidReason()
+        )).toList() : List.of();
+        return new SalesOrderSnapshot(
+                v.id(), v.reference(), v.customerId(), v.customerName(), v.status(), v.currency(),
+                v.paymentTerms(), v.orderDate(), v.targetDate(), v.dueDate(), v.discountType(),
+                v.discountValue(), v.subtotal(), v.totalAmount(), v.paidAmount(), v.balanceDue(),
+                v.paymentStatus(), v.customerReference(), v.notes(), lineSnaps, shipSnaps, paySnaps
+        );
+    }
+
+    private CustomerReceiptSnapshot toReceiptSnapshot(CustomerPaymentReceiptView v) {
+        List<ReceiptAllocationSnapshot> allocSnaps = v.allocations() != null ? v.allocations().stream().map(a -> new ReceiptAllocationSnapshot(
+                a.salesOrderPaymentId(), a.salesOrderId(), a.salesOrderReference(), a.amount(), a.voided()
+        )).toList() : List.of();
+        return new CustomerReceiptSnapshot(
+                v.id(), v.receiptNumber(), v.customerId(), v.customerName(), v.amount(),
+                v.unappliedAmount(), v.currency(), v.paymentMethod(), v.reference(),
+                v.receivedAt(), v.notes(), v.voided(), v.voidReason(), allocSnaps
+        );
     }
 
     // =========================================================================

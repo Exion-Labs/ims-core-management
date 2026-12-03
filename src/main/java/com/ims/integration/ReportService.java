@@ -4,6 +4,9 @@ import com.github.jknack.handlebars.Context;
 import com.github.jknack.handlebars.Handlebars;
 import com.github.jknack.handlebars.Template;
 import com.github.jknack.handlebars.context.MapValueResolver;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.CollaborationAuditEntry;
+import com.ims.common.audit.snapshot.CollaborationSnapshots.ReportTemplateSnapshot;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.integration.spi.ReportDataProvider;
@@ -45,12 +48,15 @@ public class ReportService {
     private final ReportTemplateRepository templateRepository;
     private final Map<String, ReportDataProvider> dataProviders;
     private final Handlebars handlebars;
+    private final AuditRecorder auditRecorder;
 
     public ReportService(
             ReportTemplateRepository templateRepository,
-            List<ReportDataProvider> providers
+            List<ReportDataProvider> providers,
+            AuditRecorder auditRecorder
     ) {
         this.templateRepository = templateRepository;
+        this.auditRecorder = auditRecorder;
         this.dataProviders = new HashMap<>();
         for (ReportDataProvider provider : providers) {
             this.dataProviders.put(provider.entityType(), provider);
@@ -77,6 +83,7 @@ public class ReportService {
         tpl.setTemplateHtml(cmd.templateHtml());
         tpl.setPageSize(cmd.pageSize() != null && !cmd.pageSize().isBlank() ? cmd.pageSize().trim().toUpperCase(Locale.ROOT) : "A4");
         ReportTemplate saved = templateRepository.saveAndFlush(tpl);
+        auditRecorder.record(CollaborationAuditEntry.createReportTemplate(toSnapshot(saved)));
         return toView(saved);
     }
 
@@ -84,7 +91,13 @@ public class ReportService {
     public void deleteTemplate(UUID id) {
         ReportTemplate tpl = templateRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Report template not found"));
+        ReportTemplateSnapshot snap = toSnapshot(tpl);
         templateRepository.delete(tpl);
+        auditRecorder.record(CollaborationAuditEntry.deleteReportTemplate(snap));
+    }
+
+    private ReportTemplateSnapshot toSnapshot(ReportTemplate t) {
+        return new ReportTemplateSnapshot(t.getId(), t.getName(), t.getEntityType(), t.getPageSize(), t.isEnabled());
     }
 
     @Transactional(readOnly = true)

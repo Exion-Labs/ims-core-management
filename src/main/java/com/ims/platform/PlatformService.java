@@ -1,8 +1,12 @@
 package com.ims.platform;
 
 import com.ims.catalog.spi.CatalogReadPort;
+import com.ims.common.audit.ActorType;
 import com.ims.common.audit.AuditContext;
-import com.ims.common.audit.AuditService;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.AuditSource;
+import com.ims.common.audit.IdentityAuditEntry;
+import com.ims.common.audit.snapshot.IdentitySnapshots.SupportSessionSnapshot;
 import com.ims.entitlement.spi.EntitlementAdminPort;
 import com.ims.common.outbox.OutboxEvent;
 import com.ims.common.outbox.OutboxEventRepository;
@@ -63,10 +67,11 @@ public class PlatformService implements ApplicationRunner {
     private final TenantUsageSnapshotRepository usageSnapshotRepository;
     private final SupportSessionRepository supportSessionRepository;
     private final PlatformAuditLogRepository platformAuditLogRepository;
+    private final PlatformAuditRecorder platformAuditRecorder;
     private final TenantReadPort tenantReadPort;
     private final EntitlementAdminPort entitlementAdminPort;
     private final OutboxEventRepository outboxEventRepository;
-    private final AuditService auditService;
+    private final AuditRecorder auditRecorder;
     private final CatalogReadPort catalogReadPort;
     private final StockReadPort stockReadPort;
     private final JwtTokenService jwtTokenService;
@@ -78,10 +83,11 @@ public class PlatformService implements ApplicationRunner {
             TenantUsageSnapshotRepository usageSnapshotRepository,
             SupportSessionRepository supportSessionRepository,
             PlatformAuditLogRepository platformAuditLogRepository,
+            PlatformAuditRecorder platformAuditRecorder,
             TenantReadPort tenantReadPort,
             EntitlementAdminPort entitlementAdminPort,
             OutboxEventRepository outboxEventRepository,
-            AuditService auditService,
+            AuditRecorder auditRecorder,
             CatalogReadPort catalogReadPort,
             StockReadPort stockReadPort,
             JwtTokenService jwtTokenService,
@@ -92,10 +98,11 @@ public class PlatformService implements ApplicationRunner {
         this.usageSnapshotRepository = usageSnapshotRepository;
         this.supportSessionRepository = supportSessionRepository;
         this.platformAuditLogRepository = platformAuditLogRepository;
+        this.platformAuditRecorder = platformAuditRecorder;
         this.tenantReadPort = tenantReadPort;
         this.entitlementAdminPort = entitlementAdminPort;
         this.outboxEventRepository = outboxEventRepository;
-        this.auditService = auditService;
+        this.auditRecorder = auditRecorder;
         this.catalogReadPort = catalogReadPort;
         this.stockReadPort = stockReadPort;
         this.jwtTokenService = jwtTokenService;
@@ -119,12 +126,25 @@ public class PlatformService implements ApplicationRunner {
 
     @Transactional(readOnly = true)
     public PlatformLoginResponse login(String email, String password) {
-        PlatformUser user = platformUserRepository.findByEmailIgnoreCase(email)
+        String normalizedEmail = email != null ? email.trim() : "";
+        PlatformUser user = platformUserRepository.findByEmailIgnoreCase(normalizedEmail)
                 .filter(PlatformUser::isActive)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials"));
-        if (!passwordEncoder.matches(password, user.getPasswordHash())) {
+                .orElse(null);
+        if (user == null) {
+            platformAuditRecorder.recordInNewTransaction(
+                    PlatformAuditEntry.operatorLoginRejected(null, normalizedEmail, "UNKNOWN_OR_INACTIVE_OPERATOR")
+            );
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials");
         }
+        if (!passwordEncoder.matches(password, user.getPasswordHash())) {
+            platformAuditRecorder.recordInNewTransaction(
+                    PlatformAuditEntry.operatorLoginRejected(user.getId(), user.getEmail(), "INVALID_PASSWORD")
+            );
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials");
+        }
+        platformAuditRecorder.recordInNewTransaction(
+                PlatformAuditEntry.operatorLoginSuccess(user.getId(), user.getEmail(), user.getRole())
+        );
         String token = jwtTokenService.createPlatformAccessToken(user.getId(), user.getEmail(), user.getFullName(), user.getRole());
         return new PlatformLoginResponse(token, new PlatformUserView(user.getId(), user.getEmail(), user.getFullName(), user.getRole(), user.isActive()));
     }
@@ -170,18 +190,13 @@ public class PlatformService implements ApplicationRunner {
         );
     }
 
+    @Transactional
     public TenantSummaryView createTenant(
             JwtTokenService.PlatformUserPrincipal actor,
             TenantProvisioningPort.ProvisionTenantCommand cmd
     ) {
         TenantProvisioningPort.AuthTokensResponse tokens = tenantProvisioningPort.registerTenant(cmd, true);
-        recordPlatformAudit(
-                actor,
-                "TENANT_CREATED",
-                "Tenant",
-                tokens.tenantId(),
-                Map.of("slug", tokens.tenantSlug(), "adminEmail", tokens.email())
-        );
+        platformAuditRecorder.record(PlatformAuditEntry.tenantCreated(actor, tokens.tenantId(), tokens.tenantSlug(), tokens.email()));
         return getTenantSummary(tokens.tenantId());
     }
 
@@ -191,16 +206,16 @@ public class PlatformService implements ApplicationRunner {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Tenant not found"));
         String prev = existing.status();
         TenantReadPort.TenantSummary updated = tenantReadPort.updateStatus(tenantId, status);
-        recordPlatformAudit(actor, "TENANT_STATUS_CHANGE", "Tenant", tenantId, Map.of("from", prev, "to", updated.status()));
+        platformAuditRecorder.record(PlatformAuditEntry.tenantStatusChanged(actor, tenantId, existing.slug(), prev, updated.status()));
         return getTenantSummary(tenantId);
     }
 
     @Transactional
     public TenantSummaryView changeTenantPlan(JwtTokenService.PlatformUserPrincipal actor, UUID tenantId, String planCode) {
-        tenantReadPort.findById(tenantId)
+        TenantReadPort.TenantSummary existing = tenantReadPort.findById(tenantId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Tenant not found"));
         entitlementAdminPort.changeTenantPlan(tenantId, planCode);
-        recordPlatformAudit(actor, "TENANT_PLAN_CHANGE", "Tenant", tenantId, Map.of("planCode", planCode.trim().toUpperCase()));
+        platformAuditRecorder.record(PlatformAuditEntry.tenantPlanChanged(actor, tenantId, existing.slug(), planCode.trim().toUpperCase()));
         return getTenantSummary(tenantId);
     }
 
@@ -213,11 +228,11 @@ public class PlatformService implements ApplicationRunner {
             Long limitValue,
             String reason
     ) {
+        TenantReadPort.TenantSummary existing = tenantReadPort.findById(tenantId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Tenant not found"));
         entitlementAdminPort.setFeatureOverride(tenantId, featureKey, enabled, limitValue, reason);
-        recordPlatformAudit(actor, "TENANT_FEATURE_OVERRIDE", "Tenant", tenantId, Map.of(
-                "featureKey", featureKey.trim().toUpperCase(),
-                "enabled", String.valueOf(enabled),
-                "limitValue", String.valueOf(limitValue)
+        platformAuditRecorder.record(PlatformAuditEntry.featureOverrideSet(
+                actor, tenantId, existing.slug(), featureKey.trim().toUpperCase(), enabled, limitValue, reason
         ));
     }
 
@@ -235,15 +250,14 @@ public class PlatformService implements ApplicationRunner {
             Long limitValue
     ) {
         EntitlementAdminPort.PlanView updated = entitlementAdminPort.updatePlanFeature(planId, featureKey, enabled, limitValue);
-        recordPlatformAudit(actor, "PLAN_FEATURE_UPDATE", "Plan", planId, Map.of(
-                "featureKey", featureKey.trim().toUpperCase(),
-                "enabled", enabled
+        platformAuditRecorder.record(PlatformAuditEntry.planFeatureUpdated(
+                actor, planId, updated.code(), featureKey.trim().toUpperCase(), enabled, limitValue
         ));
         return updated;
     }
 
     public TenantUsageSnapshot captureUsageSnapshot(JwtTokenService.PlatformUserPrincipal actor, UUID tenantId) {
-        tenantReadPort.findById(tenantId)
+        TenantReadPort.TenantSummary tenant = tenantReadPort.findById(tenantId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Tenant not found"));
         LocalDate today = LocalDate.now();
         long usersCount = tenantReadPort.countUsersForTenant(tenantId);
@@ -267,7 +281,9 @@ public class PlatformService implements ApplicationRunner {
         snap.setUsersCount(usersCount);
         snap.setStockItemsCount(counts[2]);
         TenantUsageSnapshot saved = usageSnapshotRepository.saveAndFlush(snap);
-        recordPlatformAudit(actor, "USAGE_SNAPSHOT_CAPTURED", "Tenant", tenantId, Map.of("parts", counts[0], "locations", counts[1]));
+        platformAuditRecorder.recordInNewTransaction(
+                PlatformAuditEntry.usageSnapshotCaptured(actor, tenantId, tenant.slug(), counts[0], counts[1])
+        );
         return saved;
     }
 
@@ -276,6 +292,7 @@ public class PlatformService implements ApplicationRunner {
         return usageSnapshotRepository.findByTenantIdOrderBySnapshotDateDesc(tenantId, pageable);
     }
 
+    @Transactional
     public SupportSessionResponse startSupportSession(
             JwtTokenService.PlatformUserPrincipal actor,
             UUID tenantId,
@@ -296,33 +313,41 @@ public class PlatformService implements ApplicationRunner {
         session.setExpiresAt(Instant.now().plusSeconds(30 * 60));
         SupportSession saved = supportSessionRepository.saveAndFlush(session);
 
-        String impersonationToken = jwtTokenService.createTenantAccessToken(
+        String impersonationToken = jwtTokenService.createSupportAccessToken(
                 targetUser.id(),
                 tenantId,
                 targetUser.email(),
                 targetUser.fullName() + " [Support: " + actor.email() + "]",
-                Set.of("ADMIN:VIEW", "PART:VIEW", "STOCK:VIEW", "ORDER:VIEW", "BUILD:VIEW", "COMPANY:VIEW")
+                Set.of("ADMIN:VIEW", "PART:VIEW", "STOCK:VIEW", "ORDER:VIEW", "BUILD:VIEW", "COMPANY:VIEW"),
+                saved.getId(),
+                actor.userId(),
+                actor.email(),
+                saved.getExpiresAt()
         );
 
-        TenantContext.runAs(tenantId, () -> {
-            AuditContext.Snapshot snap = new AuditContext.Snapshot(
-                    AuditContext.ActorType.PLATFORM_SUPPORT,
-                    actor.userId(),
-                    actor.email(),
-                    null,
-                    saved.getId().toString(),
-                    "127.0.0.1"
-            );
-            AuditContext.runWith(snap, () -> auditService.record(
-                    "SupportSession",
-                    saved.getId(),
-                    "PLATFORM_SUPPORT_START",
-                    Map.of("platformActor", actor.email(), "reason", reason.trim()),
-                    reason.trim()
-            ));
-        });
+        AuditContext.Snapshot currentCtx = AuditContext.capture();
+        AuditContext.Snapshot snap = new AuditContext.Snapshot(
+                ActorType.PLATFORM_SUPPORT,
+                actor.userId(),
+                actor.email(),
+                saved.getId(),
+                currentCtx.requestId(),
+                currentCtx.ip(),
+                currentCtx.userAgent(),
+                AuditSource.PLATFORM_SUPPORT,
+                saved.getId().toString()
+        );
+        AuditContext.runWith(snap, () -> auditRecorder.recordInNewTransactionForTenant(
+                tenantId,
+                IdentityAuditEntry.startSupportSession(new SupportSessionSnapshot(
+                        saved.getId(), actor.userId(), actor.email(), tenantId, tenant.slug(),
+                        saved.getExpiresAt(), reason.trim()
+                ))
+        ));
 
-        recordPlatformAudit(actor, "SUPPORT_SESSION_START", "Tenant", tenantId, Map.of("sessionId", saved.getId().toString(), "reason", reason.trim()));
+        platformAuditRecorder.record(PlatformAuditEntry.supportSessionStarted(
+                actor, tenantId, tenant.slug(), saved.getId(), reason.trim()
+        ));
         return new SupportSessionResponse(saved.getId(), tenantId, tenant.slug(), impersonationToken, saved.getExpiresAt(), saved.getReason());
     }
 
@@ -338,29 +363,7 @@ public class PlatformService implements ApplicationRunner {
         event.setStatus("PENDING");
         event.setNextAttemptAt(Instant.now());
         OutboxEvent saved = outboxEventRepository.saveAndFlush(event);
-        recordPlatformAudit(actor, "OUTBOX_RETRY", "OutboxEvent", eventId, Map.of("eventType", event.getEventType()));
+        platformAuditRecorder.record(PlatformAuditEntry.outboxRetried(actor, eventId, event.getEventType()));
         return saved;
-    }
-
-    @Transactional(readOnly = true)
-    public Page<PlatformAuditLog> listAuditLogs(Pageable pageable) {
-        return platformAuditLogRepository.findAllByOrderByOccurredAtDesc(pageable);
-    }
-
-    private void recordPlatformAudit(
-            JwtTokenService.PlatformUserPrincipal actor,
-            String action,
-            String targetType,
-            UUID targetId,
-            Map<String, Object> details
-    ) {
-        PlatformAuditLog log = new PlatformAuditLog();
-        log.setPlatformUserId(actor != null ? actor.userId() : null);
-        log.setActorEmail(actor != null ? actor.email() : "SYSTEM");
-        log.setAction(action);
-        log.setTargetType(targetType);
-        log.setTargetId(targetId);
-        log.setDetails(details != null ? details : Map.of());
-        platformAuditLogRepository.save(log);
     }
 }

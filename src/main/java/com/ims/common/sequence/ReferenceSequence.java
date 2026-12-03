@@ -1,7 +1,6 @@
 package com.ims.common.sequence;
 
 import com.ims.common.VersionedTenantEntity;
-import com.ims.common.audit.Audited;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -10,7 +9,6 @@ import jakarta.persistence.Table;
  * Per-tenant sequential reference counter (e.g., PO-0001, BO-0001, SO-0001, RMA-0001, TO-0001).
  */
 @Entity
-@Audited(entityType = "ReferenceSequence")
 @Table(name = "reference_sequences")
 public class ReferenceSequence extends VersionedTenantEntity {
 
