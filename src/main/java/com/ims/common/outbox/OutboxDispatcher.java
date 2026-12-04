@@ -7,6 +7,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
@@ -64,17 +66,19 @@ public class OutboxDispatcher {
         event.setAttempts(event.getAttempts() + 1);
         try {
             TenantContext.runAs(event.getTenantId(), () ->
-                    AuditContext.runWith(AuditContext.Snapshot.systemJob("OutboxDispatcher", event.getId().toString()), () -> {
-                        for (OutboxEventHandler handler : handlers) {
-                            if (handler.supports(event.getEventType())) {
-                                try {
-                                    handler.handle(event);
-                                } catch (Exception e) {
-                                    throw new RuntimeException(e);
+                    AuditContext.runWith(AuditContext.Snapshot.systemJob("OutboxDispatcher", event.getId().toString()), () ->
+                            runInTenantTransaction(() -> {
+                                for (OutboxEventHandler handler : handlers) {
+                                    if (handler.supports(event.getEventType())) {
+                                        try {
+                                            handler.handle(event);
+                                        } catch (Exception e) {
+                                            throw new RuntimeException(e);
+                                        }
+                                    }
                                 }
-                            }
-                        }
-                    })
+                            })
+                    )
             );
             event.setStatus(OutboxEvent.Status.PUBLISHED.name());
             event.setPublishedAt(Instant.now());
@@ -94,5 +98,21 @@ public class OutboxDispatcher {
             }
         }
         outboxEventRepository.save(event);
+    }
+
+    /**
+     * Opens a REQUIRES_NEW transaction after TenantContext is bound so Hibernate's
+     * CurrentTenantIdentifierResolver binds the event's tenantId instead of reusing the
+     * outer global polling Session's UNBOUND_TENANT_SENTINEL.
+     */
+    private void runInTenantTransaction(Runnable action) {
+        PlatformTransactionManager txManager = transactionTemplate.getTransactionManager();
+        if (txManager == null) {
+            action.run();
+            return;
+        }
+        TransactionTemplate tenantTx = new TransactionTemplate(txManager);
+        tenantTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        tenantTx.executeWithoutResult(status -> action.run());
     }
 }
