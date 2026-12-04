@@ -3,18 +3,22 @@ package com.ims.collaboration.application;
 import com.ims.collaboration.application.NotificationSseHub.NotificationPayload;
 import com.ims.collaboration.domain.model.Notification;
 import com.ims.collaboration.infrastructure.persistence.NotificationRepository;
-import com.ims.common.UuidV7;
 import com.ims.config.tenant.TenantContext;
+import com.ims.identity.spi.TenantReadPort;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ResourceNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -40,13 +44,23 @@ public class NotificationService {
 
     private final NotificationRepository notificationRepository;
     private final NotificationSseHub sseHub;
+    private final TenantReadPort tenantReadPort;
+    private final TransactionTemplate insertTx;
+    private final TransactionTemplate cleanupTx;
 
     public NotificationService(
             NotificationRepository notificationRepository,
-            NotificationSseHub sseHub
+            NotificationSseHub sseHub,
+            TenantReadPort tenantReadPort,
+            PlatformTransactionManager transactionManager
     ) {
         this.notificationRepository = notificationRepository;
         this.sseHub = sseHub;
+        this.tenantReadPort = tenantReadPort;
+        // Own transaction per insert so a dedupe-index race only rolls back that one row.
+        this.insertTx = new TransactionTemplate(transactionManager);
+        this.insertTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.cleanupTx = new TransactionTemplate(transactionManager);
     }
 
     @Transactional(readOnly = true)
@@ -103,7 +117,7 @@ public class NotificationService {
     }
 
     /**
-     * Inserts one notification per recipient (idempotently via ON CONFLICT DO NOTHING on dedupeKey)
+     * Inserts one notification per recipient (idempotently: skipped when an unread notification with the same dedupeKey exists)
      * and pushes each newly inserted notification to active SSE streams after transaction commit.
      */
     @Transactional
@@ -126,26 +140,52 @@ public class NotificationService {
         String sev = severity.name();
 
         for (UUID userId : recipientUserIds) {
-            UUID id = UuidV7.generate();
-            int inserted = notificationRepository.insertDeduplicated(
-                    id, tenantId, userId, type, sev, title, message,
-                    entityType, entityId, actionUrl, dedupeKey, now
-            );
-            if (inserted > 0) {
-                NotificationPayload payload = new NotificationPayload(
-                        id, type, sev, title, message, entityType, entityId, actionUrl, null, now
-                );
-                publishAfterCommit(tenantId, userId, payload);
+            if (dedupeKey != null
+                    && notificationRepository.existsByTenantIdAndRecipientUserIdAndDedupeKeyAndReadAtIsNull(
+                            tenantId, userId, dedupeKey)) {
+                continue;
             }
+            Notification n = new Notification();
+            n.setTenantId(tenantId);
+            n.setRecipientUserId(userId);
+            n.setType(type);
+            n.setSeverity(sev);
+            n.setTitle(title);
+            n.setMessage(message);
+            n.setEntityType(entityType);
+            n.setEntityId(entityId);
+            n.setActionUrl(actionUrl);
+            n.setDedupeKey(dedupeKey);
+            n.setCreatedAt(now);
+            try {
+                insertTx.executeWithoutResult(status -> notificationRepository.saveAndFlush(n));
+            } catch (DataIntegrityViolationException duplicate) {
+                // Lost a race against the unique (tenant, user, dedupe_key) index for unread rows.
+                continue;
+            }
+            publishAfterCommit(tenantId, userId, new NotificationPayload(
+                    n.getId(), type, sev, title, message, entityType, entityId, actionUrl, null, now
+            ));
         }
     }
 
     @Scheduled(cron = "${ims.notifications.cleanup-cron:0 30 3 * * *}")
-    @Transactional
     public void cleanupExpiredNotifications() {
         Instant now = Instant.now();
-        int deletedRead = notificationRepository.deleteReadOlderThan(now.minus(Duration.ofDays(30)));
-        int deletedUnread = notificationRepository.deleteUnreadOlderThan(now.minus(Duration.ofDays(90)));
+        Instant readCutoff = now.minus(Duration.ofDays(30));
+        Instant unreadCutoff = now.minus(Duration.ofDays(90));
+        int deletedRead = 0;
+        int deletedUnread = 0;
+        for (TenantReadPort.TenantSummary tenant : tenantReadPort.findAll()) {
+            int[] counts = TenantContext.callUncheckedAs(tenant.id(), () -> cleanupTx.execute(status -> new int[]{
+                    notificationRepository.deleteReadOlderThan(readCutoff),
+                    notificationRepository.deleteUnreadOlderThan(unreadCutoff)
+            }));
+            if (counts != null) {
+                deletedRead += counts[0];
+                deletedUnread += counts[1];
+            }
+        }
         if (deletedRead > 0 || deletedUnread > 0) {
             log.info("Notification retention cleanup removed {} read and {} stale unread rows", deletedRead, deletedUnread);
         }

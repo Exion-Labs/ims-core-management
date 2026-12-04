@@ -1,30 +1,20 @@
 package com.ims.collaboration.domain.model;
 
-import com.ims.common.UuidV7;
+import com.ims.common.BaseTenantEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
 import jakarta.persistence.Table;
-import org.hibernate.annotations.TenantId;
 
 import java.time.Instant;
 import java.util.UUID;
 
 @Entity
 @Table(name = "notifications")
-public class Notification {
+public class Notification extends BaseTenantEntity {
 
     public enum Severity {
         INFO, WARNING, CRITICAL
     }
-
-    @Id
-    @Column(name = "id", nullable = false, updatable = false)
-    private UUID id = UuidV7.generate();
-
-    @TenantId
-    @Column(name = "tenant_id", nullable = false, updatable = false)
-    private UUID tenantId;
 
     @Column(name = "recipient_user_id", nullable = false, updatable = false)
     private UUID recipientUserId;
@@ -55,25 +45,6 @@ public class Notification {
 
     @Column(name = "read_at")
     private Instant readAt;
-
-    @Column(name = "created_at", nullable = false, updatable = false)
-    private Instant createdAt = Instant.now();
-
-    public UUID getId() {
-        return id;
-    }
-
-    public void setId(UUID id) {
-        this.id = id;
-    }
-
-    public UUID getTenantId() {
-        return tenantId;
-    }
-
-    public void setTenantId(UUID tenantId) {
-        this.tenantId = tenantId;
-    }
 
     public UUID getRecipientUserId() {
         return recipientUserId;
@@ -153,13 +124,5 @@ public class Notification {
 
     public void setReadAt(Instant readAt) {
         this.readAt = readAt;
-    }
-
-    public Instant getCreatedAt() {
-        return createdAt;
-    }
-
-    public void setCreatedAt(Instant createdAt) {
-        this.createdAt = createdAt;
     }
 }

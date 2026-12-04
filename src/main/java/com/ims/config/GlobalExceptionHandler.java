@@ -8,6 +8,8 @@ import com.ims.entitlement.spi.LimitReachedException;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
 import com.ims.shared.exception.ForbiddenException;
+import com.ims.shared.exception.RateLimitedException;
+import com.ims.shared.exception.ServiceUnavailableException;
 import com.ims.shared.exception.ResourceNotFoundException;
 import com.ims.shared.exception.UnauthorizedException;
 import com.ims.shared.exception.ValidationException;
@@ -69,6 +71,16 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(UnauthorizedException.class)
     public ResponseEntity<Map<String, Object>> handleUnauthorized(UnauthorizedException ex) {
         return errorBody(HttpStatus.UNAUTHORIZED, ex.getCode(), ex.getMessage());
+    }
+
+    @ExceptionHandler(RateLimitedException.class)
+    public ResponseEntity<Map<String, Object>> handleRateLimited(RateLimitedException ex) {
+        return errorBody(HttpStatus.TOO_MANY_REQUESTS, ex.getCode(), ex.getMessage());
+    }
+
+    @ExceptionHandler(ServiceUnavailableException.class)
+    public ResponseEntity<Map<String, Object>> handleServiceUnavailable(ServiceUnavailableException ex) {
+        return errorBody(HttpStatus.SERVICE_UNAVAILABLE, ex.getCode(), ex.getMessage());
     }
 
     @ExceptionHandler(ForbiddenException.class)

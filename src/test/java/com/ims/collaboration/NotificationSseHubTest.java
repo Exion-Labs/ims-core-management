@@ -7,7 +7,7 @@ import com.ims.collaboration.domain.model.Notification;
 import com.ims.common.outbox.OutboxEvent;
 import com.ims.identity.spi.TenantReadPort;
 import org.junit.jupiter.api.Test;
-import org.springframework.web.server.ResponseStatusException;
+import com.ims.shared.exception.UnauthorizedException;
 
 import java.util.List;
 import java.util.Map;
@@ -38,7 +38,7 @@ class NotificationSseHubTest {
         assertEquals(1, hub.getActiveStreamCount());
 
         // Second redemption of same ticket must fail
-        assertThrows(ResponseStatusException.class, () -> hub.connectWithTicket(t1));
+        assertThrows(UnauthorizedException.class, () -> hub.connectWithTicket(t1));
 
         // Opening 4 streams for the same user should cap active streams at MAX_STREAMS_PER_USER (3)
         for (int i = 0; i < 3; i++) {

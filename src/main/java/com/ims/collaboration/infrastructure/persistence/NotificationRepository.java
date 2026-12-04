@@ -103,39 +103,14 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
             @Param("readAt") Instant readAt
     );
 
-    @Modifying
-    @Query(value = """
-            INSERT INTO notifications (
-                id, tenant_id, recipient_user_id, type, severity, title, message,
-                entity_type, entity_id, action_url, dedupe_key, read_at, created_at
-            ) VALUES (
-                :id, :tenantId, :recipientUserId, :type, :severity, :title, :message,
-                :entityType, :entityId, :actionUrl, :dedupeKey, NULL, :createdAt
-            )
-            ON CONFLICT (tenant_id, recipient_user_id, dedupe_key)
-                WHERE read_at IS NULL AND dedupe_key IS NOT NULL
-            DO NOTHING
-            """, nativeQuery = true)
-    int insertDeduplicated(
-            @Param("id") UUID id,
-            @Param("tenantId") UUID tenantId,
-            @Param("recipientUserId") UUID recipientUserId,
-            @Param("type") String type,
-            @Param("severity") String severity,
-            @Param("title") String title,
-            @Param("message") String message,
-            @Param("entityType") String entityType,
-            @Param("entityId") UUID entityId,
-            @Param("actionUrl") String actionUrl,
-            @Param("dedupeKey") String dedupeKey,
-            @Param("createdAt") Instant createdAt
-    );
+    boolean existsByTenantIdAndRecipientUserIdAndDedupeKeyAndReadAtIsNull(
+            UUID tenantId, UUID recipientUserId, String dedupeKey);
 
     @Modifying
-    @Query(value = "DELETE FROM notifications WHERE read_at IS NOT NULL AND created_at < :cutoff", nativeQuery = true)
+    @Query("DELETE FROM Notification n WHERE n.readAt IS NOT NULL AND n.createdAt < :cutoff")
     int deleteReadOlderThan(@Param("cutoff") Instant cutoff);
 
     @Modifying
-    @Query(value = "DELETE FROM notifications WHERE read_at IS NULL AND created_at < :cutoff", nativeQuery = true)
+    @Query("DELETE FROM Notification n WHERE n.readAt IS NULL AND n.createdAt < :cutoff")
     int deleteUnreadOlderThan(@Param("cutoff") Instant cutoff);
 }

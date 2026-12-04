@@ -1,11 +1,12 @@
 package com.ims.collaboration.application;
 
 import com.ims.config.security.SseTicketTenantLookup;
+import com.ims.shared.exception.UnauthorizedException;
+import com.ims.shared.exception.RateLimitedException;
+import com.ims.shared.exception.ServiceUnavailableException;
 import jakarta.annotation.PreDestroy;
-import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
@@ -57,12 +58,12 @@ public class NotificationSseHub implements SseTicketTenantLookup {
 
     public String issueTicket(UUID tenantId, UUID userId) {
         if (tenantId == null || userId == null) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "User authentication required");
+            throw new UnauthorizedException("User authentication required");
         }
         if (tickets.size() >= MAX_PENDING_TICKETS) {
             purgeExpiredTickets();
             if (tickets.size() >= MAX_PENDING_TICKETS) {
-                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Too many pending SSE tickets");
+                throw new RateLimitedException("Too many pending SSE tickets");
             }
         }
         String ticket = UUID.randomUUID().toString();
@@ -89,14 +90,14 @@ public class NotificationSseHub implements SseTicketTenantLookup {
 
     public SseEmitter connectWithTicket(String ticket) {
         if (ticket == null || ticket.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Missing SSE ticket");
+            throw new UnauthorizedException("Missing SSE ticket");
         }
         TicketInfo info = tickets.remove(ticket);
         if (info == null || info.expiresAt().isBefore(Instant.now())) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid or expired SSE ticket");
+            throw new UnauthorizedException("Invalid or expired SSE ticket");
         }
         if (activeStreams.get() >= MAX_GLOBAL_STREAMS) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Notification stream capacity reached");
+            throw new ServiceUnavailableException("Notification stream capacity reached");
         }
 
         UserKey key = new UserKey(info.tenantId(), info.userId());
