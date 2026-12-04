@@ -3,7 +3,7 @@
 CREATE TABLE notifications (
     id                UUID PRIMARY KEY,
     tenant_id         UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-    recipient_user_id UUID NOT NULL REFERENCES user_accounts(id) ON DELETE CASCADE,
+    recipient_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     type              VARCHAR(64) NOT NULL,
     severity          VARCHAR(16) NOT NULL,
     title             VARCHAR(200) NOT NULL,
