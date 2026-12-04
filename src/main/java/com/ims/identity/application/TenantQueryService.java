@@ -2,11 +2,15 @@ package com.ims.identity.application;
 
 import com.ims.config.tenant.TenantContext;
 import com.ims.identity.domain.model.ApiToken;
+import com.ims.identity.domain.model.Role;
 import com.ims.identity.domain.model.Tenant;
 import com.ims.identity.domain.model.UserAccount;
+import com.ims.identity.domain.model.UserRoleAssignment;
 import com.ims.identity.infrastructure.persistence.ApiTokenRepository;
+import com.ims.identity.infrastructure.persistence.RoleRepository;
 import com.ims.identity.infrastructure.persistence.TenantRepository;
 import com.ims.identity.infrastructure.persistence.UserAccountRepository;
+import com.ims.identity.infrastructure.persistence.UserRoleAssignmentRepository;
 import com.ims.identity.spi.TenantReadPort;
 import com.ims.shared.exception.ResourceNotFoundException;
 import org.springframework.stereotype.Service;
@@ -30,15 +34,21 @@ public class TenantQueryService implements TenantReadPort {
     private final TenantRepository tenantRepository;
     private final UserAccountRepository userAccountRepository;
     private final ApiTokenRepository apiTokenRepository;
+    private final UserRoleAssignmentRepository userRoleAssignmentRepository;
+    private final RoleRepository roleRepository;
 
     public TenantQueryService(
             TenantRepository tenantRepository,
             UserAccountRepository userAccountRepository,
-            ApiTokenRepository apiTokenRepository
+            ApiTokenRepository apiTokenRepository,
+            UserRoleAssignmentRepository userRoleAssignmentRepository,
+            RoleRepository roleRepository
     ) {
         this.tenantRepository = tenantRepository;
         this.userAccountRepository = userAccountRepository;
         this.apiTokenRepository = apiTokenRepository;
+        this.userRoleAssignmentRepository = userRoleAssignmentRepository;
+        this.roleRepository = roleRepository;
     }
 
     @Override
@@ -115,6 +125,35 @@ public class TenantQueryService implements TenantReadPort {
                 .filter(u -> UserAccount.Status.ACTIVE.name().equals(u.getStatus()))
                 .findFirst()
                 .map(u -> new ActiveUserSummary(u.getId(), u.getTenantId(), u.getEmail(), u.getFullName()));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<UUID> findActiveUserIdsWithAnyPermission(UUID tenantId, Collection<String> permissionCodes) {
+        if (permissionCodes == null || permissionCodes.isEmpty()) {
+            return List.of();
+        }
+        List<UserAccount> activeUsers = userAccountRepository.findByTenantIdOrderByCreatedAtAsc(tenantId).stream()
+                .filter(u -> UserAccount.Status.ACTIVE.name().equals(u.getStatus()))
+                .toList();
+        if (activeUsers.isEmpty()) {
+            return List.of();
+        }
+        List<UUID> activeUserIds = activeUsers.stream().map(UserAccount::getId).toList();
+        List<UserRoleAssignment> assignments = userRoleAssignmentRepository.findByUserIdIn(activeUserIds);
+        if (assignments.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> roleIds = assignments.stream().map(UserRoleAssignment::getRoleId).collect(Collectors.toSet());
+        Set<UUID> matchingRoleIds = roleRepository.findAllById(roleIds).stream()
+                .filter(r -> r.getPermissions().stream().anyMatch(permissionCodes::contains))
+                .map(Role::getId)
+                .collect(Collectors.toSet());
+        return assignments.stream()
+                .filter(a -> matchingRoleIds.contains(a.getRoleId()))
+                .map(UserRoleAssignment::getUserId)
+                .distinct()
+                .toList();
     }
 
     @Override

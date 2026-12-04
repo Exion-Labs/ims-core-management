@@ -6,6 +6,7 @@ import com.ims.common.outbox.OutboxEvent;
 import com.ims.common.outbox.OutboxEventHandler;
 import com.ims.config.security.SseTicketTenantLookup;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -71,6 +72,12 @@ public class SseService implements OutboxEventHandler, SseTicketTenantLookup {
         if (list != null) {
             list.remove(emitter);
         }
+    }
+
+    @Scheduled(fixedDelay = 30_000L)
+    public void purgeExpiredTickets() {
+        Instant now = Instant.now();
+        tickets.entrySet().removeIf(e -> e.getValue().expiresAt().isBefore(now));
     }
 
     @Override
