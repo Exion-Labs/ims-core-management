@@ -97,10 +97,14 @@ public class TenantAuthAndContextFilter extends OncePerRequestFilter {
 
         String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-            // Check SSE ticket for GET /api/v1/events?ticket=...
-            if ("/api/v1/events".equals(request.getRequestURI()) && request.getParameter("ticket") != null) {
-                SseTicketTenantLookup lookup = sseTicketLookup.getIfAvailable();
-                Optional<UUID> ticketTenant = lookup != null ? lookup.peekTenantIdForTicket(request.getParameter("ticket")) : Optional.empty();
+            // Check SSE ticket for GET /api/v1/events?ticket=... or /api/v1/notifications/stream?ticket=...
+            String ticket = request.getParameter("ticket");
+            if (ticket != null) {
+                Optional<UUID> ticketTenant = sseTicketLookup.stream()
+                        .filter(lookup -> lookup.supportsUri(request.getRequestURI()))
+                        .map(lookup -> lookup.peekTenantIdForTicket(ticket))
+                        .flatMap(Optional::stream)
+                        .findFirst();
                 if (ticketTenant.isPresent()) {
                     TenantContext.runAs(ticketTenant.get(), () -> {
                         try {

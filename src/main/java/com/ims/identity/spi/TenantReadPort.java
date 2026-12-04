@@ -62,5 +62,7 @@ public interface TenantReadPort {
 
     Optional<ActiveUserSummary> findFirstActiveUser(UUID tenantId);
 
+    List<UUID> findActiveUserIdsWithAnyPermission(UUID tenantId, Collection<String> permissionCodes);
+
     Optional<ApiTokenPrincipal> authenticateApiToken(String tokenHash);
 }

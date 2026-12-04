@@ -16,6 +16,7 @@ import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.common.events.PartCreatedEvent;
+import com.ims.common.events.PartThresholdUpdatedEvent;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.config.tenant.TenantContext;
 import jakarta.persistence.criteria.Predicate;
@@ -499,6 +500,8 @@ public class PartService {
     public PartView updatePart(UUID id, UpdatePartCommand cmd) {
         Part part = requirePart(id);
         PartSnapshot before = toPartSnapshot(part);
+        BigDecimal prevMinimumStock = part.getMinimumStock();
+        boolean wasActive = part.isActive();
 
         if (part.isLocked() && (cmd.locked() == null || cmd.locked())) {
             throw new ConflictException("Part '" + part.getIpn() + "' is locked and cannot be modified until unlocked"
@@ -580,7 +583,28 @@ public class PartService {
 
         Part saved = partRepository.saveAndFlush(part);
         auditRecorder.record(CatalogAuditEntry.editPart(before, toPartSnapshot(saved)));
+        enqueueThresholdAlertIfCrossed(saved, prevMinimumStock, wasActive);
         return enrichSinglePart(saved);
+    }
+
+    private void enqueueThresholdAlertIfCrossed(Part saved, BigDecimal prevMinimumStock, boolean wasActive) {
+        BigDecimal min = saved.getMinimumStock();
+        if (!saved.isActive() || min == null || min.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        boolean thresholdRaisedOrActivated = !wasActive
+                || prevMinimumStock == null
+                || min.compareTo(prevMinimumStock) > 0;
+        if (thresholdRaisedOrActivated) {
+            eventPublisher.publishEvent(new PartThresholdUpdatedEvent(
+                    saved.getId(),
+                    saved.getIpn(),
+                    saved.getName(),
+                    saved.getUnit(),
+                    min,
+                    saved.isActive()
+            ));
+        }
     }
 
     @Transactional
