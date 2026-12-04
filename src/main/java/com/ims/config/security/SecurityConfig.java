@@ -1,5 +1,6 @@
 package com.ims.config.security;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
@@ -15,6 +16,12 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+
+import java.util.Arrays;
+import java.util.List;
 
 @Configuration
 @EnableWebSecurity
@@ -23,13 +30,19 @@ public class SecurityConfig {
 
     private final TenantAuthAndContextFilter tenantAuthAndContextFilter;
     private final PlatformAuthFilter platformAuthFilter;
+    private final List<String> allowedOrigins;
 
     public SecurityConfig(
             TenantAuthAndContextFilter tenantAuthAndContextFilter,
-            PlatformAuthFilter platformAuthFilter
+            PlatformAuthFilter platformAuthFilter,
+            @Value("${ims.security.allowed-origins:http://localhost:3000}") String allowedOriginsCsv
     ) {
         this.tenantAuthAndContextFilter = tenantAuthAndContextFilter;
         this.platformAuthFilter = platformAuthFilter;
+        this.allowedOrigins = Arrays.stream(allowedOriginsCsv.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .toList();
     }
 
     @Bean
@@ -71,7 +84,7 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
         http
                 .csrf(AbstractHttpConfigurer::disable)
-                .cors(AbstractHttpConfigurer::disable)
+                .cors(cors -> cors.configurationSource(sseCorsConfigurationSource()))
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .exceptionHandling(eh -> eh
                         .authenticationEntryPoint((req, res, ex) -> {
@@ -99,11 +112,25 @@ public class SecurityConfig {
                                 "/swagger-ui/**",
                                 "/swagger-ui.html"
                         ).permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/v1/events").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/events", "/api/v1/notifications/stream").permitAll()
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(tenantAuthAndContextFilter, UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
+    }
+
+    private CorsConfigurationSource sseCorsConfigurationSource() {
+        CorsConfiguration sseCors = new CorsConfiguration();
+        sseCors.setAllowedOriginPatterns(allowedOrigins);
+        sseCors.setAllowedMethods(List.of("GET", "OPTIONS"));
+        sseCors.setAllowedHeaders(List.of("Cache-Control", "Last-Event-ID"));
+        sseCors.setAllowCredentials(false);
+        sseCors.setMaxAge(3600L);
+
+        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        source.registerCorsConfiguration("/api/v1/notifications/stream", sseCors);
+        source.registerCorsConfiguration("/api/v1/events", sseCors);
+        return source;
     }
 }

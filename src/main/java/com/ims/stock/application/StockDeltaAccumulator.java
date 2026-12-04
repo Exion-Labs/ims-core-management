@@ -4,7 +4,11 @@ import com.ims.stock.domain.model.*;
 import com.ims.stock.infrastructure.persistence.*;
 import com.ims.shared.exception.*;
 
+import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.events.PartCreatedEvent;
+import com.ims.common.outbox.OutboxWriter;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -72,9 +76,24 @@ public class StockDeltaAccumulator {
     }
 
     private final PartStockSummaryRepository summaryRepository;
+    private final ObjectProvider<CatalogReadPort> catalogReadPortProvider;
+    private final ObjectProvider<OutboxWriter> outboxWriterProvider;
 
     public StockDeltaAccumulator(PartStockSummaryRepository summaryRepository) {
         this.summaryRepository = summaryRepository;
+        this.catalogReadPortProvider = null;
+        this.outboxWriterProvider = null;
+    }
+
+    @Autowired
+    public StockDeltaAccumulator(
+            PartStockSummaryRepository summaryRepository,
+            ObjectProvider<CatalogReadPort> catalogReadPortProvider,
+            ObjectProvider<OutboxWriter> outboxWriterProvider
+    ) {
+        this.summaryRepository = summaryRepository;
+        this.catalogReadPortProvider = catalogReadPortProvider;
+        this.outboxWriterProvider = outboxWriterProvider;
     }
 
     @EventListener
@@ -147,6 +166,13 @@ public class StockDeltaAccumulator {
             if (!d.isNonZero()) {
                 continue;
             }
+            BigDecimal availableDelta = d.inStock.subtract(d.allocatedToBuilds).subtract(d.allocatedToSales);
+            BigDecimal prevAvailable = null;
+            if (availableDelta.compareTo(BigDecimal.ZERO) < 0) {
+                prevAvailable = summaryRepository.findByPartId(partId)
+                        .map(PartStockSummary::getAvailableStock)
+                        .orElse(BigDecimal.ZERO);
+            }
             int updated = summaryRepository.applyDeltas(
                     partId,
                     d.inStock,
@@ -165,7 +191,42 @@ public class StockDeltaAccumulator {
                 created.setInProduction(d.inProduction);
                 summaryRepository.saveAndFlush(created);
             }
+            if (prevAvailable != null) {
+                checkLowStockThreshold(partId, prevAvailable, prevAvailable.add(availableDelta));
+            }
         }
+    }
+
+    private void checkLowStockThreshold(UUID partId, BigDecimal prevAvailable, BigDecimal newAvailable) {
+        CatalogReadPort catalog = catalogReadPortProvider != null ? catalogReadPortProvider.getIfAvailable() : null;
+        OutboxWriter outbox = outboxWriterProvider != null ? outboxWriterProvider.getIfAvailable() : null;
+        if (catalog == null || outbox == null) {
+            return;
+        }
+        catalog.findPartThreshold(partId).ifPresent(part -> {
+            BigDecimal min = part.minimumStock();
+            if (!part.active() || min == null || min.compareTo(BigDecimal.ZERO) <= 0) {
+                return;
+            }
+            String eventType = null;
+            if (prevAvailable.compareTo(BigDecimal.ZERO) > 0 && newAvailable.compareTo(BigDecimal.ZERO) <= 0) {
+                eventType = "stock.out_of_stock";
+            } else if (prevAvailable.compareTo(min) >= 0
+                    && newAvailable.compareTo(min) < 0
+                    && newAvailable.compareTo(BigDecimal.ZERO) > 0) {
+                eventType = "stock.low_threshold";
+            }
+            if (eventType != null) {
+                outbox.enqueue(eventType, "PART", partId, Map.of(
+                        "partId", partId.toString(),
+                        "ipn", part.ipn() != null ? part.ipn() : "",
+                        "partName", part.name() != null ? part.name() : "",
+                        "unit", part.unit() != null ? part.unit() : "",
+                        "availableStock", newAvailable.max(BigDecimal.ZERO).stripTrailingZeros().toPlainString(),
+                        "minimumStock", min.stripTrailingZeros().toPlainString()
+                ));
+            }
+        });
     }
 
     @SuppressWarnings("unchecked")

@@ -42,6 +42,17 @@ public interface CatalogReadPort {
             String reference
     ) {}
 
+    record PartThreshold(
+            UUID id,
+            String ipn,
+            String name,
+            String unit,
+            BigDecimal minimumStock,
+            boolean active
+    ) {}
+
+    Optional<PartThreshold> findPartThreshold(UUID partId);
+
     PartSummary requirePartSummary(UUID partId);
 
     Optional<PartSummary> findPartSummary(UUID partId);
