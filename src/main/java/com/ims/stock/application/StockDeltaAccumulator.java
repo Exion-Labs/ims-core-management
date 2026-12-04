@@ -6,7 +6,10 @@ import com.ims.shared.exception.*;
 
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.events.PartCreatedEvent;
+import com.ims.common.events.PartThresholdUpdatedEvent;
 import com.ims.common.outbox.OutboxWriter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.EventListener;
@@ -27,6 +30,7 @@ import java.util.UUID;
 @Component
 public class StockDeltaAccumulator {
 
+    private static final Logger log = LoggerFactory.getLogger(StockDeltaAccumulator.class);
     private static final String TX_RESOURCE_KEY = StockDeltaAccumulator.class.getName() + ".DELTAS";
 
     public static final class PartDelta {
@@ -99,6 +103,34 @@ public class StockDeltaAccumulator {
     @EventListener
     public void onPartCreated(PartCreatedEvent event) {
         ensureSummaryRowExists(event.partId());
+    }
+
+    @EventListener
+    public void onPartThresholdUpdated(PartThresholdUpdatedEvent event) {
+        OutboxWriter outbox = outboxWriterProvider != null ? outboxWriterProvider.getIfAvailable() : null;
+        if (outbox == null || !event.active() || event.minimumStock() == null
+                || event.minimumStock().compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        BigDecimal available = summaryRepository.findByPartId(event.partId())
+                .map(PartStockSummary::getAvailableStock)
+                .orElse(BigDecimal.ZERO);
+        if (available.compareTo(event.minimumStock()) >= 0) {
+            return;
+        }
+        String eventType = available.compareTo(BigDecimal.ZERO) <= 0
+                ? "stock.out_of_stock"
+                : "stock.low_threshold";
+        log.info("Part threshold updated for {} ({}): available {} < min {}, enqueuing {}",
+                event.partId(), event.ipn(), available, event.minimumStock(), eventType);
+        outbox.enqueue(eventType, "PART", event.partId(), Map.of(
+                "partId", event.partId().toString(),
+                "ipn", event.ipn() != null ? event.ipn() : "",
+                "partName", event.name() != null ? event.name() : "",
+                "unit", event.unit() != null ? event.unit() : "",
+                "availableStock", available.max(BigDecimal.ZERO).stripTrailingZeros().toPlainString(),
+                "minimumStock", event.minimumStock().stripTrailingZeros().toPlainString()
+        ));
     }
 
     public PartStockSummary ensureSummaryRowExists(UUID partId) {
@@ -217,6 +249,8 @@ public class StockDeltaAccumulator {
                 eventType = "stock.low_threshold";
             }
             if (eventType != null) {
+                log.info("Stock threshold crossed for part {} ({}): {} -> {} (min {}), enqueuing {}",
+                        partId, part.ipn(), prevAvailable, newAvailable, min, eventType);
                 outbox.enqueue(eventType, "PART", partId, Map.of(
                         "partId", partId.toString(),
                         "ipn", part.ipn() != null ? part.ipn() : "",

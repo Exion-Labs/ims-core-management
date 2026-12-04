@@ -4,6 +4,8 @@ import com.ims.collaboration.domain.model.Notification;
 import com.ims.common.outbox.OutboxEvent;
 import com.ims.common.outbox.OutboxEventHandler;
 import com.ims.identity.spi.TenantReadPort;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -14,6 +16,7 @@ import java.util.UUID;
 @Component
 public class NotificationOutboxHandler implements OutboxEventHandler {
 
+    private static final Logger log = LoggerFactory.getLogger(NotificationOutboxHandler.class);
     public static final String EVENT_STOCK_LOW = "stock.low_threshold";
     public static final String EVENT_STOCK_OUT = "stock.out_of_stock";
 
@@ -46,8 +49,12 @@ public class NotificationOutboxHandler implements OutboxEventHandler {
         UUID tenantId = event.getTenantId();
         List<UUID> recipients = tenantReadPort.findActiveUserIdsWithAnyPermission(tenantId, STOCK_RECIPIENT_PERMISSIONS);
         if (recipients.isEmpty()) {
+            log.warn("No active recipients with {} found for tenant {} on event {}",
+                    STOCK_RECIPIENT_PERMISSIONS, tenantId, event.getEventType());
             return;
         }
+        log.info("Dispatching {} notification for part {} to {} users in tenant {}",
+                event.getEventType(), event.getAggregateId(), recipients.size(), tenantId);
 
         UUID partId = event.getAggregateId();
         String partName = str(payload.get("partName"), "Unknown Part");
