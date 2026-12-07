@@ -33,7 +33,7 @@ public class ReturnOrder extends VersionedTenantEntity {
     private String status = "PENDING";
 
     @Column(nullable = false, length = 3)
-    private String currency = "USD";
+    private String currency = "LKR";
 
     @Column(name = "resolution_type", nullable = false, length = 24)
     private String resolutionType = ResolutionType.REFUND.name();

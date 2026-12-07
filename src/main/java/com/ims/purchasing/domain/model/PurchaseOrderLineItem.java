@@ -38,7 +38,7 @@ public class PurchaseOrderLineItem extends VersionedTenantEntity {
     private BigDecimal discountPercent = BigDecimal.ZERO;
 
     @Column(name = "currency", nullable = false, length = 3)
-    private String currency = "USD";
+    private String currency = "LKR";
 
     @Column(name = "destination_location_id")
     private UUID destinationLocationId;
