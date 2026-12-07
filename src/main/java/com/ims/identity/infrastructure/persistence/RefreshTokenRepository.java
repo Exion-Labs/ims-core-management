@@ -19,5 +19,7 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID
     @Query("SELECT rt FROM RefreshToken rt WHERE rt.tokenHash = :tokenHash")
     Optional<RefreshToken> findByTokenHashForUpdate(@Param("tokenHash") String tokenHash);
 
-    List<RefreshToken> findByUserIdAndRevokedFalse(UUID userId);
+    List<RefreshToken> findByUserIdAndExplicitlyRevokedFalse(UUID userId);
+
+    List<RefreshToken> findByFamilyId(UUID familyId);
 }

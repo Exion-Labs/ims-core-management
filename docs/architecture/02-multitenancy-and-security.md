@@ -39,7 +39,7 @@ flowchart LR
 
 ### 2.1 Tenant BFF Session Authentication
 - Browser clients never hold JWTs in JavaScript. Next.js (`@ims/client` and `@ims/platform`) stores `HttpOnly`, `SameSite=strict` cookies and forwards requests with `Authorization: Bearer <jwt>` + `X-Proxy-Secret: <secret>`.
-- Access tokens expire in `10` minutes (`ims.security.access-token-minutes`).
+- Access tokens expire in `30` minutes (`ims.security.access-token-minutes`).
 - Refresh tokens (`RefreshToken`) last **14 days** and rotate on every `/api/v1/auth/refresh` call. **Reuse detection**: if a previously rotated refresh token is replayed, the entire token family for that user is revoked.
 
 ### 2.2 Personal Access Tokens (`ims_pat_*`)
