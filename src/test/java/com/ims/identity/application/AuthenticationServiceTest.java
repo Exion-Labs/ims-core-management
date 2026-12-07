@@ -160,6 +160,8 @@ class AuthenticationServiceTest {
         storedRefresh.setTenantId(tenantId);
         storedRefresh.setTokenHash(JwtTokenService.sha256Hex("raw-rt"));
         storedRefresh.setExpiresAt(Instant.now().plusSeconds(3600));
+        when(refreshTokenRepository.findByTokenHashForUpdate(JwtTokenService.sha256Hex("raw-rt")))
+                .thenReturn(Optional.of(storedRefresh));
         when(refreshTokenRepository.findByTokenHash(JwtTokenService.sha256Hex("raw-rt")))
                 .thenReturn(Optional.of(storedRefresh));
         when(userAccountRepository.findById(userId)).thenReturn(Optional.of(activeUser));
@@ -167,8 +169,19 @@ class AuthenticationServiceTest {
         var refreshed = service.refresh("raw-rt");
         assertThat(refreshed.accessToken()).isEqualTo("jwt-access");
         assertThat(storedRefresh.isRevoked()).isTrue();
+        assertThat(storedRefresh.getRotatedAt()).isNotNull();
+
+        // Concurrent/retried refresh within the 60s rotation grace window succeeds without revoking other tokens
+        var concurrentRefreshed = service.refresh("raw-rt");
+        assertThat(concurrentRefreshed.accessToken()).isEqualTo("jwt-access");
+
+        // Refresh after grace window or explicit logout fails and revokes active tokens
+        storedRefresh.setRotatedAt(Instant.now().minusSeconds(120));
+        assertThatThrownBy(() -> service.refresh("raw-rt"))
+                .isInstanceOf(UnauthorizedException.class);
 
         storedRefresh.setRevoked(false);
+        storedRefresh.setRotatedAt(null);
         service.logout("raw-rt");
         assertThat(storedRefresh.isRevoked()).isTrue();
 

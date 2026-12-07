@@ -42,6 +42,7 @@ import java.util.UUID;
 public class AuthenticationService {
 
     private static final Duration REFRESH_TOKEN_TTL = Duration.ofDays(14);
+    private static final Duration ROTATION_GRACE_WINDOW = Duration.ofSeconds(60);
 
     private final TenantRepository tenantRepository;
     private final UserAccountRepository userAccountRepository;
@@ -124,24 +125,33 @@ public class AuthenticationService {
         return issueTokensForUser(user, tenant);
     }
 
+    @Transactional(noRollbackFor = UnauthorizedException.class)
     public TenantProvisioningPort.AuthTokensResponse refresh(String rawRefreshToken) {
         if (rawRefreshToken == null || rawRefreshToken.isBlank()) {
             throw new UnauthorizedException("Refresh token is required.");
         }
         String hash = JwtTokenService.sha256Hex(rawRefreshToken);
-        RefreshToken existing = refreshTokenRepository.findByTokenHash(hash)
+        RefreshToken existing = refreshTokenRepository.findByTokenHashForUpdate(hash)
                 .orElseThrow(() -> new UnauthorizedException("Invalid refresh token."));
 
-        if (existing.isRevoked() || existing.getExpiresAt().isBefore(Instant.now())) {
-            for (RefreshToken token : refreshTokenRepository.findByUserIdAndRevokedFalse(existing.getUserId())) {
-                token.setRevoked(true);
-                refreshTokenRepository.save(token);
-            }
+        Instant now = Instant.now();
+        if (existing.getExpiresAt().isBefore(now)) {
+            revokeAllActiveTokensForUser(existing.getUserId());
             throw new UnauthorizedException("Refresh token is expired or already used.");
         }
 
-        existing.setRevoked(true);
-        refreshTokenRepository.save(existing);
+        if (existing.isRevoked()) {
+            boolean withinGraceWindow = existing.getRotatedAt() != null
+                    && existing.getRotatedAt().plus(ROTATION_GRACE_WINDOW).isAfter(now);
+            if (!withinGraceWindow) {
+                revokeAllActiveTokensForUser(existing.getUserId());
+                throw new UnauthorizedException("Refresh token is expired or already used.");
+            }
+        } else {
+            existing.setRevoked(true);
+            existing.setRotatedAt(now);
+            refreshTokenRepository.save(existing);
+        }
 
         UserAccount user = userAccountRepository.findById(existing.getUserId())
                 .orElseThrow(() -> new UnauthorizedException("User not found."));
@@ -152,6 +162,13 @@ public class AuthenticationService {
             throw new ForbiddenException("TENANT_SUSPENDED", "TENANT_SUSPENDED");
         }
         return issueTokensForUser(user, tenant);
+    }
+
+    private void revokeAllActiveTokensForUser(UUID userId) {
+        for (RefreshToken token : refreshTokenRepository.findByUserIdAndRevokedFalse(userId)) {
+            token.setRevoked(true);
+            refreshTokenRepository.save(token);
+        }
     }
 
     @Transactional
