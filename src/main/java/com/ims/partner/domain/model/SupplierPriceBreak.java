@@ -22,7 +22,7 @@ public class SupplierPriceBreak extends VersionedTenantEntity {
     private BigDecimal unitPrice;
 
     @Column(name = "currency", nullable = false, length = 3)
-    private String currency = "USD";
+    private String currency = "LKR";
 
     public UUID getSupplierPartId() {
         return supplierPartId;

@@ -43,7 +43,7 @@ public class PurchaseReturnOrder extends VersionedTenantEntity {
     private String resolutionType = ResolutionType.REPLACEMENT.name();
 
     @Column(name = "currency", nullable = false, length = 3)
-    private String currency = "USD";
+    private String currency = "LKR";
 
     @Column(name = "shipped_date")
     private LocalDate shippedDate;

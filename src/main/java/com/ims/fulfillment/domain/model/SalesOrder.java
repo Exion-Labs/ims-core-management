@@ -29,7 +29,7 @@ public class SalesOrder extends VersionedTenantEntity {
     private String status = "PENDING";
 
     @Column(nullable = false, length = 3)
-    private String currency = "USD";
+    private String currency = "LKR";
 
     @Column(name = "discount_type", nullable = false, length = 16)
     private String discountType = "NONE";

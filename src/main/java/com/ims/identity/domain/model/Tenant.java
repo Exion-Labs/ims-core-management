@@ -35,7 +35,7 @@ public class Tenant {
     private String status = Status.ACTIVE.name();
 
     @Column(name = "base_currency", nullable = false, length = 3)
-    private String baseCurrency = "USD";
+    private String baseCurrency = "LKR";
 
     @Column(name = "timezone", nullable = false, length = 64)
     private String timezone = "UTC";

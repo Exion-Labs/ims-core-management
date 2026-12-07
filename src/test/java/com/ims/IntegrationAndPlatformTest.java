@@ -3,6 +3,7 @@ package com.ims;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ims.config.security.TenantAuthAndContextFilter;
+import com.ims.entitlement.spi.EntitlementAdminPort;
 import com.ims.integration.WebhookDeliveryService;
 import com.ims.identity.spi.TenantProvisioningPort;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,6 +46,7 @@ class IntegrationAndPlatformTest {
     @Autowired MockMvc mockMvc;
     @Autowired ObjectMapper objectMapper;
     @Autowired TenantProvisioningPort TenantProvisioningPort;
+    @Autowired EntitlementAdminPort entitlementAdminPort;
 
     @Value("${ims.security.proxy-secret}")
     private String proxySecret;
@@ -64,6 +66,13 @@ class IntegrationAndPlatformTest {
                 "UTC",
                 "ENTERPRISE"
         ), true);
+        entitlementAdminPort.setFeatureOverride(
+                tenant.tenantId(),
+                "MANUFACTURING",
+                true,
+                null,
+                "Integration test BOM pricing rollup"
+        );
     }
 
     @Test
