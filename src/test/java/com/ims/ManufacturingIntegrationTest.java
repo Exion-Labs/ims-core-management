@@ -8,6 +8,7 @@ import com.ims.config.tenant.TenantContext;
 import com.ims.stock.domain.model.StockItem;
 import com.ims.stock.application.StockReconciliationJob;
 import com.ims.stock.application.StockService;
+import com.ims.entitlement.spi.EntitlementAdminPort;
 import com.ims.identity.spi.TenantProvisioningPort;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -67,6 +68,9 @@ class ManufacturingIntegrationTest {
     private TenantProvisioningPort TenantProvisioningPort;
 
     @Autowired
+    private EntitlementAdminPort entitlementAdminPort;
+
+    @Autowired
     private BuildService buildService;
 
     @Autowired
@@ -93,6 +97,7 @@ class ManufacturingIntegrationTest {
                 "UTC",
                 "ENTERPRISE"
         ), true);
+        entitlementAdminPort.setFeatureOverride(tenant.tenantId(), "MANUFACTURING", true, null, "Manufacturing integration test");
     }
 
     @Test

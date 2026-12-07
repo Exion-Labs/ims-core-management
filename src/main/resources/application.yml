@@ -61,7 +61,7 @@ ims:
     platform-jwt-secret: ${IMS_PLATFORM_JWT_SECRET:${IMS_JWT_SECRET:ims-dev-platform-jwt-secret-key-must-be-at-least-32-bytes-2026}}
     proxy-secret: ${IMS_PROXY_SECRET:ims-dev-bff-proxy-secret-2026}
     allowed-origins: ${IMS_ALLOWED_ORIGINS:http://localhost:3000}
-    access-token-minutes: 10
+    access-token-minutes: 30
   storage:
     endpoint: ${IMS_S3_ENDPOINT:http://localhost:3900}
     region: ${IMS_S3_REGION:us-east-1}

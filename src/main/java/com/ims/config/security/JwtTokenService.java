@@ -38,7 +38,7 @@ public class JwtTokenService {
     public JwtTokenService(
             @Value("${ims.security.jwt-secret:ims-dev-tenant-jwt-secret-key-must-be-at-least-32-bytes-long-2026}") String jwtSecret,
             @Value("${ims.security.platform-jwt-secret:ims-dev-platform-jwt-secret-key-must-be-at-least-32-bytes-2026}") String platformJwtSecret,
-            @Value("${ims.security.access-token-minutes:10}") long accessTokenMinutes
+            @Value("${ims.security.access-token-minutes:30}") long accessTokenMinutes
     ) {
         this.tenantSigningKey = Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8));
         this.platformSigningKey = Keys.hmacShaKeyFor(platformJwtSecret.getBytes(StandardCharsets.UTF_8));

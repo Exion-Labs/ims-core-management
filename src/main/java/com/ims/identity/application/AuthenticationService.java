@@ -42,6 +42,7 @@ import java.util.UUID;
 public class AuthenticationService {
 
     private static final Duration REFRESH_TOKEN_TTL = Duration.ofDays(14);
+    private static final Duration ROTATION_GRACE_WINDOW = Duration.ofSeconds(60);
 
     private final TenantRepository tenantRepository;
     private final UserAccountRepository userAccountRepository;
@@ -129,29 +130,73 @@ public class AuthenticationService {
             throw new UnauthorizedException("Refresh token is required.");
         }
         String hash = JwtTokenService.sha256Hex(rawRefreshToken);
-        RefreshToken existing = refreshTokenRepository.findByTokenHash(hash)
-                .orElseThrow(() -> new UnauthorizedException("Invalid refresh token."));
 
-        if (existing.isRevoked() || existing.getExpiresAt().isBefore(Instant.now())) {
-            for (RefreshToken token : refreshTokenRepository.findByUserIdAndRevokedFalse(existing.getUserId())) {
-                token.setRevoked(true);
-                refreshTokenRepository.save(token);
+        record VerifiedRefresh(UserAccount user, Tenant tenant, UUID familyId, UnauthorizedException unauthorized) {}
+
+        TransactionTemplate lockTx = new TransactionTemplate(transactionTemplate.getTransactionManager());
+        VerifiedRefresh verified = lockTx.execute(status -> {
+            RefreshToken existing = refreshTokenRepository.findByTokenHashForUpdate(hash).orElse(null);
+            if (existing == null) {
+                return new VerifiedRefresh(null, null, null, new UnauthorizedException("Invalid refresh token."));
             }
-            throw new UnauthorizedException("Refresh token is expired or already used.");
+
+            Instant now = Instant.now();
+            if (existing.getExpiresAt().isBefore(now)) {
+                revokeAllActiveTokensForUser(existing.getUserId());
+                return new VerifiedRefresh(null, null, null, new UnauthorizedException("Refresh token is expired or already used."));
+            }
+
+            if (existing.isExplicitlyRevoked()) {
+                revokeAllActiveTokensForUser(existing.getUserId());
+                return new VerifiedRefresh(null, null, null, new UnauthorizedException("Refresh token is expired or already used."));
+            }
+
+            UUID familyId = existing.getFamilyId() != null ? existing.getFamilyId() : existing.getId();
+            if (existing.isRevoked()) {
+                boolean withinGraceWindow = existing.getRotatedAt() != null
+                        && existing.getRotatedAt().plus(ROTATION_GRACE_WINDOW).isAfter(now);
+                if (!withinGraceWindow) {
+                    revokeAllActiveTokensForUser(existing.getUserId());
+                    return new VerifiedRefresh(null, null, null, new UnauthorizedException("Refresh token is expired or already used."));
+                }
+            } else {
+                existing.setFamilyId(familyId);
+                existing.setRevoked(true);
+                existing.setRotatedAt(now);
+                refreshTokenRepository.save(existing);
+            }
+
+            UserAccount user = userAccountRepository.findById(existing.getUserId()).orElse(null);
+            if (user == null) {
+                return new VerifiedRefresh(null, null, null, new UnauthorizedException("User not found."));
+            }
+            Tenant tenant = tenantRepository.findById(user.getTenantId()).orElse(null);
+            if (tenant == null) {
+                return new VerifiedRefresh(null, null, null, new UnauthorizedException("Tenant not found."));
+            }
+
+            if (!Tenant.Status.ACTIVE.name().equals(tenant.getStatus())) {
+                throw new ForbiddenException("TENANT_SUSPENDED", "TENANT_SUSPENDED");
+            }
+            return new VerifiedRefresh(user, tenant, familyId, null);
+        });
+
+        if (verified == null) {
+            throw new UnauthorizedException("Invalid refresh token.");
         }
-
-        existing.setRevoked(true);
-        refreshTokenRepository.save(existing);
-
-        UserAccount user = userAccountRepository.findById(existing.getUserId())
-                .orElseThrow(() -> new UnauthorizedException("User not found."));
-        Tenant tenant = tenantRepository.findById(user.getTenantId())
-                .orElseThrow(() -> new UnauthorizedException("Tenant not found."));
-
-        if (!Tenant.Status.ACTIVE.name().equals(tenant.getStatus())) {
-            throw new ForbiddenException("TENANT_SUSPENDED", "TENANT_SUSPENDED");
+        if (verified.unauthorized() != null) {
+            throw verified.unauthorized();
         }
-        return issueTokensForUser(user, tenant);
+        return issueTokensForUser(verified.user(), verified.tenant(), verified.familyId());
+    }
+
+    private void revokeAllActiveTokensForUser(UUID userId) {
+        for (RefreshToken token : refreshTokenRepository.findByUserIdAndExplicitlyRevokedFalse(userId)) {
+            token.setRevoked(true);
+            token.setExplicitlyRevoked(true);
+            token.setRotatedAt(null);
+            refreshTokenRepository.save(token);
+        }
     }
 
     @Transactional
@@ -162,7 +207,17 @@ public class AuthenticationService {
         String hash = JwtTokenService.sha256Hex(rawRefreshToken);
         refreshTokenRepository.findByTokenHash(hash).ifPresent(rt -> {
             rt.setRevoked(true);
+            rt.setExplicitlyRevoked(true);
             refreshTokenRepository.save(rt);
+            if (rt.getFamilyId() != null) {
+                for (RefreshToken familyMember : refreshTokenRepository.findByFamilyId(rt.getFamilyId())) {
+                    if (!familyMember.getId().equals(rt.getId())) {
+                        familyMember.setRevoked(true);
+                        familyMember.setExplicitlyRevoked(true);
+                        refreshTokenRepository.save(familyMember);
+                    }
+                }
+            }
             String actorEmail = userAccountRepository.findById(rt.getUserId())
                     .map(UserAccount::getEmail)
                     .orElse(null);
@@ -264,6 +319,10 @@ public class AuthenticationService {
     }
 
     public TenantProvisioningPort.AuthTokensResponse issueTokensForUser(UserAccount user, Tenant tenant) {
+        return issueTokensForUser(user, tenant, null);
+    }
+
+    private TenantProvisioningPort.AuthTokensResponse issueTokensForUser(UserAccount user, Tenant tenant, UUID familyId) {
         Set<String> permissions = resolveEffectivePermissions(tenant.getId(), user.getId());
         String accessToken = jwtTokenService.createTenantAccessToken(
                 user.getId(),
@@ -277,6 +336,7 @@ public class AuthenticationService {
         RefreshToken rt = new RefreshToken();
         rt.setUserId(user.getId());
         rt.setTenantId(tenant.getId());
+        rt.setFamilyId(familyId != null ? familyId : rt.getId());
         rt.setTokenHash(JwtTokenService.sha256Hex(rawRefreshToken));
         rt.setExpiresAt(Instant.now().plus(REFRESH_TOKEN_TTL));
         refreshTokenRepository.save(rt);

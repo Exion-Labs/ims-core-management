@@ -69,7 +69,7 @@ public class DevDataSeeder implements CommandLineRunner {
                     "admin@acme-robotics.dev",
                     "Alice Vance",
                     "Password123!",
-                    "USD",
+                    "LKR",
                     "America/New_York",
                     "PRO"
             ), true);
@@ -87,7 +87,7 @@ public class DevDataSeeder implements CommandLineRunner {
                     "admin@nordic-labs.dev",
                     "Erik Lindqvist",
                     "Password123!",
-                    "EUR",
+                    "LKR",
                     "Europe/Stockholm",
                     "STARTER"
             ), true);
@@ -146,7 +146,7 @@ public class DevDataSeeder implements CommandLineRunner {
             ));
             stockService.createStock(new StockService.CreateStockCommand(
                     scanner1.id(), mainWarehouse.id(), new BigDecimal("42"),
-                    null, "BATCH-2026-10", "OK", null, new BigDecimal("68.00"), "USD", "Retail Box", false, null, "Initial stock seed"
+                    null, "BATCH-2026-10", "OK", null, new BigDecimal("68.00"), "LKR", "Retail Box", false, null, "Initial stock seed"
             ));
 
             var printer1 = partService.createPart(new PartService.CreatePartCommand(
@@ -160,7 +160,7 @@ public class DevDataSeeder implements CommandLineRunner {
             ));
             stockService.createStock(new StockService.CreateStockCommand(
                     printer1.id(), mainWarehouse.id(), new BigDecimal("6"),
-                    null, "BATCH-2026-11", "OK", null, new BigDecimal("115.00"), "USD", "Box", false, null, "Low stock seed"
+                    null, "BATCH-2026-11", "OK", null, new BigDecimal("115.00"), "LKR", "Box", false, null, "Low stock seed"
             ));
 
             var paperRoll = partService.createPart(new PartService.CreatePartCommand(
@@ -174,7 +174,7 @@ public class DevDataSeeder implements CommandLineRunner {
             ));
             stockService.createStock(new StockService.CreateStockCommand(
                     paperRoll.id(), mainWarehouse.id(), new BigDecimal("85"),
-                    null, "LOT-PAPER-01", "OK", null, new BigDecimal("34.50"), "USD", "Carton", false, null, "Initial stock seed"
+                    null, "LOT-PAPER-01", "OK", null, new BigDecimal("34.50"), "LKR", "Carton", false, null, "Initial stock seed"
             ));
 
             var shippingLabels = partService.createPart(new PartService.CreatePartCommand(
@@ -188,7 +188,7 @@ public class DevDataSeeder implements CommandLineRunner {
             ));
             stockService.createStock(new StockService.CreateStockCommand(
                     shippingLabels.id(), mainWarehouse.id(), new BigDecimal("18"),
-                    null, "LOT-LBL-09", "OK", null, new BigDecimal("9.20"), "USD", "Roll", false, null, "Below min stock seed"
+                    null, "LOT-LBL-09", "OK", null, new BigDecimal("9.20"), "LKR", "Roll", false, null, "Below min stock seed"
             ));
 
             partService.createPart(new PartService.CreatePartCommand(

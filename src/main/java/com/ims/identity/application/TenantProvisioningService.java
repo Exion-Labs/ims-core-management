@@ -106,7 +106,7 @@ public class TenantProvisioningService implements TenantProvisioningPort {
         tenant.setName(cmd.tenantName().trim());
         tenant.setSlug(normalizedSlug);
         tenant.setStatus(Tenant.Status.ACTIVE.name());
-        tenant.setBaseCurrency(cmd.baseCurrency() != null && !cmd.baseCurrency().isBlank() ? cmd.baseCurrency().trim().toUpperCase(Locale.ROOT) : "USD");
+        tenant.setBaseCurrency(cmd.baseCurrency() != null && !cmd.baseCurrency().isBlank() ? cmd.baseCurrency().trim().toUpperCase(Locale.ROOT) : "LKR");
         tenant.setTimezone(cmd.timezone() != null && !cmd.timezone().isBlank() ? cmd.timezone().trim() : "UTC");
         final Tenant savedTenant = tenantRepository.save(tenant);
 
