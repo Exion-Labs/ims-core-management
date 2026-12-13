@@ -42,7 +42,7 @@ public class PurchaseOrder extends VersionedTenantEntity {
     private String status = Status.PENDING.name();
 
     @Column(name = "currency", nullable = false, length = 3)
-    private String currency = "USD";
+    private String currency = "LKR";
 
     @Column(name = "discount_type", nullable = false, length = 16)
     private String discountType = "NONE";

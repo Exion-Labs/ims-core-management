@@ -34,6 +34,15 @@ public class RefreshToken {
     @Column(name = "revoked", nullable = false)
     private boolean revoked = false;
 
+    @Column(name = "rotated_at")
+    private Instant rotatedAt;
+
+    @Column(name = "family_id")
+    private UUID familyId = this.id;
+
+    @Column(name = "explicitly_revoked", nullable = false)
+    private boolean explicitlyRevoked = false;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -83,6 +92,30 @@ public class RefreshToken {
 
     public void setRevoked(boolean revoked) {
         this.revoked = revoked;
+    }
+
+    public Instant getRotatedAt() {
+        return rotatedAt;
+    }
+
+    public void setRotatedAt(Instant rotatedAt) {
+        this.rotatedAt = rotatedAt;
+    }
+
+    public UUID getFamilyId() {
+        return familyId;
+    }
+
+    public void setFamilyId(UUID familyId) {
+        this.familyId = familyId;
+    }
+
+    public boolean isExplicitlyRevoked() {
+        return explicitlyRevoked;
+    }
+
+    public void setExplicitlyRevoked(boolean explicitlyRevoked) {
+        this.explicitlyRevoked = explicitlyRevoked;
     }
 
     public Instant getCreatedAt() {

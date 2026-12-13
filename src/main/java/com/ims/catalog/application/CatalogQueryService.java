@@ -30,6 +30,19 @@ public class CatalogQueryService implements CatalogReadPort {
 
     @Override
     @Transactional(readOnly = true)
+    public Optional<PartThreshold> findPartThreshold(UUID partId) {
+        return partRepository.findById(partId).map(p -> new PartThreshold(
+                p.getId(),
+                p.getIpn(),
+                p.getName(),
+                p.getUnit(),
+                p.getMinimumStock(),
+                p.isActive()
+        ));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public PartSummary requirePartSummary(UUID partId) {
         Part part = partRepository.findById(partId)
                 .orElseThrow(() -> new ResourceNotFoundException("Part not found: " + partId));

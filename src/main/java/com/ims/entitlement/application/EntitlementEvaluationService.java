@@ -109,7 +109,7 @@ public class EntitlementEvaluationService implements EntitlementFacade, Entitlem
                 Set.of(
                         Feature.API_ACCESS, Feature.IMPORT_EXPORT, Feature.SERIAL_TRACKING,
                         Feature.QUALITY_TESTS, Feature.BARCODES, Feature.MULTI_CURRENCY,
-                        Feature.PURCHASING, Feature.MANUFACTURING, Feature.SALES,
+                        Feature.PURCHASING, Feature.SALES,
                         Feature.RETURNS, Feature.TRANSFERS
                 ),
                 Map.of(
@@ -138,7 +138,7 @@ public class EntitlementEvaluationService implements EntitlementFacade, Entitlem
                 Set.of(
                         Feature.API_ACCESS, Feature.IMPORT_EXPORT, Feature.SERIAL_TRACKING,
                         Feature.QUALITY_TESTS, Feature.BARCODES, Feature.MULTI_CURRENCY,
-                        Feature.PURCHASING, Feature.MANUFACTURING, Feature.SALES,
+                        Feature.PURCHASING, Feature.SALES,
                         Feature.RETURNS, Feature.TRANSFERS, Feature.PRICING_ROLLUP,
                         Feature.WEBHOOKS, Feature.REALTIME
                 ),
@@ -155,7 +155,7 @@ public class EntitlementEvaluationService implements EntitlementFacade, Entitlem
                 Set.of(
                         Feature.API_ACCESS, Feature.IMPORT_EXPORT, Feature.SERIAL_TRACKING,
                         Feature.QUALITY_TESTS, Feature.BARCODES, Feature.MULTI_CURRENCY,
-                        Feature.PURCHASING, Feature.MANUFACTURING, Feature.SALES,
+                        Feature.PURCHASING, Feature.SALES,
                         Feature.RETURNS, Feature.TRANSFERS, Feature.PRICING_ROLLUP,
                         Feature.CUSTOM_REPORTS, Feature.WEBHOOKS, Feature.REALTIME
                 ),

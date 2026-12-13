@@ -36,7 +36,7 @@ public class Company extends VersionedTenantEntity {
     private String taxId;
 
     @Column(name = "default_currency", nullable = false, length = 3)
-    private String defaultCurrency = "USD";
+    private String defaultCurrency = "LKR";
 
     @Column(name = "supplier", nullable = false)
     private boolean supplier = false;

@@ -30,7 +30,7 @@ services:
       - "127.0.0.1:${PORT:-8080}:8080"
     environment:
       PORT: 8080
-      JAVA_TOOL_OPTIONS: ${JAVA_OPTS:--Xms256m -Xmx512m}
+      JAVA_TOOL_OPTIONS: ${JAVA_OPTS:--Xms128m -Xmx384m -XX:MaxMetaspaceSize=160m -XX:+UseSerialGC -XX:TieredStopAtLevel=1}
       DB_URL: ${DB_URL:-jdbc:postgresql://postgres:5432/ims}
       DB_USER: ${DB_USER:-ims}
       DB_PASSWORD: ${DB_PASSWORD:-}
@@ -49,7 +49,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 180s
 
   # Optional: If you run another JAR/service on the same VPS, place its files in
   # ~/app/other-service/ (safe from backend CI deploys) and uncomment below:

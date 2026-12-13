@@ -28,7 +28,7 @@ public class PurchaseOrderExtraLine extends VersionedTenantEntity {
     private BigDecimal unitPrice = BigDecimal.ZERO;
 
     @Column(name = "currency", nullable = false, length = 3)
-    private String currency = "USD";
+    private String currency = "LKR";
 
     public UUID getPurchaseOrderId() {
         return purchaseOrderId;

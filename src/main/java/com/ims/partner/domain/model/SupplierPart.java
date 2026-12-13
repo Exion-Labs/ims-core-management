@@ -40,7 +40,7 @@ public class SupplierPart extends VersionedTenantEntity {
     private Integer leadTimeDays;
 
     @Column(name = "currency", nullable = false, length = 3)
-    private String currency = "USD";
+    private String currency = "LKR";
 
     @Column(name = "custom_barcode", length = 128)
     private String customBarcode;

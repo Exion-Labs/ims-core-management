@@ -18,7 +18,7 @@ public abstract class BaseFinancialTransaction extends BaseTenantEntity {
     private BigDecimal amount;
 
     @Column(name = "currency", nullable = false, length = 3)
-    private String currency = "USD";
+    private String currency = "LKR";
 
     @Column(name = "payment_method", nullable = false, length = 32)
     private String paymentMethod = "CASH";
