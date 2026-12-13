@@ -202,13 +202,12 @@ public class PlatformService implements ApplicationRunner {
         );
     }
 
-    @Transactional
     public TenantSummaryView createTenant(
             JwtTokenService.PlatformUserPrincipal actor,
             TenantProvisioningPort.ProvisionTenantCommand cmd
     ) {
         TenantProvisioningPort.AuthTokensResponse tokens = tenantProvisioningPort.registerTenant(cmd, true);
-        platformAuditRecorder.record(PlatformAuditEntry.tenantCreated(actor, tokens.tenantId(), tokens.tenantSlug(), tokens.email()));
+        platformAuditRecorder.recordInNewTransaction(PlatformAuditEntry.tenantCreated(actor, tokens.tenantId(), tokens.tenantSlug(), tokens.email()));
         return getTenantSummary(tokens.tenantId());
     }
 

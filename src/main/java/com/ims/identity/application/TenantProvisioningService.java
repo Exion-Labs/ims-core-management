@@ -30,6 +30,7 @@ import com.ims.shared.exception.ForbiddenException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
@@ -50,7 +51,7 @@ public class TenantProvisioningService implements TenantProvisioningPort {
     private final AuthenticationService authenticationService;
     private final OutboxWriter outboxWriter;
     private final PasswordEncoder passwordEncoder;
-    private final TransactionTemplate transactionTemplate;
+    private final TransactionTemplate requiresNewTx;
     private final List<TenantBootstrapContributor> bootstrapContributors;
     private final AuditRecorder auditRecorder;
     private final boolean publicSignupEnabled;
@@ -81,7 +82,8 @@ public class TenantProvisioningService implements TenantProvisioningPort {
         this.authenticationService = authenticationService;
         this.outboxWriter = outboxWriter;
         this.passwordEncoder = passwordEncoder;
-        this.transactionTemplate = transactionTemplate;
+        this.requiresNewTx = new TransactionTemplate(transactionTemplate.getTransactionManager());
+        this.requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.bootstrapContributors = bootstrapContributors;
         this.auditRecorder = auditRecorder;
         this.publicSignupEnabled = publicSignupEnabled;
@@ -94,13 +96,7 @@ public class TenantProvisioningService implements TenantProvisioningPort {
         }
         String normalizedSlug = cmd.tenantSlug().trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9-]", "-");
         String normalizedEmail = cmd.adminEmail().trim().toLowerCase(Locale.ROOT);
-
-        if (tenantRepository.existsBySlug(normalizedSlug)) {
-            throw new ConflictException("Tenant slug '" + normalizedSlug + "' is already taken.");
-        }
-        if (userAccountRepository.existsByEmailIgnoreCase(normalizedEmail)) {
-            throw new ConflictException("Email '" + normalizedEmail + "' is already registered.");
-        }
+        String encodedPassword = passwordEncoder.encode(cmd.adminPassword());
 
         Tenant tenant = new Tenant();
         tenant.setName(cmd.tenantName().trim());
@@ -108,80 +104,93 @@ public class TenantProvisioningService implements TenantProvisioningPort {
         tenant.setStatus(Tenant.Status.ACTIVE.name());
         tenant.setBaseCurrency(cmd.baseCurrency() != null && !cmd.baseCurrency().isBlank() ? cmd.baseCurrency().trim().toUpperCase(Locale.ROOT) : "USD");
         tenant.setTimezone(cmd.timezone() != null && !cmd.timezone().isBlank() ? cmd.timezone().trim() : "UTC");
-        final Tenant savedTenant = tenantRepository.save(tenant);
-
-        final String assignedPlanCode = entitlementAdminPort.assignInitialPlan(savedTenant.getId(), cmd.planCode());
 
         UserAccount admin = new UserAccount();
-        admin.setTenantId(savedTenant.getId());
+        admin.setTenantId(tenant.getId());
         admin.setEmail(normalizedEmail);
         admin.setFullName(cmd.adminFullName().trim());
-        admin.setPasswordHash(passwordEncoder.encode(cmd.adminPassword()));
+        admin.setPasswordHash(encodedPassword);
         admin.setStatus(UserAccount.Status.ACTIVE.name());
         admin.setLastLoginAt(Instant.now());
-        final UserAccount savedAdmin = userAccountRepository.save(admin);
 
-        TenantContext.runAs(savedTenant.getId(), () -> {
-            AuditContext.Snapshot adminAudit = new AuditContext.Snapshot(
-                    ActorType.USER, savedAdmin.getId(), savedAdmin.getEmail(), null, UUID.randomUUID().toString(), null, null, AuditSource.PUBLIC_AUTH, null
-            );
-            AuditContext.runWith(adminAudit, () -> transactionTemplate.executeWithoutResult(status -> {
-                Role adminRole = new Role();
-                adminRole.setName("Administrator");
-                adminRole.setDescription("Full administrative access to all enabled features");
-                adminRole.setSystemRole(true);
-                adminRole.setPermissions(Permission.allCodes());
-                adminRole = roleRepository.save(adminRole);
+        record ProvisionedEntities(Tenant tenant, UserAccount admin) {}
 
-                Role operatorRole = new Role();
-                operatorRole.setName("Operator");
-                operatorRole.setDescription("Standard warehouse and catalog operations");
-                operatorRole.setSystemRole(true);
-                operatorRole.setPermissions(List.of(
-                        Permission.PART_VIEW.getCode(), Permission.PART_CREATE.getCode(), Permission.PART_UPDATE.getCode(),
-                        Permission.STOCK_VIEW.getCode(), Permission.STOCK_CREATE.getCode(), Permission.STOCK_UPDATE.getCode(),
-                        Permission.COMPANY_VIEW.getCode(), Permission.BUILD_VIEW.getCode(), Permission.ORDER_VIEW.getCode()
-                ));
-                roleRepository.save(operatorRole);
+        ProvisionedEntities provisioned = TenantContext.callUncheckedAs(tenant.getId(), () ->
+                requiresNewTx.execute(status -> {
+                    if (tenantRepository.existsBySlug(normalizedSlug)) {
+                        throw new ConflictException("Tenant slug '" + normalizedSlug + "' is already taken.");
+                    }
+                    if (userAccountRepository.existsByEmailIgnoreCase(normalizedEmail)) {
+                        throw new ConflictException("Email '" + normalizedEmail + "' is already registered.");
+                    }
 
-                Role viewerRole = new Role();
-                viewerRole.setName("Viewer");
-                viewerRole.setDescription("Read-only access across domains");
-                viewerRole.setSystemRole(true);
-                viewerRole.setPermissions(List.of(
-                        Permission.PART_VIEW.getCode(), Permission.STOCK_VIEW.getCode(),
-                        Permission.COMPANY_VIEW.getCode(), Permission.BUILD_VIEW.getCode(), Permission.ORDER_VIEW.getCode()
-                ));
-                roleRepository.save(viewerRole);
+                    Tenant savedTenant = tenantRepository.saveAndFlush(tenant);
+                    String assignedPlanCode = entitlementAdminPort.assignInitialPlan(savedTenant.getId(), cmd.planCode());
+                    UserAccount savedAdmin = userAccountRepository.saveAndFlush(admin);
 
-                UserRoleAssignment assignment = new UserRoleAssignment();
-                assignment.setUserId(savedAdmin.getId());
-                assignment.setRoleId(adminRole.getId());
-                userRoleAssignmentRepository.save(assignment);
+                    AuditContext.Snapshot adminAudit = new AuditContext.Snapshot(
+                            ActorType.USER, savedAdmin.getId(), savedAdmin.getEmail(), null, UUID.randomUUID().toString(), null, null, AuditSource.PUBLIC_AUTH, null
+                    );
+                    AuditContext.runWith(adminAudit, () -> {
+                        Role adminRole = new Role();
+                        adminRole.setName("Administrator");
+                        adminRole.setDescription("Full administrative access to all enabled features");
+                        adminRole.setSystemRole(true);
+                        adminRole.setPermissions(Permission.allCodes());
+                        adminRole = roleRepository.save(adminRole);
 
-                referenceSequenceService.seedDefaultsIfEmpty();
-                seedDefaultTenantSettings(savedTenant);
+                        Role operatorRole = new Role();
+                        operatorRole.setName("Operator");
+                        operatorRole.setDescription("Standard warehouse and catalog operations");
+                        operatorRole.setSystemRole(true);
+                        operatorRole.setPermissions(List.of(
+                                Permission.PART_VIEW.getCode(), Permission.PART_CREATE.getCode(), Permission.PART_UPDATE.getCode(),
+                                Permission.STOCK_VIEW.getCode(), Permission.STOCK_CREATE.getCode(), Permission.STOCK_UPDATE.getCode(),
+                                Permission.COMPANY_VIEW.getCode(), Permission.BUILD_VIEW.getCode(), Permission.ORDER_VIEW.getCode()
+                        ));
+                        roleRepository.save(operatorRole);
 
-                for (TenantBootstrapContributor contributor : bootstrapContributors) {
-                    contributor.seedDefaults(savedTenant.getId(), savedTenant.getName(), savedTenant.getBaseCurrency(), savedTenant.getTimezone());
-                }
+                        Role viewerRole = new Role();
+                        viewerRole.setName("Viewer");
+                        viewerRole.setDescription("Read-only access across domains");
+                        viewerRole.setSystemRole(true);
+                        viewerRole.setPermissions(List.of(
+                                Permission.PART_VIEW.getCode(), Permission.STOCK_VIEW.getCode(),
+                                Permission.COMPANY_VIEW.getCode(), Permission.BUILD_VIEW.getCode(), Permission.ORDER_VIEW.getCode()
+                        ));
+                        roleRepository.save(viewerRole);
 
-                outboxWriter.enqueue(new TenantRegisteredEvent(
-                        savedTenant.getId(), savedTenant.getSlug(), assignedPlanCode, Instant.now()
-                ));
+                        UserRoleAssignment assignment = new UserRoleAssignment();
+                        assignment.setUserId(savedAdmin.getId());
+                        assignment.setRoleId(adminRole.getId());
+                        userRoleAssignmentRepository.save(assignment);
 
-                auditRecorder.record(IdentityAuditEntry.createOrganization(new OrganizationSnapshot(
-                        savedTenant.getId(), savedTenant.getName(), savedTenant.getSlug(), savedTenant.getStatus(),
-                        savedTenant.getBaseCurrency(), savedTenant.getTimezone(), savedTenant.getLogoUrl()
-                )));
-                auditRecorder.record(IdentityAuditEntry.createAdminUser(new UserSnapshot(
-                        savedAdmin.getId(), savedAdmin.getEmail(), savedAdmin.getFullName(),
-                        savedAdmin.getStatus(), List.of("Administrator")
-                )));
-            }));
-        });
+                        referenceSequenceService.seedDefaultsIfEmpty();
+                        seedDefaultTenantSettings(savedTenant);
 
-        return authenticationService.issueTokensForUser(savedAdmin, savedTenant);
+                        for (TenantBootstrapContributor contributor : bootstrapContributors) {
+                            contributor.seedDefaults(savedTenant.getId(), savedTenant.getName(), savedTenant.getBaseCurrency(), savedTenant.getTimezone());
+                        }
+
+                        outboxWriter.enqueue(new TenantRegisteredEvent(
+                                savedTenant.getId(), savedTenant.getSlug(), assignedPlanCode, Instant.now()
+                        ));
+
+                        auditRecorder.record(IdentityAuditEntry.createOrganization(new OrganizationSnapshot(
+                                savedTenant.getId(), savedTenant.getName(), savedTenant.getSlug(), savedTenant.getStatus(),
+                                savedTenant.getBaseCurrency(), savedTenant.getTimezone(), savedTenant.getLogoUrl()
+                        )));
+                        auditRecorder.record(IdentityAuditEntry.createAdminUser(new UserSnapshot(
+                                savedAdmin.getId(), savedAdmin.getEmail(), savedAdmin.getFullName(),
+                                savedAdmin.getStatus(), List.of("Administrator")
+                        )));
+                    });
+
+                    return new ProvisionedEntities(savedTenant, savedAdmin);
+                })
+        );
+
+        return authenticationService.issueTokensForUser(provisioned.admin(), provisioned.tenant());
     }
 
     private void seedDefaultTenantSettings(Tenant tenant) {

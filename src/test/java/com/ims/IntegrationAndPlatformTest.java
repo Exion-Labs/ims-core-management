@@ -206,6 +206,38 @@ class IntegrationAndPlatformTest {
                         .content(objectMapper.writeValueAsString(Map.of("enabled", true))))
                 .andExpect(status().isUnprocessableEntity());
 
+        // Create tenant from Platform Console and verify tenant-scoped roles & admin login
+        String createdSlug = "plat-created-" + UUID.randomUUID().toString().substring(0, 8);
+        String createdEmail = "admin-" + createdSlug + "@example.com";
+        mockMvc.perform(post("/api/platform/v1/tenants")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + platformToken)
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "tenantName", "Platform Created Corp",
+                                "tenantSlug", createdSlug,
+                                "adminEmail", createdEmail,
+                                "adminFullName", "Platform Owner",
+                                "adminPassword", "Password123!",
+                                "baseCurrency", "USD",
+                                "timezone", "UTC",
+                                "planCode", "PRO"
+                        ))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.slug").value(createdSlug))
+                .andExpect(jsonPath("$.planCode").value("PRO"))
+                .andExpect(jsonPath("$.userCount").value(1));
+
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "email", createdEmail,
+                                "password", "Password123!"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                .andExpect(jsonPath("$.permissions").isNotEmpty());
+
         // Usage snapshot + Support session
         mockMvc.perform(post("/api/platform/v1/tenants/" + tenant.tenantId() + "/usage-snapshots")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + platformToken)
