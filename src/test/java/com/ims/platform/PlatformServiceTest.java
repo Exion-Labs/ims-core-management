@@ -162,4 +162,34 @@ class PlatformServiceTest {
         assertThat(existing.isActive()).isTrue();
         verify(platformUserRepository).saveAndFlush(existing);
     }
+
+    @Test
+    void createTenantDelegatesToProvisioningAndRecordsAuditInNewTransaction() {
+        UUID tId = UUID.randomUUID();
+        UUID uId = UUID.randomUUID();
+        UUID opId = UUID.randomUUID();
+        var actor = new JwtTokenService.PlatformUserPrincipal(opId, "platform@ims.dev", "Admin", "PLATFORM_ADMIN");
+        var cmd = new TenantProvisioningPort.ProvisionTenantCommand(
+                "Beta Corp", "beta-corp", "admin@beta.io", "Beta Admin", "Password123!", "USD", "UTC", "PRO"
+        );
+        var tokens = new TenantProvisioningPort.AuthTokensResponse(
+                "at", "rt", 1800L, uId, tId, "Beta Corp", "beta-corp", "admin@beta.io", "Beta Admin", java.util.Set.of("ADMIN:VIEW")
+        );
+        var summary = new TenantReadPort.TenantSummary(tId, "Beta Corp", "beta-corp", "ACTIVE", "USD", "UTC", Instant.now());
+
+        when(tenantProvisioningPort.registerTenant(cmd, true)).thenReturn(tokens);
+        when(tenantReadPort.findById(tId)).thenReturn(Optional.of(summary));
+        when(entitlementAdminPort.getTenantPlanSummaries(List.of(tId)))
+                .thenReturn(Map.of(tId, new EntitlementAdminPort.TenantPlanSummary("PRO", "Professional")));
+        when(tenantReadPort.countUsersForTenant(tId)).thenReturn(1L);
+
+        PlatformService.TenantSummaryView view = service.createTenant(actor, cmd);
+
+        assertThat(view.id()).isEqualTo(tId);
+        assertThat(view.slug()).isEqualTo("beta-corp");
+        assertThat(view.planCode()).isEqualTo("PRO");
+        assertThat(view.userCount()).isEqualTo(1L);
+        verify(tenantProvisioningPort).registerTenant(cmd, true);
+        verify(platformAuditRecorder).recordInNewTransaction(any());
+    }
 }
