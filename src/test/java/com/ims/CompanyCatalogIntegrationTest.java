@@ -98,7 +98,7 @@ class CompanyCatalogIntegrationTest {
                         .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
-                                "ipn", "CAP-100N-0402",
+                                "ipn", "CAP-001",
                                 "name", "MLCC 100nF 50V 0402",
                                 "unit", "pcs"
                         ))))
@@ -132,6 +132,29 @@ class CompanyCatalogIntegrationTest {
         // 5. Link to Supplier 1 (Mouser, packQuantity = 100 pcs/pack, USD) and Supplier 2 (Wurth, packQuantity = 1000 pcs/reel, EUR)
         UUID mouserSpId = createSupplierPart(partId, mouserId, murataMpId, "81-GRM155R71H104KE14D", new BigDecimal("100"), "USD", "SUP-BC-MOUSER-01");
         UUID wurthSpId = createSupplierPart(partId, wurthId, tdkMpId, "WE-REEL-100N", new BigDecimal("1000"), "EUR", "SUP-BC-WURTH-01");
+
+        // 5b. Live supplier SKU check & case-insensitive search by internal IPN
+        mockMvc.perform(get("/api/v1/companies/" + wurthId + "/supplier-parts/check-sku")
+                        .param("sku", "we-reel-100n")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantUsd.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.available").value(false))
+                .andExpect(jsonPath("$.existingPartIpn").value("CAP-001"));
+
+        mockMvc.perform(get("/api/v1/companies/" + mouserId + "/supplier-parts/check-sku")
+                        .param("sku", "we-reel-100n")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantUsd.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.available").value(true));
+
+        mockMvc.perform(get("/api/v1/companies/" + wurthId + "/supplier-parts")
+                        .param("q", "cap-001")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantUsd.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
 
         // 6. Add tiered price breaks on Wurth in EUR:
         //    - minQty 1 reel (1000 pcs): 80.00 EUR -> converts to 100.00 USD per reel (0.1000 USD per internal pc)

@@ -85,5 +85,16 @@ class CompanyServiceTest {
         );
         assertThat(updated.code()).isEqualTo("B2");
         assertThat(updated.creditLimit()).isNull();
+
+        // Rejects supplier SKU exceeding 120 characters after trim + uppercase
+        UUID partId = UUID.randomUUID();
+        existing.setSupplier(true);
+        when(catalogReadPort.requirePartSummary(partId)).thenReturn(
+                new CatalogReadPort.PartSummary(partId, "EL-001", "Sensor", "", "pcs", "A", true, false, true, false, true, false, false)
+        );
+        String tooLongSku = "a".repeat(121);
+        assertThatThrownBy(() -> service.createSupplierPart(new CompanyService.CreateSupplierPartCommand(
+                partId, id, null, tooLongSku, null, BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, null, "USD", null
+        ))).isInstanceOf(ValidationException.class);
     }
 }

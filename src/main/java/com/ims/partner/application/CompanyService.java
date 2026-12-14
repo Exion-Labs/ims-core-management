@@ -47,6 +47,15 @@ import java.util.UUID;
 @RequiresFeature(Feature.COMPANIES)
 public class CompanyService {
 
+    public record SupplierSkuAvailabilityView(
+            boolean available,
+            UUID existingSupplierPartId,
+            String existingSku,
+            UUID existingPartId,
+            String existingPartIpn,
+            String existingPartName
+    ) {}
+
     public record CompanyView(
             UUID id,
             String name,
@@ -699,6 +708,28 @@ public class CompanyService {
     }
 
     @Transactional(readOnly = true)
+    public SupplierSkuAvailabilityView checkSupplierSkuAvailability(UUID supplierId, String sku) {
+        requireCompany(supplierId);
+        if (sku == null || sku.isBlank()) {
+            return new SupplierSkuAvailabilityView(true, null, null, null, null, null);
+        }
+        String normalizedSku = sku.trim().toUpperCase(Locale.ROOT);
+        return supplierPartRepository.findBySupplierIdAndSkuIgnoreCase(supplierId, normalizedSku)
+                .map(sp -> {
+                    CatalogReadPort.PartSummary part = catalogReadPort.findPartSummary(sp.getPartId()).orElse(null);
+                    return new SupplierSkuAvailabilityView(
+                            false,
+                            sp.getId(),
+                            sp.getSku(),
+                            sp.getPartId(),
+                            part != null ? part.ipn() : null,
+                            part != null ? part.name() : null
+                    );
+                })
+                .orElseGet(() -> new SupplierSkuAvailabilityView(true, null, null, null, null, null));
+    }
+
+    @Transactional(readOnly = true)
     public SupplierPartView getSupplierPart(UUID id) {
         SupplierPart sp = requireSupplierPart(id);
         return enrichSupplierPart(sp);
@@ -709,7 +740,30 @@ public class CompanyService {
         if (barcode == null || barcode.isBlank()) {
             return Optional.empty();
         }
-        return supplierPartRepository.findByCustomBarcode(barcode.trim()).map(this::enrichSupplierPart);
+        String trimmed = barcode.trim();
+        Optional<SupplierPart> exact = supplierPartRepository.findByCustomBarcode(trimmed);
+        if (exact.isPresent()) {
+            return exact.map(this::enrichSupplierPart);
+        }
+        List<SupplierPart> ci = supplierPartRepository.findTop2ByCustomBarcodeIgnoreCase(trimmed);
+        return ci.size() == 1 ? Optional.of(enrichSupplierPart(ci.getFirst())) : Optional.empty();
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<UUID> findSupplierPartIdByExactBarcode(String barcode) {
+        if (barcode == null || barcode.isBlank()) {
+            return Optional.empty();
+        }
+        return supplierPartRepository.findByCustomBarcode(barcode.trim()).map(SupplierPart::getId);
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<UUID> findSupplierPartIdByBarcodeIgnoreCaseUnambiguous(String barcode) {
+        if (barcode == null || barcode.isBlank()) {
+            return Optional.empty();
+        }
+        List<SupplierPart> ci = supplierPartRepository.findTop2ByCustomBarcodeIgnoreCase(barcode.trim());
+        return ci.size() == 1 ? Optional.of(ci.getFirst().getId()) : Optional.empty();
     }
 
     @Transactional
@@ -731,7 +785,10 @@ public class CompanyService {
             }
         }
 
-        String sku = cmd.sku().trim();
+        String sku = cmd.sku().trim().toUpperCase(Locale.ROOT);
+        if (sku.length() > 120) {
+            throw new ValidationException("Vendor SKU must be at most 120 characters");
+        }
         if (supplierPartRepository.existsBySupplierIdAndSkuIgnoreCase(supplier.getId(), sku)) {
             throw new ConflictException("Supplier SKU '" + sku + "' already exists for " + supplier.getName());
         }
@@ -872,13 +929,14 @@ public class CompanyService {
     public boolean commitImportedSupplierPartRow(Map<String, String> mappedRow) {
         String ipn = mappedRow.getOrDefault("ipn", "").trim();
         String supplierName = mappedRow.getOrDefault("supplierName", "").trim();
-        String sku = mappedRow.getOrDefault("sku", "").trim();
+        String sku = mappedRow.getOrDefault("sku", "").trim().toUpperCase(Locale.ROOT);
         if (ipn.isEmpty() || supplierName.isEmpty() || sku.isEmpty()) {
             return false;
         }
-        CatalogReadPort.PartSummary part = catalogReadPort.searchPartsByKeyword(ipn, 10).stream()
-                .filter(p -> p.ipn().equalsIgnoreCase(ipn))
-                .findFirst()
+        if (sku.length() > 120) {
+            throw new ValidationException("Vendor SKU must be at most 120 characters");
+        }
+        CatalogReadPort.PartSummary part = catalogReadPort.findFirstPartByIpn(ipn)
                 .orElseThrow(() -> new ResourceNotFoundException("Part not found for IPN: " + ipn));
 
         Company supplier = companyRepository.findByNameIgnoreCase(supplierName)

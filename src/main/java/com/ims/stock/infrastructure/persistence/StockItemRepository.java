@@ -40,9 +40,13 @@ public interface StockItemRepository extends JpaRepository<StockItem, UUID>, Jpa
 
     boolean existsByPartIdAndSerialNumber(UUID partId, String serialNumber);
 
+    boolean existsByPartIdAndSerialNumberIgnoreCase(UUID partId, String serialNumber);
+
     Optional<StockItem> findByPartIdAndSerialNumber(UUID partId, String serialNumber);
 
     Optional<StockItem> findByCustomBarcode(String customBarcode);
+
+    List<StockItem> findTop2ByCustomBarcodeIgnoreCase(String customBarcode);
 
     List<StockItem> findByPartIdOrderByCreatedAtDesc(UUID partId);
 

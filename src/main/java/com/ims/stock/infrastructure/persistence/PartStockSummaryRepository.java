@@ -2,7 +2,9 @@ package com.ims.stock.infrastructure.persistence;
 
 import com.ims.stock.domain.model.*;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -16,6 +18,10 @@ import java.util.UUID;
 public interface PartStockSummaryRepository extends JpaRepository<PartStockSummary, UUID> {
 
     Optional<PartStockSummary> findByPartId(UUID partId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from PartStockSummary s where s.partId = :partId")
+    Optional<PartStockSummary> findByPartIdForUpdate(@Param("partId") UUID partId);
 
     List<PartStockSummary> findByPartIdIn(Collection<UUID> partIds);
 
