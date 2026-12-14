@@ -304,6 +304,10 @@ public class StockService {
             subtreePrefix = null;
         }
 
+        final List<UUID> matchingPartIds = (filter.q() != null && !filter.q().isBlank())
+                ? catalogReadPort.searchMatchingPartIds(filter.q(), 200)
+                : List.of();
+
         Specification<StockItem> spec = (root, query, cb) -> {
             List<Predicate> preds = new ArrayList<>();
             preds.add(cb.greaterThan(root.get("quantity"), BigDecimal.ZERO));
@@ -352,11 +356,14 @@ public class StockService {
             }
             if (filter.q() != null && !filter.q().isBlank()) {
                 String pat = "%" + filter.q().trim().toLowerCase(Locale.ROOT) + "%";
-                preds.add(cb.or(
-                        cb.like(cb.lower(cb.coalesce(root.get("batchCode"), "")), pat),
-                        cb.like(cb.lower(cb.coalesce(root.get("serialNumber"), "")), pat),
-                        cb.like(cb.lower(cb.coalesce(root.get("customBarcode"), "")), pat)
-                ));
+                List<Predicate> qPreds = new ArrayList<>();
+                qPreds.add(cb.like(cb.lower(cb.coalesce(root.get("batchCode"), "")), pat));
+                qPreds.add(cb.like(cb.lower(cb.coalesce(root.get("serialNumber"), "")), pat));
+                qPreds.add(cb.like(cb.lower(cb.coalesce(root.get("customBarcode"), "")), pat));
+                if (!matchingPartIds.isEmpty()) {
+                    qPreds.add(root.get("partId").in(matchingPartIds));
+                }
+                preds.add(cb.or(qPreds.toArray(new Predicate[0])));
             }
             return cb.and(preds.toArray(new Predicate[0]));
         };
@@ -473,7 +480,7 @@ public class StockService {
                 throw new BusinessRuleException("SERIALIZED_STOCK_QUANTITY_MUST_BE_ONE: Serialized stock items must have quantity == 1"
                 );
             }
-            if (stockItemRepository.existsByPartIdAndSerialNumber(part.id(), serial)) {
+            if (stockItemRepository.existsByPartIdAndSerialNumberIgnoreCase(part.id(), serial)) {
                 throw new ConflictException("Serial number '" + serial + "' already exists for part '" + part.ipn() + "'"
                 );
             }
@@ -761,7 +768,7 @@ public class StockService {
         }
 
         for (String sn : serials) {
-            if (stockItemRepository.existsByPartIdAndSerialNumber(part.id(), sn)) {
+            if (stockItemRepository.existsByPartIdAndSerialNumberIgnoreCase(part.id(), sn)) {
                 throw new ConflictException("Serial number '" + sn + "' already exists for part " + part.ipn());
             }
         }
@@ -1285,14 +1292,9 @@ public class StockService {
             return false;
         }
         BigDecimal quantity = new BigDecimal(qtyStr);
-        List<CatalogReadPort.PartSummary> matchingParts = catalogReadPort.searchPartsByKeyword(ipn, 20);
-        CatalogReadPort.PartSummary part = matchingParts.stream()
-                .filter(p -> p.ipn().equalsIgnoreCase(ipn) && p.revision().equalsIgnoreCase(revision))
-                .findFirst()
-                .orElseGet(() -> matchingParts.stream()
-                        .filter(p -> p.ipn().equalsIgnoreCase(ipn))
-                        .findFirst()
-                        .orElseThrow(() -> new ResourceNotFoundException("Part not found for IPN: " + ipn)));
+        CatalogReadPort.PartSummary part = catalogReadPort.findPartByIpn(ipn, revision)
+                .or(() -> catalogReadPort.findFirstPartByIpn(ipn))
+                .orElseThrow(() -> new ResourceNotFoundException("Part not found for IPN: " + ipn));
 
         UUID locationId = null;
         String locationName = mappedRow.getOrDefault("location", "").trim();

@@ -77,12 +77,17 @@ class PartServiceTest {
         ))).isInstanceOf(ValidationException.class);
 
         assertThatThrownBy(() -> service.createPart(new PartService.CreatePartCommand(
-                "R-1", " ", null, null, null, null, null, null, null,
+                "R-001", " ", null, null, null, null, null, null, null,
                 true, false, false, true, false, true, false, false, null, null
         ))).isInstanceOf(ValidationException.class);
 
         assertThatThrownBy(() -> service.createPart(new PartService.CreatePartCommand(
-                "V-1", "Virtual", null, null, null, null, null, null, null,
+                "ITEM-001", "Bad Format", null, null, null, null, null, null, null,
+                true, false, false, true, false, true, false, false, null, null
+        ))).isInstanceOf(ValidationException.class);
+
+        assertThatThrownBy(() -> service.createPart(new PartService.CreatePartCommand(
+                "V-001", "Virtual", null, null, null, null, null, null, null,
                 true, false, false, true, false, true, false, true, null, null
         ))).isInstanceOf(BusinessRuleException.class);
 
@@ -94,13 +99,13 @@ class PartServiceTest {
         when(categoryService.requireCategory(structCatId)).thenReturn(structCat);
 
         assertThatThrownBy(() -> service.createPart(new PartService.CreatePartCommand(
-                "R-1", "Res", null, structCatId, null, null, null, null, null,
+                "R-001", "Res", null, structCatId, null, null, null, null, null,
                 true, false, false, true, false, true, false, false, null, null
         ))).isInstanceOf(BusinessRuleException.class);
 
-        when(partRepository.existsByIpnAndRevision("R-1", "A")).thenReturn(true);
+        when(partRepository.existsByIpnAndRevision("R-001", "A")).thenReturn(true);
         assertThatThrownBy(() -> service.createPart(new PartService.CreatePartCommand(
-                "R-1", "Res", null, null, "A", null, null, null, null,
+                "r-001", "Res", null, null, "a", null, null, null, null,
                 true, false, false, true, false, true, false, false, null, null
         ))).isInstanceOf(ConflictException.class);
 
@@ -112,7 +117,8 @@ class PartServiceTest {
         cat.setStructural(false);
         when(categoryService.requireCategory(catId)).thenReturn(cat);
         when(categoryRepository.findById(catId)).thenReturn(Optional.of(cat));
-        when(partRepository.existsByIpnAndRevision("R-2", "A")).thenReturn(false);
+        when(partRepository.existsByIpnAndRevision("R-002", "A")).thenReturn(false);
+        when(partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase("R-002", "A")).thenReturn(Optional.empty());
         when(partRepository.saveAndFlush(any(Part.class))).thenAnswer(inv -> {
             Part p = inv.getArgument(0);
             p.setId(UUID.randomUUID());
@@ -123,13 +129,14 @@ class PartServiceTest {
         when(parameterRepository.findByPartIdOrderByCreatedAtAsc(any())).thenReturn(List.of());
 
         PartService.PartView created = TenantContext.callUncheckedAs(UUID.randomUUID(), () -> service.createPart(new PartService.CreatePartCommand(
-                "R-2", "10k Resistor", "0603", catId, "A", null, null, "pcs", new BigDecimal("100"),
+                "r-002", "10k Resistor", "0603", catId, "a", null, null, "pcs", new BigDecimal("100"),
                 true, false, false, true, false, true, false, false, Map.of("tol", "1%"), null
         )));
 
         verify(entitlementFacade, atLeastOnce()).requireWithinLimit(Feature.MAX_PARTS, 5L);
         verify(auditRecorder).record(any());
-        assertThat(created.ipn()).isEqualTo("R-2");
+        assertThat(created.ipn()).isEqualTo("R-002");
+        assertThat(created.revision()).isEqualTo("A");
         assertThat(created.categoryName()).isEqualTo("Resistors");
     }
 
@@ -141,7 +148,7 @@ class PartServiceTest {
 
         Part part = new Part();
         part.setId(partId);
-        part.setIpn("R-10");
+        part.setIpn("R-010");
         part.setName("Old Name");
         part.setRevision("A");
         part.setLocked(true);
@@ -174,5 +181,36 @@ class PartServiceTest {
 
         service.deletePart(partId);
         verify(partRepository).delete(part);
+    }
+
+    @Test
+    void checkIpnAvailabilityNormalizesAndRespectsExcludeId() {
+        assertThat(service.checkIpnAvailability(" ", null, null).validFormat()).isFalse();
+        assertThat(service.checkIpnAvailability("ITEM-001", null, null).validFormat()).isFalse();
+
+        UUID existingId = UUID.randomUUID();
+        Part existing = new Part();
+        existing.setId(existingId);
+        existing.setIpn("EL-001");
+        existing.setName("Controller");
+        when(partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase("EL-001", "A"))
+                .thenReturn(Optional.of(existing));
+
+        PartService.IpnAvailabilityView taken = service.checkIpnAvailability("el-001", null, null);
+        assertThat(taken.validFormat()).isTrue();
+        assertThat(taken.available()).isFalse();
+        assertThat(taken.existingPartId()).isEqualTo(existingId);
+        assertThat(taken.existingIpn()).isEqualTo("EL-001");
+        assertThat(taken.existingName()).isEqualTo("Controller");
+
+        PartService.IpnAvailabilityView selfEdit = service.checkIpnAvailability("el-001", "a", existingId);
+        assertThat(selfEdit.validFormat()).isTrue();
+        assertThat(selfEdit.available()).isTrue();
+
+        when(partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase("EL-002", "A"))
+                .thenReturn(Optional.empty());
+        PartService.IpnAvailabilityView free = service.checkIpnAvailability("el-002", "A", null);
+        assertThat(free.validFormat()).isTrue();
+        assertThat(free.available()).isTrue();
     }
 }

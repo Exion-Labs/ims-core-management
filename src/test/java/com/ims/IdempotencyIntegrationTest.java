@@ -94,10 +94,14 @@ class IdempotencyIntegrationTest {
 
     // ---------------------------------------------------------------------------------------------
 
+    private static String uniqueIpn(String prefix) {
+        return String.format("%s-%03d", prefix, Math.abs(UUID.randomUUID().hashCode()) % 900 + 100);
+    }
+
     @Test
     void sameKeyAndBodyReplaysStoredResponseWithoutReExecuting() throws Exception {
         String key = UUID.randomUUID().toString();
-        Map<String, Object> body = partBody("IDEM-REPLAY-" + key.substring(0, 6));
+        Map<String, Object> body = partBody(uniqueIpn("IDR"));
 
         MvcResult first = postJson(tenantA, "/api/v1/parts", body, key);
         MvcResult second = postJson(tenantA, "/api/v1/parts", body, key);
@@ -116,7 +120,7 @@ class IdempotencyIntegrationTest {
     @Test
     void replayedStockOperationAppliesExactlyOnce() throws Exception {
         UUID locationId = createLocation(tenantA, "Idem Bin");
-        UUID partId = createPart(tenantA, "IDEM-STK-" + UUID.randomUUID().toString().substring(0, 6));
+        UUID partId = createPart(tenantA, String.format("IDM-%03d", Math.abs(UUID.randomUUID().hashCode()) % 900 + 100));
         MvcResult created = postJson(tenantA, "/api/v1/stock-items", Map.of(
                 "partId", partId, "locationId", locationId, "quantity", 100), null);
         assertThat(created.getResponse().getStatus()).isEqualTo(201);
@@ -137,8 +141,8 @@ class IdempotencyIntegrationTest {
     @Test
     void sameKeyWithDifferentPayloadIsRejected() throws Exception {
         String key = UUID.randomUUID().toString();
-        MvcResult first = postJson(tenantA, "/api/v1/parts", partBody("IDEM-DIFF-A-" + key.substring(0, 5)), key);
-        MvcResult second = postJson(tenantA, "/api/v1/parts", partBody("IDEM-DIFF-B-" + key.substring(0, 5)), key);
+        MvcResult first = postJson(tenantA, "/api/v1/parts", partBody(uniqueIpn("IDA")), key);
+        MvcResult second = postJson(tenantA, "/api/v1/parts", partBody(uniqueIpn("IDB")), key);
 
         assertThat(first.getResponse().getStatus()).isEqualTo(201);
         assertThat(second.getResponse().getStatus()).isEqualTo(422);
@@ -148,7 +152,7 @@ class IdempotencyIntegrationTest {
     @Test
     void concurrentDuplicatesExecuteOnceAndAllReturnTheSameResult() throws Exception {
         String key = UUID.randomUUID().toString();
-        Map<String, Object> body = partBody("IDEM-RACE-" + key.substring(0, 6));
+        Map<String, Object> body = partBody(uniqueIpn("IDC"));
         int threads = 5;
         CountDownLatch start = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(threads);
@@ -183,7 +187,7 @@ class IdempotencyIntegrationTest {
 
     @Test
     void failedRequestStoresNothingSoItCanBeRetried() throws Exception {
-        String ipn = "IDEM-FAIL-" + UUID.randomUUID().toString().substring(0, 6);
+        String ipn = String.format("IDF-%03d", Math.abs(UUID.randomUUID().hashCode()) % 900 + 100);
         createPart(tenantA, ipn);
         long before = countRecords(tenantA);
 
@@ -196,7 +200,7 @@ class IdempotencyIntegrationTest {
     @Test
     void keysAreIsolatedPerTenant() throws Exception {
         String key = UUID.randomUUID().toString();
-        Map<String, Object> body = partBody("IDEM-TENANT-" + key.substring(0, 6));
+        Map<String, Object> body = partBody(uniqueIpn("IDT"));
 
         MvcResult a = postJson(tenantA, "/api/v1/parts", body, key);
         MvcResult b = postJson(tenantB, "/api/v1/parts", body, key);
@@ -213,7 +217,7 @@ class IdempotencyIntegrationTest {
         try {
             properties.setTtl(Duration.ofMillis(1));
             String key = UUID.randomUUID().toString();
-            Map<String, Object> body = partBody("IDEM-EXP-" + key.substring(0, 6));
+            Map<String, Object> body = partBody(uniqueIpn("IDE"));
             assertThat(postJson(tenantA, "/api/v1/parts", body, key).getResponse().getStatus()).isEqualTo(201);
 
             Thread.sleep(50);
@@ -232,19 +236,19 @@ class IdempotencyIntegrationTest {
     @Test
     void headerPolicyAndValidation() throws Exception {
         // Invalid key
-        MvcResult invalid = postJson(tenantA, "/api/v1/parts", partBody("IDEM-INV-1"), "bad key with spaces");
+        MvcResult invalid = postJson(tenantA, "/api/v1/parts", partBody("INV-001"), "bad key with spaces");
         assertThat(invalid.getResponse().getStatus()).isEqualTo(400);
         assertThat(json(invalid).get("code").asText()).isEqualTo("IDEMPOTENCY_KEY_INVALID");
 
         // Missing key is allowed by default, rejected once sessions are required.
-        assertThat(postJson(tenantA, "/api/v1/parts", partBody("IDEM-NOKEY-1"), null).getResponse().getStatus())
+        assertThat(postJson(tenantA, "/api/v1/parts", partBody("NK-001"), null).getResponse().getStatus())
                 .isEqualTo(201);
         properties.setRequireForSessions(true);
         try {
-            MvcResult missing = postJson(tenantA, "/api/v1/parts", partBody("IDEM-NOKEY-2"), null);
+            MvcResult missing = postJson(tenantA, "/api/v1/parts", partBody("NK-002"), null);
             assertThat(missing.getResponse().getStatus()).isEqualTo(400);
             assertThat(json(missing).get("code").asText()).isEqualTo("IDEMPOTENCY_KEY_REQUIRED");
-            assertThat(postJson(tenantA, "/api/v1/parts", partBody("IDEM-NOKEY-3"), UUID.randomUUID().toString())
+            assertThat(postJson(tenantA, "/api/v1/parts", partBody("NK-003"), UUID.randomUUID().toString())
                     .getResponse().getStatus()).isEqualTo(201);
         } finally {
             properties.setRequireForSessions(false);

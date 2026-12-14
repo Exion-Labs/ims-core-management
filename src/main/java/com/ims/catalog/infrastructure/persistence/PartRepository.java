@@ -18,6 +18,10 @@ public interface PartRepository extends JpaRepository<Part, UUID>, JpaSpecificat
 
     Optional<Part> findByIpnAndRevision(String ipn, String revision);
 
+    Optional<Part> findFirstByIpnIgnoreCaseOrderByRevisionAsc(String ipn);
+
+    Optional<Part> findFirstByIpnIgnoreCaseAndRevisionIgnoreCase(String ipn, String revision);
+
     boolean existsByIpnAndRevision(String ipn, String revision);
 
     boolean existsByCategoryId(UUID categoryId);
@@ -37,6 +41,9 @@ public interface PartRepository extends JpaRepository<Part, UUID>, JpaSpecificat
     @Query("select p.categoryId, count(p) from Part p where p.categoryId is not null group by p.categoryId")
     List<Object[]> countPartsGroupedByCategory();
 
-    @Query("select p from Part p where lower(p.ipn) like lower(concat('%', :q, '%')) or lower(p.name) like lower(concat('%', :q, '%')) or trgm_match(p.name, :q) = true order by similarity(p.name, :q) desc")
+    @Query("select p from Part p where lower(p.ipn) like lower(concat('%', :q, '%')) or lower(p.name) like lower(concat('%', :q, '%')) or trgm_match(p.name, :q) = true order by case when upper(p.ipn) = upper(:q) then 0 when upper(p.ipn) like concat(upper(:q), '%') then 1 when lower(p.ipn) like lower(concat('%', :q, '%')) then 2 else 3 end, similarity(p.name, :q) desc, p.ipn asc")
     List<Part> searchByKeyword(@Param("q") String q, Pageable pageable);
+
+    @Query("select p.id from Part p where lower(p.ipn) like lower(concat('%', :q, '%')) or lower(p.name) like lower(concat('%', :q, '%'))")
+    List<UUID> findMatchingPartIds(@Param("q") String q, Pageable pageable);
 }

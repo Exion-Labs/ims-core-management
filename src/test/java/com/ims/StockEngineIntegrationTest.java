@@ -280,7 +280,7 @@ class StockEngineIntegrationTest {
     void fiftyParallelStockMutationsProduceZeroReconciliationDriftAndNoDeadlocks() throws Exception {
         UUID bin1 = createLocation(tenantA, "Concurrency Bin 1", null, "BIN", false, null);
         UUID bin2 = createLocation(tenantA, "Concurrency Bin 2", null, "BIN", false, null);
-        UUID partId = createPart(tenantA, "CONC-PART-01", "High Concurrency Chip", false);
+        UUID partId = createPart(tenantA, "CNC-001", "High Concurrency Chip", false);
 
         // Seed 10 stock items of 1,000 units each (initial total = 10,000)
         List<UUID> itemIds = new ArrayList<>();

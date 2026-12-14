@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -105,6 +106,38 @@ public class CatalogQueryService implements CatalogReadPort {
         return partRepository.searchByKeyword(query, PageRequest.of(0, safeLimit)).stream()
                 .map(this::toSummary)
                 .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<PartSummary> findPartByIpn(String ipn, String revision) {
+        if (ipn == null || ipn.isBlank()) {
+            return Optional.empty();
+        }
+        String normIpn = ipn.trim().toUpperCase(Locale.ROOT);
+        String normRev = PartService.normalizeRevision(revision);
+        return partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase(normIpn, normRev)
+                .map(this::toSummary);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<PartSummary> findFirstPartByIpn(String ipn) {
+        if (ipn == null || ipn.isBlank()) {
+            return Optional.empty();
+        }
+        return partRepository.findFirstByIpnIgnoreCaseOrderByRevisionAsc(ipn.trim().toUpperCase(Locale.ROOT))
+                .map(this::toSummary);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<UUID> searchMatchingPartIds(String query, int limit) {
+        if (query == null || query.isBlank()) {
+            return List.of();
+        }
+        int safeLimit = Math.clamp(limit, 1, 500);
+        return partRepository.findMatchingPartIds(query.trim(), PageRequest.of(0, safeLimit));
     }
 
     @Override

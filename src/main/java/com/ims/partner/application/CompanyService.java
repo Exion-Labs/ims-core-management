@@ -47,6 +47,15 @@ import java.util.UUID;
 @RequiresFeature(Feature.COMPANIES)
 public class CompanyService {
 
+    public record SupplierSkuAvailabilityView(
+            boolean available,
+            UUID existingSupplierPartId,
+            String existingSku,
+            UUID existingPartId,
+            String existingPartIpn,
+            String existingPartName
+    ) {}
+
     public record CompanyView(
             UUID id,
             String name,
@@ -695,7 +704,36 @@ public class CompanyService {
     public Page<SupplierPartView> listSupplierPartsForCompany(UUID supplierId, String q, Pageable pageable) {
         requireCompany(supplierId);
         String trimmedQ = (q != null && !q.isBlank()) ? q.trim() : null;
-        return enrichSupplierPartPage(supplierPartRepository.findBySupplierIdWithQuery(supplierId, trimmedQ, pageable));
+        if (trimmedQ == null) {
+            return enrichSupplierPartPage(supplierPartRepository.findBySupplierIdWithQuery(supplierId, null, pageable));
+        }
+        List<UUID> matchingPartIds = catalogReadPort.searchMatchingPartIds(trimmedQ, 200);
+        if (matchingPartIds.isEmpty()) {
+            return enrichSupplierPartPage(supplierPartRepository.findBySupplierIdWithQuery(supplierId, trimmedQ, pageable));
+        }
+        return enrichSupplierPartPage(supplierPartRepository.findBySupplierIdWithQueryOrPartIds(supplierId, trimmedQ, matchingPartIds, pageable));
+    }
+
+    @Transactional(readOnly = true)
+    public SupplierSkuAvailabilityView checkSupplierSkuAvailability(UUID supplierId, String sku) {
+        requireCompany(supplierId);
+        if (sku == null || sku.isBlank()) {
+            return new SupplierSkuAvailabilityView(true, null, null, null, null, null);
+        }
+        String normalizedSku = sku.trim().toUpperCase(Locale.ROOT);
+        return supplierPartRepository.findBySupplierIdAndSkuIgnoreCase(supplierId, normalizedSku)
+                .map(sp -> {
+                    CatalogReadPort.PartSummary part = catalogReadPort.findPartSummary(sp.getPartId()).orElse(null);
+                    return new SupplierSkuAvailabilityView(
+                            false,
+                            sp.getId(),
+                            sp.getSku(),
+                            sp.getPartId(),
+                            part != null ? part.ipn() : null,
+                            part != null ? part.name() : null
+                    );
+                })
+                .orElseGet(() -> new SupplierSkuAvailabilityView(true, null, null, null, null, null));
     }
 
     @Transactional(readOnly = true)
@@ -709,7 +747,7 @@ public class CompanyService {
         if (barcode == null || barcode.isBlank()) {
             return Optional.empty();
         }
-        return supplierPartRepository.findByCustomBarcode(barcode.trim()).map(this::enrichSupplierPart);
+        return supplierPartRepository.findFirstByCustomBarcodeIgnoreCase(barcode.trim()).map(this::enrichSupplierPart);
     }
 
     @Transactional
@@ -731,7 +769,7 @@ public class CompanyService {
             }
         }
 
-        String sku = cmd.sku().trim();
+        String sku = cmd.sku().trim().toUpperCase(Locale.ROOT);
         if (supplierPartRepository.existsBySupplierIdAndSkuIgnoreCase(supplier.getId(), sku)) {
             throw new ConflictException("Supplier SKU '" + sku + "' already exists for " + supplier.getName());
         }
@@ -872,13 +910,11 @@ public class CompanyService {
     public boolean commitImportedSupplierPartRow(Map<String, String> mappedRow) {
         String ipn = mappedRow.getOrDefault("ipn", "").trim();
         String supplierName = mappedRow.getOrDefault("supplierName", "").trim();
-        String sku = mappedRow.getOrDefault("sku", "").trim();
+        String sku = mappedRow.getOrDefault("sku", "").trim().toUpperCase(Locale.ROOT);
         if (ipn.isEmpty() || supplierName.isEmpty() || sku.isEmpty()) {
             return false;
         }
-        CatalogReadPort.PartSummary part = catalogReadPort.searchPartsByKeyword(ipn, 10).stream()
-                .filter(p -> p.ipn().equalsIgnoreCase(ipn))
-                .findFirst()
+        CatalogReadPort.PartSummary part = catalogReadPort.findFirstPartByIpn(ipn)
                 .orElseThrow(() -> new ResourceNotFoundException("Part not found for IPN: " + ipn));
 
         Company supplier = companyRepository.findByNameIgnoreCase(supplierName)

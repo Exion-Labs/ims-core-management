@@ -232,6 +232,15 @@ public class CompanyController {
         );
     }
 
+    @GetMapping("/companies/{companyId}/supplier-parts/check-sku")
+    @PreAuthorize("hasAuthority('COMPANY:VIEW')")
+    public CompanyService.SupplierSkuAvailabilityView checkSupplierSkuAvailability(
+            @PathVariable UUID companyId,
+            @RequestParam String sku
+    ) {
+        return companyService.checkSupplierSkuAvailability(companyId, sku);
+    }
+
     @PostMapping("/supplier-parts")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('COMPANY:CREATE')")

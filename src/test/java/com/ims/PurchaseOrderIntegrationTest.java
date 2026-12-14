@@ -90,7 +90,7 @@ class PurchaseOrderIntegrationTest {
     @Test
     void foreignCurrencyPoPlacementPartialAndFullReceivingUpdatesStockAndOnOrderAtomically() throws Exception {
         // 1. Create Part, Warehouse Bin, Supplier (EUR), SupplierPart (packQuantity = 500), PriceBreak (25.00 EUR/pack)
-        UUID partId = createPart("RES-0603-1K", "Resistor 1kOhm 0603");
+        UUID partId = createPart("RES-001", "Resistor 1kOhm 0603");
         UUID binId = createLocation("Receiving Bin R1");
         UUID supplierId = createSupplier("EuroComponents GmbH", "EUR");
         UUID spId = createSupplierPart(partId, supplierId, "EU-RES-1K-REEL", new BigDecimal("500"), "EUR");
@@ -215,7 +215,7 @@ class PurchaseOrderIntegrationTest {
 
     @Test
     void lineAndOrderDiscountsProRateIntoSixDecimalStockCostAndLockAfterReceipt() throws Exception {
-        UUID partId = createPart("CAP-0402-100N", "Capacitor 100nF 0402");
+        UUID partId = createPart("CAP-001", "Capacitor 100nF 0402");
         UUID binId = createLocation("Receiving Bin D1");
         UUID supplierId = createSupplier("Discount Supply Co", "USD");
         UUID spId = createSupplierPart(partId, supplierId, "DSC-CAP-100N", new BigDecimal("5000"), "USD");

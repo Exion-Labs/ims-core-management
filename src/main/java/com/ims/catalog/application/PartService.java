@@ -47,10 +47,41 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 @Service
 @RequiresFeature(Feature.PARTS)
 public class PartService {
+
+    public static final Pattern INTERNAL_SKU_PATTERN = Pattern.compile("^[A-Z]{1,3}-\\d{3}$");
+
+    public record IpnAvailabilityView(
+            boolean available,
+            boolean validFormat,
+            UUID existingPartId,
+            String existingIpn,
+            String existingName
+    ) {}
+
+    public static String normalizeAndValidateIpn(String rawIpn) {
+        if (rawIpn == null || rawIpn.isBlank()) {
+            throw new ValidationException("SKU / Item Code is required");
+        }
+        String normalized = rawIpn.trim().toUpperCase(Locale.ROOT);
+        if (!INTERNAL_SKU_PATTERN.matcher(normalized).matches()) {
+            throw new ValidationException(
+                    "SKU / Item Code must be 1–3 uppercase letters, a hyphen, and 3 digits (e.g. A-001, EL-001, SCN-001)"
+            );
+        }
+        return normalized;
+    }
+
+    public static String normalizeRevision(String rawRevision) {
+        if (rawRevision == null || rawRevision.isBlank()) {
+            return "A";
+        }
+        return rawRevision.trim().toUpperCase(Locale.ROOT);
+    }
 
     public record ParameterTemplateView(
             UUID id,
@@ -389,6 +420,22 @@ public class PartService {
     }
 
     @Transactional(readOnly = true)
+    public IpnAvailabilityView checkIpnAvailability(String ipn, String revision, UUID excludeId) {
+        if (ipn == null || ipn.isBlank()) {
+            return new IpnAvailabilityView(true, false, null, null, null);
+        }
+        String normalizedIpn = ipn.trim().toUpperCase(Locale.ROOT);
+        if (!INTERNAL_SKU_PATTERN.matcher(normalizedIpn).matches()) {
+            return new IpnAvailabilityView(true, false, null, null, null);
+        }
+        String normalizedRev = normalizeRevision(revision);
+        return partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase(normalizedIpn, normalizedRev)
+                .filter(existing -> excludeId == null || !existing.getId().equals(excludeId))
+                .map(existing -> new IpnAvailabilityView(false, true, existing.getId(), existing.getIpn(), existing.getName()))
+                .orElseGet(() -> new IpnAvailabilityView(true, true, null, null, null));
+    }
+
+    @Transactional(readOnly = true)
     public PartView getPart(UUID id) {
         Part part = requirePart(id);
         return enrichSinglePart(part);
@@ -398,16 +445,13 @@ public class PartService {
     public PartView createPart(CreatePartCommand cmd) {
         EntitlementFacade.requireWithinLimit(Feature.MAX_PARTS, partRepository.count());
 
-        if (cmd.ipn() == null || cmd.ipn().isBlank()) {
-            throw new ValidationException("Part IPN is required");
-        }
         if (cmd.name() == null || cmd.name().isBlank()) {
             throw new ValidationException("Part name is required");
         }
 
-        String ipn = cmd.ipn().trim();
+        String ipn = normalizeAndValidateIpn(cmd.ipn());
         String name = cmd.name().trim();
-        String revision = (cmd.revision() == null || cmd.revision().isBlank()) ? "A" : cmd.revision().trim();
+        String revision = normalizeRevision(cmd.revision());
 
         boolean isVirtual = Boolean.TRUE.equals(cmd.virtual());
         boolean isPurchaseable = cmd.purchaseable() != null ? cmd.purchaseable() : !isVirtual;
@@ -434,7 +478,8 @@ public class PartService {
             requirePart(cmd.variantOfId());
         }
 
-        if (partRepository.existsByIpnAndRevision(ipn, revision)) {
+        if (partRepository.existsByIpnAndRevision(ipn, revision)
+                || partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase(ipn, revision).isPresent()) {
             throw new ConflictException("A part with IPN '" + ipn + "' and revision '" + revision + "' already exists"
             );
         }
@@ -524,10 +569,17 @@ public class PartService {
             part.setCategoryId(cmd.categoryId());
         }
 
-        String nextIpn = (cmd.ipn() != null && !cmd.ipn().isBlank()) ? cmd.ipn().trim() : part.getIpn();
-        String nextRev = (cmd.revision() != null && !cmd.revision().isBlank()) ? cmd.revision().trim() : part.getRevision();
+        String nextIpn = (cmd.ipn() != null && !cmd.ipn().isBlank())
+                ? normalizeAndValidateIpn(cmd.ipn())
+                : part.getIpn();
+        String nextRev = (cmd.revision() != null && !cmd.revision().isBlank())
+                ? normalizeRevision(cmd.revision())
+                : part.getRevision();
         if ((!nextIpn.equals(part.getIpn()) || !nextRev.equals(part.getRevision()))
-                && partRepository.existsByIpnAndRevision(nextIpn, nextRev)) {
+                && (partRepository.existsByIpnAndRevision(nextIpn, nextRev)
+                || partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase(nextIpn, nextRev)
+                        .filter(existing -> !existing.getId().equals(part.getId()))
+                        .isPresent())) {
             throw new ConflictException("A part with IPN '" + nextIpn + "' and revision '" + nextRev + "' already exists"
             );
         }
@@ -642,6 +694,14 @@ public class PartService {
     @Transactional(readOnly = true)
     public long countParts() {
         return partRepository.count();
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<Part> findFirstPartByIpn(String ipn) {
+        if (ipn == null || ipn.isBlank()) {
+            return Optional.empty();
+        }
+        return partRepository.findFirstByIpnIgnoreCaseOrderByRevisionAsc(ipn.trim().toUpperCase(Locale.ROOT));
     }
 
     @Transactional(readOnly = true)
@@ -856,6 +916,8 @@ public class PartService {
 
         if (ipn.isEmpty()) {
             errors.add(new ImportModels.RowValidationError(0, "ipn", "IPN is required"));
+        } else if (!INTERNAL_SKU_PATTERN.matcher(ipn.toUpperCase(Locale.ROOT)).matches()) {
+            errors.add(new ImportModels.RowValidationError(0, "ipn", "SKU must match 1–3 letters, hyphen, and 3 digits (e.g. EL-001)"));
         }
         if (name.isEmpty()) {
             errors.add(new ImportModels.RowValidationError(0, "name", "Part name is required"));
@@ -882,15 +944,13 @@ public class PartService {
 
     @Transactional
     public boolean commitImportedPartRow(Map<String, String> mappedRow) {
-        String ipn = mappedRow.getOrDefault("ipn", "").trim();
+        String rawIpn = mappedRow.getOrDefault("ipn", "").trim();
         String name = mappedRow.getOrDefault("name", "").trim();
-        if (ipn.isEmpty() || name.isEmpty()) {
+        if (rawIpn.isEmpty() || name.isEmpty()) {
             return false;
         }
-        String revision = mappedRow.getOrDefault("revision", "A").trim();
-        if (revision.isEmpty()) {
-            revision = "A";
-        }
+        String ipn = normalizeAndValidateIpn(rawIpn);
+        String revision = normalizeRevision(mappedRow.getOrDefault("revision", "A"));
         String description = mappedRow.getOrDefault("description", "").trim();
         String unit = mappedRow.getOrDefault("unit", "pcs").trim();
         if (unit.isEmpty()) {
@@ -931,7 +991,7 @@ public class PartService {
         boolean trackable = Boolean.parseBoolean(mappedRow.getOrDefault("trackable", "false").trim());
         boolean salable = Boolean.parseBoolean(mappedRow.getOrDefault("salable", "false").trim());
 
-        Optional<Part> existing = partRepository.findByIpnAndRevision(ipn, revision);
+        Optional<Part> existing = partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase(ipn, revision);
         if (existing.isPresent()) {
             updatePart(existing.get().getId(), new UpdatePartCommand(
                     ipn, name, description, categoryId, revision, null, null,
@@ -948,15 +1008,15 @@ public class PartService {
 
     @Transactional
     public boolean commitImportedPartParameterRow(Map<String, String> mappedRow) {
-        String ipn = mappedRow.getOrDefault("ipn", "").trim();
-        String rawRev = mappedRow.getOrDefault("revision", "A").trim();
-        final String revision = rawRev.isEmpty() ? "A" : rawRev;
+        String rawIpn = mappedRow.getOrDefault("ipn", "").trim();
+        final String revision = normalizeRevision(mappedRow.getOrDefault("revision", "A"));
         String templateName = mappedRow.getOrDefault("templateName", "").trim();
         String value = mappedRow.getOrDefault("value", "").trim();
-        if (ipn.isEmpty() || templateName.isEmpty() || value.isEmpty()) {
+        if (rawIpn.isEmpty() || templateName.isEmpty() || value.isEmpty()) {
             return false;
         }
-        Part part = partRepository.findByIpnAndRevision(ipn, revision)
+        String ipn = rawIpn.toUpperCase(Locale.ROOT);
+        Part part = partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase(ipn, revision)
                 .orElseThrow(() -> new ResourceNotFoundException("Part not found for IPN " + ipn + " rev " + revision));
         ParameterTemplate template = templateRepository.findByNameIgnoreCase(templateName)
                 .orElseThrow(() -> new ResourceNotFoundException("Parameter template not found: " + templateName));

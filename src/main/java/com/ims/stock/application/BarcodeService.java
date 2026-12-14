@@ -108,13 +108,13 @@ public class BarcodeService {
         }
 
         // 2. Match customBarcode on StockItem
-        Optional<StockItem> byStockCustom = stockItemRepository.findByCustomBarcode(code);
+        Optional<StockItem> byStockCustom = stockItemRepository.findFirstByCustomBarcodeIgnoreCase(code);
         if (byStockCustom.isPresent()) {
             return toStockItemResult(code, stockService.enrichSingleStockItem(byStockCustom.get()));
         }
 
         // 3. Match customBarcode on StockLocation
-        Optional<StockLocation> byLocCustom = locationRepository.findByCustomBarcode(code);
+        Optional<StockLocation> byLocCustom = locationRepository.findFirstByCustomBarcodeIgnoreCase(code);
         if (byLocCustom.isPresent()) {
             return toLocationResult(code, locationService.getLocation(byLocCustom.get().getId()));
         }
@@ -151,10 +151,7 @@ public class BarcodeService {
         }
 
         // 5. Match by Part IPN
-        List<CatalogReadPort.PartSummary> matchingParts = catalogReadPort.searchPartsByKeyword(code, 5);
-        Optional<CatalogReadPort.PartSummary> exactIpn = matchingParts.stream()
-                .filter(p -> p.ipn().equalsIgnoreCase(code))
-                .findFirst();
+        Optional<CatalogReadPort.PartSummary> exactIpn = catalogReadPort.findFirstPartByIpn(code);
         if (exactIpn.isPresent()) {
             return toPartResult(code, exactIpn.get());
         }

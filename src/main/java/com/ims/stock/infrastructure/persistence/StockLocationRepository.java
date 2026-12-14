@@ -19,7 +19,7 @@ public interface StockLocationRepository extends JpaRepository<StockLocation, UU
 
     List<StockLocation> findByParentIdOrderByNameAsc(UUID parentId);
 
-    Optional<StockLocation> findByCustomBarcode(String customBarcode);
+    Optional<StockLocation> findFirstByCustomBarcodeIgnoreCase(String customBarcode);
 
     @Query("select l from StockLocation l where ltree_descendant(l.path, :prefixPath) = true order by l.path asc")
     List<StockLocation> findSubtree(@Param("prefixPath") String prefixPath);

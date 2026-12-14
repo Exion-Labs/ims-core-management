@@ -151,6 +151,16 @@ public class PartController {
         );
     }
 
+    @GetMapping("/parts/check-ipn")
+    @PreAuthorize("hasAuthority('PART:VIEW')")
+    public PartService.IpnAvailabilityView checkIpnAvailability(
+            @RequestParam String ipn,
+            @RequestParam(required = false) String revision,
+            @RequestParam(required = false) UUID excludeId
+    ) {
+        return partService.checkIpnAvailability(ipn, revision, excludeId);
+    }
+
     @GetMapping("/parts/{id}")
     @PreAuthorize("hasAuthority('PART:VIEW')")
     public PartService.PartView getPart(@PathVariable UUID id) {

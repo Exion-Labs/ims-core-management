@@ -94,18 +94,18 @@ class BarcodeServiceTest {
         when(catalogReadPort.requirePartSummary(partId)).thenReturn(partSummary);
         assertThat(service.resolveScan("IMS:PART:" + partId).matchedType()).isEqualTo("PART");
 
-        // Custom barcode on StockItem
+        // Custom barcode on StockItem (case-insensitive)
         StockItem si = new StockItem();
-        when(stockItemRepository.findByCustomBarcode("CUST-1")).thenReturn(Optional.of(si));
+        when(stockItemRepository.findFirstByCustomBarcodeIgnoreCase("cust-1")).thenReturn(Optional.of(si));
         when(stockService.enrichSingleStockItem(si)).thenReturn(itemView);
-        assertThat(service.resolveScan("CUST-1").matchedType()).isEqualTo("STOCK_ITEM");
+        assertThat(service.resolveScan("cust-1").matchedType()).isEqualTo("STOCK_ITEM");
 
-        // Exact IPN fallback
-        when(catalogReadPort.searchPartsByKeyword("IPN-1", 5)).thenReturn(List.of(partSummary));
-        assertThat(service.resolveScan("IPN-1").matchedType()).isEqualTo("PART");
+        // Exact IPN fallback (case-insensitive direct lookup)
+        when(catalogReadPort.findFirstPartByIpn("ipn-001")).thenReturn(Optional.of(partSummary));
+        assertThat(service.resolveScan("ipn-001").matchedType()).isEqualTo("PART");
 
         // Unknown throws 404
-        when(catalogReadPort.searchPartsByKeyword("NOPE", 5)).thenReturn(List.of());
+        when(catalogReadPort.findFirstPartByIpn("NOPE")).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.resolveScan("NOPE"))
                 .isInstanceOf(ResourceNotFoundException.class);
     }

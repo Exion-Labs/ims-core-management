@@ -80,8 +80,8 @@ class IntegrationAndPlatformTest {
         String token = tenant.accessToken();
 
         // 1. BOM Pricing Rollup
-        UUID compId = createPart(token, "COMP-R1", "Resistor", false, true);
-        UUID asmId = createPart(token, "ASM-PCB", "Controller PCB", true, false);
+        UUID compId = createPart(token, "CMP-001", "Resistor", false, true);
+        UUID asmId = createPart(token, "ASM-001", "Controller PCB", true, false);
         UUID supId = createSupplier(token, "Mouser");
         UUID spId = createSupplierPart(token, compId, supId, "MOU-R1");
         mockMvc.perform(post("/api/v1/supplier-parts/" + spId + "/price-breaks")

@@ -110,12 +110,12 @@ class StockServiceTest {
         when(catalogReadPort.requirePartSummary(partId)).thenReturn(
                 new CatalogReadPort.PartSummary(partId, "R-1", "Resistor", "", "pcs", "A", true, false, true, true, true, false, false)
         );
-        when(stockItemRepository.existsByPartIdAndSerialNumber(partId, "SN-1")).thenReturn(true);
+        when(stockItemRepository.existsByPartIdAndSerialNumberIgnoreCase(partId, "SN-1")).thenReturn(true);
         assertThatThrownBy(() -> service.createStock(new StockService.CreateStockCommand(
                 partId, locId, BigDecimal.ONE, "SN-1", null, null, null, null, null, null, false, null, null
         ))).isInstanceOf(ConflictException.class);
 
-        when(stockItemRepository.existsByPartIdAndSerialNumber(partId, "SN-2")).thenReturn(false);
+        when(stockItemRepository.existsByPartIdAndSerialNumberIgnoreCase(partId, "SN-2")).thenReturn(false);
         when(stockItemRepository.saveAndFlush(any(StockItem.class))).thenAnswer(inv -> {
             StockItem s = inv.getArgument(0);
             s.setId(UUID.randomUUID());

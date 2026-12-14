@@ -69,5 +69,11 @@ public interface CatalogReadPort {
 
     List<PartSummary> searchPartsByKeyword(String query, int limit);
 
+    Optional<PartSummary> findPartByIpn(String ipn, String revision);
+
+    Optional<PartSummary> findFirstPartByIpn(String ipn);
+
+    List<UUID> searchMatchingPartIds(String query, int limit);
+
     List<BomItemSummary> listBomItems(UUID assemblyPartId);
 }
