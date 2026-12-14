@@ -44,7 +44,9 @@ public interface StockItemRepository extends JpaRepository<StockItem, UUID>, Jpa
 
     Optional<StockItem> findByPartIdAndSerialNumber(UUID partId, String serialNumber);
 
-    Optional<StockItem> findFirstByCustomBarcodeIgnoreCase(String customBarcode);
+    Optional<StockItem> findByCustomBarcode(String customBarcode);
+
+    List<StockItem> findTop2ByCustomBarcodeIgnoreCase(String customBarcode);
 
     List<StockItem> findByPartIdOrderByCreatedAtDesc(UUID partId);
 

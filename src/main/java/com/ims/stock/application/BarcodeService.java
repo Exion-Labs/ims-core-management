@@ -107,33 +107,36 @@ public class BarcodeService {
             return toPartResult(code, part);
         }
 
-        // 2. Match customBarcode on StockItem
-        Optional<StockItem> byStockCustom = stockItemRepository.findFirstByCustomBarcodeIgnoreCase(code);
-        if (byStockCustom.isPresent()) {
-            return toStockItemResult(code, stockService.enrichSingleStockItem(byStockCustom.get()));
+        // 2. Exact customBarcode precedence across StockItem -> StockLocation -> SupplierPart
+        Optional<StockItem> byStockExact = stockItemRepository.findByCustomBarcode(code);
+        if (byStockExact.isPresent()) {
+            return toStockItemResult(code, stockService.enrichSingleStockItem(byStockExact.get()));
         }
 
-        // 3. Match customBarcode on StockLocation
-        Optional<StockLocation> byLocCustom = locationRepository.findFirstByCustomBarcodeIgnoreCase(code);
-        if (byLocCustom.isPresent()) {
-            return toLocationResult(code, locationService.getLocation(byLocCustom.get().getId()));
+        Optional<StockLocation> byLocExact = locationRepository.findByCustomBarcode(code);
+        if (byLocExact.isPresent()) {
+            return toLocationResult(code, locationService.getLocation(byLocExact.get().getId()));
         }
 
-        // 3b. Match customBarcode on SupplierPart (Phase 3)
-        Optional<UUID> bySupplierBarcode = partnerReadPort.findSupplierPartIdByBarcode(code);
-        if (bySupplierBarcode.isPresent()) {
-            PartnerReadPort.SupplierPartSummary sp = partnerReadPort.getSupplierPart(bySupplierBarcode.get());
-            PartnerReadPort.CompanySummary sup = partnerReadPort.requireCompanySummary(sp.supplierId());
-            CatalogReadPort.PartSummary part = catalogReadPort.requirePartSummary(sp.partId());
-            return new ScanResolutionResult(
-                    "SUPPLIER_PART",
-                    sp.id(),
-                    code,
-                    sup.name() + " SKU " + sp.sku(),
-                    part.ipn() + " · Pack of " + sp.packQuantity() + " " + part.unit(),
-                    "/parts/" + sp.partId(),
-                    sp
-            );
+        Optional<UUID> bySupplierExact = partnerReadPort.findSupplierPartIdByExactBarcode(code);
+        if (bySupplierExact.isPresent()) {
+            return toSupplierPartResult(code, bySupplierExact.get());
+        }
+
+        // 3. Unambiguous case-insensitive customBarcode fallback across StockItem -> StockLocation -> SupplierPart
+        List<StockItem> byStockCi = stockItemRepository.findTop2ByCustomBarcodeIgnoreCase(code);
+        if (byStockCi.size() == 1) {
+            return toStockItemResult(code, stockService.enrichSingleStockItem(byStockCi.getFirst()));
+        }
+
+        List<StockLocation> byLocCi = locationRepository.findTop2ByCustomBarcodeIgnoreCase(code);
+        if (byLocCi.size() == 1) {
+            return toLocationResult(code, locationService.getLocation(byLocCi.getFirst().getId()));
+        }
+
+        Optional<UUID> bySupplierCi = partnerReadPort.findSupplierPartIdByBarcodeIgnoreCaseUnambiguous(code);
+        if (bySupplierCi.isPresent()) {
+            return toSupplierPartResult(code, bySupplierCi.get());
         }
 
         // 4. Direct UUID match (StockItem -> StockLocation -> Part)
@@ -190,6 +193,21 @@ public class BarcodeService {
                 loc.pathString(),
                 "/stock?locationId=" + loc.id(),
                 loc
+        );
+    }
+
+    private ScanResolutionResult toSupplierPartResult(String code, UUID supplierPartId) {
+        PartnerReadPort.SupplierPartSummary sp = partnerReadPort.getSupplierPart(supplierPartId);
+        PartnerReadPort.CompanySummary sup = partnerReadPort.requireCompanySummary(sp.supplierId());
+        CatalogReadPort.PartSummary part = catalogReadPort.requirePartSummary(sp.partId());
+        return new ScanResolutionResult(
+                "SUPPLIER_PART",
+                sp.id(),
+                code,
+                sup.name() + " SKU " + sp.sku(),
+                part.ipn() + " · Pack of " + sp.packQuantity() + " " + part.unit(),
+                "/parts/" + sp.partId(),
+                sp
         );
     }
 

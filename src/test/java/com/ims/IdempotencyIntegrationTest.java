@@ -27,6 +27,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -95,7 +96,7 @@ class IdempotencyIntegrationTest {
     // ---------------------------------------------------------------------------------------------
 
     private static String uniqueIpn(String prefix) {
-        return String.format("%s-%03d", prefix, Math.abs(UUID.randomUUID().hashCode()) % 900 + 100);
+        return String.format(Locale.ROOT, "%s-%03d", prefix, Math.floorMod(UUID.randomUUID().hashCode(), 900) + 100);
     }
 
     @Test
@@ -120,7 +121,7 @@ class IdempotencyIntegrationTest {
     @Test
     void replayedStockOperationAppliesExactlyOnce() throws Exception {
         UUID locationId = createLocation(tenantA, "Idem Bin");
-        UUID partId = createPart(tenantA, String.format("IDM-%03d", Math.abs(UUID.randomUUID().hashCode()) % 900 + 100));
+        UUID partId = createPart(tenantA, uniqueIpn("IDM"));
         MvcResult created = postJson(tenantA, "/api/v1/stock-items", Map.of(
                 "partId", partId, "locationId", locationId, "quantity", 100), null);
         assertThat(created.getResponse().getStatus()).isEqualTo(201);
@@ -187,7 +188,7 @@ class IdempotencyIntegrationTest {
 
     @Test
     void failedRequestStoresNothingSoItCanBeRetried() throws Exception {
-        String ipn = String.format("IDF-%03d", Math.abs(UUID.randomUUID().hashCode()) % 900 + 100);
+        String ipn = uniqueIpn("IDF");
         createPart(tenantA, ipn);
         long before = countRecords(tenantA);
 

@@ -131,6 +131,12 @@ class StockServiceTest {
         assertThat(created.serialNumber()).isEqualTo("SN-2");
         assertThat(created.quantity()).isEqualByComparingTo("1");
         verify(deltaAccumulator).addInStockDelta(partId, BigDecimal.ONE);
+        verify(summaryRepository, org.mockito.Mockito.atLeastOnce()).findByPartIdForUpdate(partId);
+
+        // serializeStock rejects case-equivalent duplicate serials within the same request
+        assertThatThrownBy(() -> service.serializeStock(UUID.randomUUID(),
+                new StockService.SerializeStockCommand(List.of("SN-10", "sn-10"), null, null)))
+                .isInstanceOf(ValidationException.class);
     }
 
     @Test

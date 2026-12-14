@@ -1,7 +1,9 @@
--- Standalone Operator Audit & Migration Script for Standardized Uppercase SKUs
--- ============================================================================
--- Section A: Read-only diagnostic queries (safe to run before deploying V16)
--- Section B: Idempotent migration logic (matches Flyway V16__standardized_uppercase_skus.sql)
+-- Standalone Operator Pre-Flight Diagnostic Script for Standardized Uppercase SKUs
+-- ================================================================================
+-- Read-only diagnostic queries (safe to run before deploying V20__standardized_uppercase_skus.sql).
+-- To execute the actual migration, start the application so Flyway applies
+-- src/main/resources/db/migration/V20__standardized_uppercase_skus.sql automatically
+-- (or execute V20__standardized_uppercase_skus.sql inside a transaction if migrating manually).
 
 -- ----------------------------------------------------------------------------
 -- SECTION A: DIAGNOSTIC AUDIT (READ-ONLY)
@@ -57,8 +59,9 @@ GROUP BY tenant_id, supplier_id, UPPER(TRIM(sku))
 HAVING COUNT(*) > 1;
 
 -- ----------------------------------------------------------------------------
--- SECTION B: IDEMPOTENT MANUAL MIGRATION (ONLY IF RUNNING OUTSIDE FLYWAY)
+-- APPLYING THE MIGRATION
 -- ----------------------------------------------------------------------------
--- Wrap in BEGIN; ... COMMIT; (or ROLLBACK; for dry-run testing).
--- Note: Flyway V16__standardized_uppercase_skus.sql executes this automatically
--- on application startup.
+-- Do NOT duplicate migration DDL here. Flyway automatically executes
+-- src/main/resources/db/migration/V20__standardized_uppercase_skus.sql on startup.
+-- If applying manually outside Flyway, execute V20__standardized_uppercase_skus.sql
+-- inside BEGIN; ... COMMIT; (or ROLLBACK; for a dry-run test).

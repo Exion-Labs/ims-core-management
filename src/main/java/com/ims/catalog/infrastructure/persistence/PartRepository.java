@@ -46,4 +46,10 @@ public interface PartRepository extends JpaRepository<Part, UUID>, JpaSpecificat
 
     @Query("select p.id from Part p where lower(p.ipn) like lower(concat('%', :q, '%')) or lower(p.name) like lower(concat('%', :q, '%'))")
     List<UUID> findMatchingPartIds(@Param("q") String q, Pageable pageable);
+
+    @Query("select p from Part p where lower(jsonb_text(p.metadata, 'legacyIpn')) = lower(:legacyIpn) and lower(p.revision) = lower(:revision) order by p.createdAt asc")
+    List<Part> findByLegacyIpnAndRevisionIgnoreCase(@Param("legacyIpn") String legacyIpn, @Param("revision") String revision, Pageable pageable);
+
+    @Query("select p from Part p where lower(jsonb_text(p.metadata, 'legacyIpn')) = lower(:legacyIpn) order by p.revision asc, p.createdAt asc")
+    List<Part> findByLegacyIpnIgnoreCase(@Param("legacyIpn") String legacyIpn, Pageable pageable);
 }

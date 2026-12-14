@@ -101,6 +101,18 @@ public class PartnerQueryService implements PartnerReadPort {
                 .map(CompanyService.SupplierPartView::id);
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<UUID> findSupplierPartIdByExactBarcode(String barcode) {
+        return companyService.findSupplierPartIdByExactBarcode(barcode);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<UUID> findSupplierPartIdByBarcodeIgnoreCaseUnambiguous(String barcode) {
+        return companyService.findSupplierPartIdByBarcodeIgnoreCaseUnambiguous(barcode);
+    }
+
     private CompanySummary toCompanySummary(Company c) {
         return new CompanySummary(
                 c.getId(), c.getName(), c.getCode(), c.getDefaultCurrency(),

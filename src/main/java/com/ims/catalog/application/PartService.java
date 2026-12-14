@@ -701,7 +701,13 @@ public class PartService {
         if (ipn == null || ipn.isBlank()) {
             return Optional.empty();
         }
-        return partRepository.findFirstByIpnIgnoreCaseOrderByRevisionAsc(ipn.trim().toUpperCase(Locale.ROOT));
+        String trimmed = ipn.trim();
+        Optional<Part> direct = partRepository.findFirstByIpnIgnoreCaseOrderByRevisionAsc(trimmed.toUpperCase(Locale.ROOT));
+        if (direct.isPresent()) {
+            return direct;
+        }
+        List<Part> legacyMatches = partRepository.findByLegacyIpnIgnoreCase(trimmed, PageRequest.of(0, 2));
+        return legacyMatches.size() == 1 ? Optional.of(legacyMatches.getFirst()) : Optional.empty();
     }
 
     @Transactional(readOnly = true)
@@ -1017,6 +1023,10 @@ public class PartService {
         }
         String ipn = rawIpn.toUpperCase(Locale.ROOT);
         Part part = partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase(ipn, revision)
+                .or(() -> {
+                    List<Part> legacy = partRepository.findByLegacyIpnAndRevisionIgnoreCase(rawIpn, revision, PageRequest.of(0, 2));
+                    return legacy.size() == 1 ? Optional.of(legacy.getFirst()) : Optional.empty();
+                })
                 .orElseThrow(() -> new ResourceNotFoundException("Part not found for IPN " + ipn + " rev " + revision));
         ParameterTemplate template = templateRepository.findByNameIgnoreCase(templateName)
                 .orElseThrow(() -> new ResourceNotFoundException("Parameter template not found: " + templateName));

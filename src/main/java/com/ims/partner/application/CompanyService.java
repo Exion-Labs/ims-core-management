@@ -704,14 +704,7 @@ public class CompanyService {
     public Page<SupplierPartView> listSupplierPartsForCompany(UUID supplierId, String q, Pageable pageable) {
         requireCompany(supplierId);
         String trimmedQ = (q != null && !q.isBlank()) ? q.trim() : null;
-        if (trimmedQ == null) {
-            return enrichSupplierPartPage(supplierPartRepository.findBySupplierIdWithQuery(supplierId, null, pageable));
-        }
-        List<UUID> matchingPartIds = catalogReadPort.searchMatchingPartIds(trimmedQ, 200);
-        if (matchingPartIds.isEmpty()) {
-            return enrichSupplierPartPage(supplierPartRepository.findBySupplierIdWithQuery(supplierId, trimmedQ, pageable));
-        }
-        return enrichSupplierPartPage(supplierPartRepository.findBySupplierIdWithQueryOrPartIds(supplierId, trimmedQ, matchingPartIds, pageable));
+        return enrichSupplierPartPage(supplierPartRepository.findBySupplierIdWithQuery(supplierId, trimmedQ, pageable));
     }
 
     @Transactional(readOnly = true)
@@ -747,7 +740,30 @@ public class CompanyService {
         if (barcode == null || barcode.isBlank()) {
             return Optional.empty();
         }
-        return supplierPartRepository.findFirstByCustomBarcodeIgnoreCase(barcode.trim()).map(this::enrichSupplierPart);
+        String trimmed = barcode.trim();
+        Optional<SupplierPart> exact = supplierPartRepository.findByCustomBarcode(trimmed);
+        if (exact.isPresent()) {
+            return exact.map(this::enrichSupplierPart);
+        }
+        List<SupplierPart> ci = supplierPartRepository.findTop2ByCustomBarcodeIgnoreCase(trimmed);
+        return ci.size() == 1 ? Optional.of(enrichSupplierPart(ci.getFirst())) : Optional.empty();
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<UUID> findSupplierPartIdByExactBarcode(String barcode) {
+        if (barcode == null || barcode.isBlank()) {
+            return Optional.empty();
+        }
+        return supplierPartRepository.findByCustomBarcode(barcode.trim()).map(SupplierPart::getId);
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<UUID> findSupplierPartIdByBarcodeIgnoreCaseUnambiguous(String barcode) {
+        if (barcode == null || barcode.isBlank()) {
+            return Optional.empty();
+        }
+        List<SupplierPart> ci = supplierPartRepository.findTop2ByCustomBarcodeIgnoreCase(barcode.trim());
+        return ci.size() == 1 ? Optional.of(ci.getFirst().getId()) : Optional.empty();
     }
 
     @Transactional
@@ -770,6 +786,9 @@ public class CompanyService {
         }
 
         String sku = cmd.sku().trim().toUpperCase(Locale.ROOT);
+        if (sku.length() > 120) {
+            throw new ValidationException("Vendor SKU must be at most 120 characters");
+        }
         if (supplierPartRepository.existsBySupplierIdAndSkuIgnoreCase(supplier.getId(), sku)) {
             throw new ConflictException("Supplier SKU '" + sku + "' already exists for " + supplier.getName());
         }
@@ -913,6 +932,9 @@ public class CompanyService {
         String sku = mappedRow.getOrDefault("sku", "").trim().toUpperCase(Locale.ROOT);
         if (ipn.isEmpty() || supplierName.isEmpty() || sku.isEmpty()) {
             return false;
+        }
+        if (sku.length() > 120) {
+            throw new ValidationException("Vendor SKU must be at most 120 characters");
         }
         CatalogReadPort.PartSummary part = catalogReadPort.findFirstPartByIpn(ipn)
                 .orElseThrow(() -> new ResourceNotFoundException("Part not found for IPN: " + ipn));

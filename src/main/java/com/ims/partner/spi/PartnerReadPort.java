@@ -60,4 +60,12 @@ public interface PartnerReadPort {
     Optional<SupplierPriceBreakSummary> resolveBestPriceBreak(UUID supplierPartId, BigDecimal quantity);
 
     Optional<UUID> findSupplierPartIdByBarcode(String barcode);
+
+    default Optional<UUID> findSupplierPartIdByExactBarcode(String barcode) {
+        return findSupplierPartIdByBarcode(barcode);
+    }
+
+    default Optional<UUID> findSupplierPartIdByBarcodeIgnoreCaseUnambiguous(String barcode) {
+        return Optional.empty();
+    }
 }

@@ -54,7 +54,9 @@ DECLARE
     pref_digits TEXT;
     candidate TEXT;
     num INT;
-    alt_idx INT;
+    c1 INT;
+    c2 INT;
+    c3 INT;
     alt_prefixes TEXT[] := ARRAY['SKX', 'SKY', 'SKZ', 'SKA', 'SKB', 'SKC', 'SKD', 'SKE'];
 BEGIN
     -- Pass 1: Rows that already match ^[A-Z]{1,3}-[0-9]{3}$ after UPPER(TRIM(ipn))
@@ -139,6 +141,30 @@ BEGIN
         END IF;
 
         IF candidate IS NULL THEN
+            <<alpha_search>>
+            FOR c1 IN 65..90 LOOP
+                FOR c2 IN 65..90 LOOP
+                    FOR c3 IN 65..90 LOOP
+                        prefix := CHR(c1) || CHR(c2) || CHR(c3);
+                        FOR num IN 1..999 LOOP
+                            candidate := prefix || '-' || LPAD(num::TEXT, 3, '0');
+                            IF NOT EXISTS (
+                                SELECT 1 FROM parts p
+                                WHERE p.tenant_id = rec.tenant_id
+                                  AND p.ipn = candidate
+                                  AND p.revision = rec.revision
+                                  AND p.id <> rec.id
+                            ) THEN
+                                EXIT alpha_search;
+                            END IF;
+                            candidate := NULL;
+                        END LOOP;
+                    END LOOP;
+                END LOOP;
+            END LOOP;
+        END IF;
+
+        IF candidate IS NULL THEN
             RAISE EXCEPTION 'Unable to allocate standardized SKU for part % (tenant %)', rec.id, rec.tenant_id;
         END IF;
 
@@ -208,3 +234,49 @@ CREATE INDEX IF NOT EXISTS idx_stock_items_lower_barcode
     ON stock_items (tenant_id, lower(custom_barcode)) WHERE custom_barcode IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_supplier_parts_lower_barcode
     ON supplier_parts (tenant_id, lower(custom_barcode)) WHERE custom_barcode IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_parts_tenant_lower_legacy_ipn
+    ON parts (tenant_id, lower(metadata->>'legacyIpn')) WHERE metadata ? 'legacyIpn';
+
+-- 6. Deduplicate any legacy case-only serial_number collisions per part, then enforce case-insensitive serial uniqueness
+DO $$
+DECLARE
+    rec RECORD;
+    cand_sn VARCHAR(100);
+    suffix_num INT;
+BEGIN
+    FOR rec IN
+        SELECT s.id, s.tenant_id, s.part_id, s.serial_number
+        FROM stock_items s
+        WHERE s.serial_number IS NOT NULL
+          AND EXISTS (
+              SELECT 1 FROM stock_items s2
+              WHERE s2.tenant_id = s.tenant_id
+                AND s2.part_id = s.part_id
+                AND lower(s2.serial_number) = lower(s.serial_number)
+                AND (s2.created_at < s.created_at OR (s2.created_at = s.created_at AND s2.id < s.id))
+          )
+        ORDER BY s.created_at ASC, s.id ASC
+    LOOP
+        suffix_num := 2;
+        LOOP
+            cand_sn := LEFT(rec.serial_number, 88) || '-DUP' || suffix_num::TEXT;
+            EXIT WHEN NOT EXISTS (
+                SELECT 1 FROM stock_items s3
+                WHERE s3.tenant_id = rec.tenant_id
+                  AND s3.part_id = rec.part_id
+                  AND lower(s3.serial_number) = lower(cand_sn)
+                  AND s3.id <> rec.id
+            );
+            suffix_num := suffix_num + 1;
+        END LOOP;
+
+        UPDATE stock_items
+        SET serial_number = cand_sn,
+            metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{legacySerialNumber}', to_jsonb(rec.serial_number))
+        WHERE id = rec.id;
+    END LOOP;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_stock_items_part_lower_serial
+    ON stock_items (tenant_id, part_id, lower(serial_number))
+    WHERE serial_number IS NOT NULL;

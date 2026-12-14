@@ -114,10 +114,15 @@ public class CatalogQueryService implements CatalogReadPort {
         if (ipn == null || ipn.isBlank()) {
             return Optional.empty();
         }
-        String normIpn = ipn.trim().toUpperCase(Locale.ROOT);
+        String trimmed = ipn.trim();
+        String normIpn = trimmed.toUpperCase(Locale.ROOT);
         String normRev = PartService.normalizeRevision(revision);
-        return partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase(normIpn, normRev)
-                .map(this::toSummary);
+        Optional<Part> direct = partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase(normIpn, normRev);
+        if (direct.isPresent()) {
+            return direct.map(this::toSummary);
+        }
+        List<Part> legacy = partRepository.findByLegacyIpnAndRevisionIgnoreCase(trimmed, normRev, PageRequest.of(0, 2));
+        return legacy.size() == 1 ? Optional.of(toSummary(legacy.getFirst())) : Optional.empty();
     }
 
     @Override
@@ -126,8 +131,13 @@ public class CatalogQueryService implements CatalogReadPort {
         if (ipn == null || ipn.isBlank()) {
             return Optional.empty();
         }
-        return partRepository.findFirstByIpnIgnoreCaseOrderByRevisionAsc(ipn.trim().toUpperCase(Locale.ROOT))
-                .map(this::toSummary);
+        String trimmed = ipn.trim();
+        Optional<Part> direct = partRepository.findFirstByIpnIgnoreCaseOrderByRevisionAsc(trimmed.toUpperCase(Locale.ROOT));
+        if (direct.isPresent()) {
+            return direct.map(this::toSummary);
+        }
+        List<Part> legacy = partRepository.findByLegacyIpnIgnoreCase(trimmed, PageRequest.of(0, 2));
+        return legacy.size() == 1 ? Optional.of(toSummary(legacy.getFirst())) : Optional.empty();
     }
 
     @Override

@@ -20,20 +20,27 @@ public interface SupplierPartRepository extends JpaRepository<SupplierPart, UUID
 
     List<SupplierPart> findBySupplierIdOrderBySkuAsc(UUID supplierId);
 
-    @Query("select sp from SupplierPart sp where sp.supplierId = :supplierId and (:q is null or :q = '' or lower(sp.sku) like lower(concat('%', :q, '%')) or lower(coalesce(sp.description, '')) like lower(concat('%', :q, '%'))) order by sp.sku asc")
+    @Query("""
+            select sp from SupplierPart sp
+            where sp.supplierId = :supplierId
+              and (:q is null or :q = ''
+                   or lower(sp.sku) like lower(concat('%', :q, '%'))
+                   or lower(coalesce(sp.description, '')) like lower(concat('%', :q, '%'))
+                   or exists (
+                       select 1 from com.ims.catalog.domain.model.Part p
+                       where p.id = sp.partId
+                         and (lower(p.ipn) like lower(concat('%', :q, '%'))
+                              or lower(p.name) like lower(concat('%', :q, '%')))
+                   ))
+            order by sp.sku asc
+            """)
     Page<SupplierPart> findBySupplierIdWithQuery(@Param("supplierId") UUID supplierId, @Param("q") String q, Pageable pageable);
-
-    @Query("select sp from SupplierPart sp where sp.supplierId = :supplierId and (lower(sp.sku) like lower(concat('%', :q, '%')) or lower(coalesce(sp.description, '')) like lower(concat('%', :q, '%')) or sp.partId in :partIds) order by sp.sku asc")
-    Page<SupplierPart> findBySupplierIdWithQueryOrPartIds(
-            @Param("supplierId") UUID supplierId,
-            @Param("q") String q,
-            @Param("partIds") List<UUID> partIds,
-            Pageable pageable
-    );
 
     Optional<SupplierPart> findBySupplierIdAndSkuIgnoreCase(UUID supplierId, String sku);
 
     boolean existsBySupplierIdAndSkuIgnoreCase(UUID supplierId, String sku);
 
-    Optional<SupplierPart> findFirstByCustomBarcodeIgnoreCase(String customBarcode);
+    Optional<SupplierPart> findByCustomBarcode(String customBarcode);
+
+    List<SupplierPart> findTop2ByCustomBarcodeIgnoreCase(String customBarcode);
 }

@@ -203,6 +203,25 @@ class StockEngineIntegrationTest {
                 .andReturn();
         UUID sn1ItemId = UUID.fromString(objectMapper.readTree(serializeRes.getResponse().getContentAsString()).get(0).get("id").asText());
 
+        // 7b. Reject case-equivalent duplicate serials within one request (400) and against existing serials (409)
+        mockMvc.perform(post("/api/v1/stock-items/" + batchItemId + "/serialize")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "serialNumbers", List.of("SN-010", "sn-010")
+                        ))))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/v1/stock-items/" + batchItemId + "/serialize")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "serialNumbers", List.of("sn-001")
+                        ))))
+                .andExpect(status().isConflict());
+
         // 8. Quality Control: Create a test template on MCU-001 and record a PASS test result on SN-001
         MvcResult tplRes = mockMvc.perform(post("/api/v1/parts/" + mcuPartId + "/test-templates")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
@@ -263,6 +282,32 @@ class StockEngineIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
                         .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret))
                 .andExpect(status().isOk());
+
+        // 10b. Verify Stock search by lowercase internal SKU & legacyIpn barcode fallback
+        mockMvc.perform(get("/api/v1/stock-items")
+                        .param("q", "mcu-001")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(6));
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/v1/parts/" + mcuPartId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "metadata", Map.of("legacyIpn", "MCU-STM32G474")
+                        ))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/barcode/scan")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("barcode", "mcu-stm32g474"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.matchedType").value("PART"))
+                .andExpect(jsonPath("$.entityId").value(mcuPartId.toString()));
 
         // 11. Verify PartStockSummary total is still 130 (125 in batch + 5 serialized) and zero reconciliation drift
         mockMvc.perform(get("/api/v1/parts/" + mcuPartId + "/stock-summary")
