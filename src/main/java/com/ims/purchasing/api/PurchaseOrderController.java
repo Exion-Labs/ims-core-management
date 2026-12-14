@@ -2,6 +2,7 @@ package com.ims.purchasing.api;
 
 import com.ims.purchasing.application.*;
 
+import com.ims.shared.HtmlDocumentBuilder;
 import com.ims.shared.PaginationUtils;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
@@ -9,6 +10,8 @@ import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -165,6 +168,16 @@ public class PurchaseOrderController {
         return ResponseEntity.ok()
                 .contentType(MediaType.TEXT_HTML)
                 .body(purchaseOrderService.renderBasicDocumentHtml(id));
+    }
+
+    @GetMapping(value = "/{id}/document.pdf", produces = MediaType.APPLICATION_PDF_VALUE)
+    @PreAuthorize("hasAuthority('ORDER:VIEW')")
+    public ResponseEntity<byte[]> getDocumentPdf(@PathVariable UUID id) {
+        byte[] pdf = HtmlDocumentBuilder.renderPdf(purchaseOrderService.renderBasicDocumentHtml(id));
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().filename("PO-" + id + ".pdf").build().toString())
+                .body(pdf);
     }
 
     @PatchMapping("/{id}/payment-terms")

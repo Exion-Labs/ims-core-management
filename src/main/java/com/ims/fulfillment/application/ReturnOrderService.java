@@ -908,8 +908,8 @@ public class ReturnOrderService {
                     .append(HtmlDocumentBuilder.tdLeft(HtmlDocumentBuilder.escape(l.partIpn()) + " — " + HtmlDocumentBuilder.escape(l.partName())))
                     .append(HtmlDocumentBuilder.tdLeft(HtmlDocumentBuilder.escape(l.outcome())))
                     .append(HtmlDocumentBuilder.tdRight(l.quantity() + " " + HtmlDocumentBuilder.escape(l.partUnit())))
-                    .append(HtmlDocumentBuilder.tdRight(l.unitCreditPrice() + " " + escCurrency))
-                    .append(HtmlDocumentBuilder.tdRightBold(l.lineCreditTotal() + " " + escCurrency))
+                    .append(HtmlDocumentBuilder.tdRight(HtmlDocumentBuilder.formatMoney(l.unitCreditPrice()) + " " + escCurrency))
+                    .append(HtmlDocumentBuilder.tdRightBold(HtmlDocumentBuilder.formatMoney(l.lineCreditTotal()) + " " + escCurrency))
                     .append("</tr>");
         }
         String totalsHtml = """
@@ -917,9 +917,9 @@ public class ReturnOrderService {
                 <div>Replacement Order Total: %s %s</div>
                 <div style="font-size:16px;margin-top:6px">Remaining Balance: <strong>%s %s</strong> (%s)</div>
                 """.formatted(
-                ro.returnCreditTotal(), escCurrency,
-                ro.replacementOrderTotal(), escCurrency,
-                ro.remainingBalance(), escCurrency, HtmlDocumentBuilder.escape(ro.settlementStatus())
+                HtmlDocumentBuilder.formatMoney(ro.returnCreditTotal()), escCurrency,
+                HtmlDocumentBuilder.formatMoney(ro.replacementOrderTotal()), escCurrency,
+                HtmlDocumentBuilder.formatMoney(ro.remainingBalance()), escCurrency, HtmlDocumentBuilder.escape(ro.settlementStatus())
         );
         return HtmlDocumentBuilder.renderDocument(new HtmlDocumentBuilder.DocumentSpec(
                 new HtmlDocumentBuilder.DocumentHeader(

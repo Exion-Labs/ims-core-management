@@ -101,6 +101,22 @@ public final class PartnerAuditEntry {
         );
     }
 
+    public static AuditEntry editSupplierPart(SupplierPartSnapshot before, SupplierPartSnapshot after) {
+        return new AuditEntry(
+                AuditCategory.PARTNERS_FX, AuditEntityType.SUPPLIER_PART, after.id(),
+                after.supplierName() + " \u00b7 " + after.sku(),
+                AuditAction.EDIT, AuditOutcome.SUCCESS, null, null, null, before, after, Map.of()
+        );
+    }
+
+    public static AuditEntry deleteSupplierPart(SupplierPartSnapshot before) {
+        return new AuditEntry(
+                AuditCategory.PARTNERS_FX, AuditEntityType.SUPPLIER_PART, before.id(),
+                before.supplierName() + " \u00b7 " + before.sku(),
+                AuditAction.DELETE, AuditOutcome.SUCCESS, null, null, null, before, null, Map.of()
+        );
+    }
+
     public static AuditEntry upsertPriceBreak(SupplierPriceBreakSnapshot before, SupplierPriceBreakSnapshot after) {
         AuditAction action = before == null ? AuditAction.CREATE : AuditAction.EDIT;
         return new AuditEntry(

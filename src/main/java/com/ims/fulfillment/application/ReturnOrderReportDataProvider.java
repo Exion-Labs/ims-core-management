@@ -1,6 +1,7 @@
 package com.ims.fulfillment.application;
 
 import com.ims.integration.spi.ReportDataProvider;
+import com.ims.shared.HtmlDocumentBuilder;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
@@ -31,11 +32,11 @@ public class ReturnOrderReportDataProvider implements ReportDataProvider {
         model.put("status", ro.status());
         model.put("resolutionType", ro.resolutionType());
         model.put("currency", ro.currency());
-        model.put("creditSubtotal", ro.creditSubtotal());
-        model.put("restockingFee", ro.restockingFee());
-        model.put("returnCreditTotal", ro.returnCreditTotal());
-        model.put("replacementOrderTotal", ro.replacementOrderTotal());
-        model.put("remainingBalance", ro.remainingBalance());
+        model.put("creditSubtotal", HtmlDocumentBuilder.scaleMoney(ro.creditSubtotal()));
+        model.put("restockingFee", HtmlDocumentBuilder.scaleMoney(ro.restockingFee()));
+        model.put("returnCreditTotal", HtmlDocumentBuilder.scaleMoney(ro.returnCreditTotal()));
+        model.put("replacementOrderTotal", HtmlDocumentBuilder.scaleMoney(ro.replacementOrderTotal()));
+        model.put("remainingBalance", HtmlDocumentBuilder.scaleMoney(ro.remainingBalance()));
         model.put("settlementStatus", ro.settlementStatus());
         return model;
     }

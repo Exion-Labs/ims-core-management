@@ -1,9 +1,17 @@
 package com.ims.shared;
 
+import com.openhtmltopdf.pdfboxout.PdfRendererBuilder;
+
+import java.io.ByteArrayOutputStream;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.util.List;
+import java.util.Locale;
 
 /**
- * Shared HTML escaping and printable return document layout builder.
+ * Shared HTML/XHTML escaping, 2-decimal money formatting, and printable document / PDF layout builder.
  */
 public final class HtmlDocumentBuilder {
 
@@ -29,6 +37,31 @@ public final class HtmlDocumentBuilder {
     ) {}
 
     private HtmlDocumentBuilder() {
+    }
+
+    public static String formatMoney(BigDecimal value) {
+        BigDecimal scaled = scaleMoney(value);
+        DecimalFormat df = new DecimalFormat("#,##0.00", DecimalFormatSymbols.getInstance(Locale.US));
+        return df.format(scaled);
+    }
+
+    public static BigDecimal scaleMoney(BigDecimal value) {
+        return value == null
+                ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+                : value.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    public static byte[] renderPdf(String xhtml) {
+        try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            PdfRendererBuilder builder = new PdfRendererBuilder();
+            builder.useFastMode();
+            builder.withHtmlContent(xhtml, null);
+            builder.toStream(out);
+            builder.run();
+            return out.toByteArray();
+        } catch (Exception ex) {
+            throw new IllegalStateException("Failed to render PDF document: " + ex.getMessage(), ex);
+        }
     }
 
     public static String escape(String value) {
@@ -106,9 +139,10 @@ public final class HtmlDocumentBuilder {
         }
 
         return """
-                <!DOCTYPE html>
-                <html><head><meta charset="utf-8"><title>%s</title></head>
-                <body style="font-family:Inter,system-ui,sans-serif;color:#18181B;padding:32px;max-width:860px;margin:auto">
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+                <html xmlns="http://www.w3.org/1999/xhtml"><head><meta charset="utf-8" /><title>%s</title><style>@page { size: A4; margin: 16mm; }</style></head>
+                <body style="font-family:Inter,system-ui,sans-serif;color:#18181B;padding:24px;max-width:860px;margin:auto">
                   <div style="display:flex;justify-content:space-between;border-bottom:2px solid #18181B;padding-bottom:16px">
                     <div>
                       %s

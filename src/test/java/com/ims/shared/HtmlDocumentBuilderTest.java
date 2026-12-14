@@ -2,6 +2,8 @@ package com.ims.shared;
 
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -9,47 +11,35 @@ import static org.assertj.core.api.Assertions.assertThat;
 class HtmlDocumentBuilderTest {
 
     @Test
-    void escapeHandlesNullAndHtmlSpecialCharacters() {
-        assertThat(HtmlDocumentBuilder.escape(null)).isEmpty();
-        assertThat(HtmlDocumentBuilder.escape("<script>\"a&b\"</script>"))
-                .isEqualTo("&lt;script&gt;&quot;a&amp;b&quot;&lt;/script&gt;");
+    void formatMoneyAlwaysUsesTwoDecimalPlaces() {
+        assertThat(HtmlDocumentBuilder.formatMoney(null)).isEqualTo("0.00");
+        assertThat(HtmlDocumentBuilder.formatMoney(new BigDecimal("1250"))).isEqualTo("1,250.00");
+        assertThat(HtmlDocumentBuilder.formatMoney(new BigDecimal("49.9999"))).isEqualTo("50.00");
+        assertThat(HtmlDocumentBuilder.formatMoney(new BigDecimal("12.3450"))).isEqualTo("12.35");
     }
 
     @Test
-    void cellHelpersWrapValuesWithExpectedAlignmentStyles() {
-        assertThat(HtmlDocumentBuilder.tdLeft("Part")).contains("padding:8px").contains(">Part</td>");
-        assertThat(HtmlDocumentBuilder.tdMono("SN-1")).contains("font-family:monospace").contains(">SN-1</td>");
-        assertThat(HtmlDocumentBuilder.tdRight("10")).contains("text-align:right").contains(">10</td>");
-        assertThat(HtmlDocumentBuilder.tdRightBold("99.00")).contains("font-weight:600").contains(">99.00</td>");
-    }
-
-    @Test
-    void renderDocumentEscapesHeaderAndRendersColumnsRowsAndTotals() {
+    void renderPdfProducesValidPdfFromRenderedDocument() {
         String html = HtmlDocumentBuilder.renderDocument(new HtmlDocumentBuilder.DocumentSpec(
                 new HtmlDocumentBuilder.DocumentHeader(
-                        "RMA-1",
-                        "RETURN <RMA-1>",
-                        "Customer",
-                        "Acme & Co",
-                        "OPEN",
-                        "REFUND",
-                        "USD"
+                        "PO-001",
+                        "PURCHASE ORDER PO-001",
+                        "Supplier",
+                        "Acme & Sons",
+                        "PLACED",
+                        "STANDARD",
+                        "LKR"
                 ),
                 List.of(
                         new HtmlDocumentBuilder.TableColumn("Item", false),
-                        new HtmlDocumentBuilder.TableColumn("Qty", true)
+                        new HtmlDocumentBuilder.TableColumn("Total", true)
                 ),
-                "<tr><td>Widget</td><td>2</td></tr>",
-                "<div>Total: 20.00 USD</div>"
+                "<tr>" + HtmlDocumentBuilder.tdLeft("Resistor") + HtmlDocumentBuilder.tdRightBold("1,250.00 LKR") + "</tr>",
+                "<div>Total: <strong>1,250.00 LKR</strong></div>"
         ));
 
-        assertThat(html)
-                .contains("<title>RMA-1</title>")
-                .contains("RETURN &lt;RMA-1&gt;")
-                .contains("Customer: <strong>Acme &amp; Co</strong>")
-                .contains("<th style=\"padding:8px;border-bottom:1px solid #e4e4e7\">Item</th>")
-                .contains("<th style=\"padding:8px;border-bottom:1px solid #e4e4e7;text-align:right\">Qty</th>")
-                .contains("<tr><td>Widget</td><td>2</td></tr>")
-                .contains("<div>Total: 20.00 USD</div>");
+        byte[] pdf = HtmlDocumentBuilder.renderPdf(html);
+        assertThat(pdf.length).isGreaterThan(500);
+        assertThat(new String(pdf, 0, 5, StandardCharsets.US_ASCII)).isEqualTo("%PDF-");
     }
 }

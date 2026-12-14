@@ -1,6 +1,7 @@
 package com.ims.purchasing.application;
 
 import com.ims.integration.spi.ReportDataProvider;
+import com.ims.shared.HtmlDocumentBuilder;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
@@ -31,11 +32,11 @@ public class PurchaseReturnOrderReportDataProvider implements ReportDataProvider
         model.put("status", rtv.status());
         model.put("resolutionType", rtv.resolutionType());
         model.put("currency", rtv.currency());
-        model.put("totalReturnValue", rtv.totalReturnValue());
-        model.put("expectedReplacementValue", rtv.expectedReplacementValue());
-        model.put("expectedFinancialDebitTotal", rtv.expectedFinancialDebitTotal());
-        model.put("settledFinancialTotal", rtv.settledFinancialTotal());
-        model.put("remainingDebitBalance", rtv.remainingDebitBalance());
+        model.put("totalReturnValue", HtmlDocumentBuilder.scaleMoney(rtv.totalReturnValue()));
+        model.put("expectedReplacementValue", HtmlDocumentBuilder.scaleMoney(rtv.expectedReplacementValue()));
+        model.put("expectedFinancialDebitTotal", HtmlDocumentBuilder.scaleMoney(rtv.expectedFinancialDebitTotal()));
+        model.put("settledFinancialTotal", HtmlDocumentBuilder.scaleMoney(rtv.settledFinancialTotal()));
+        model.put("remainingDebitBalance", HtmlDocumentBuilder.scaleMoney(rtv.remainingDebitBalance()));
         model.put("settlementStatus", rtv.settlementStatus());
         return model;
     }

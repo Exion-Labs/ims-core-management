@@ -941,9 +941,9 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                     .append(HtmlDocumentBuilder.tdLeft(HtmlDocumentBuilder.escape(l.partIpn()) + " — " + HtmlDocumentBuilder.escape(l.partName())))
                     .append(HtmlDocumentBuilder.tdMono(HtmlDocumentBuilder.escape(lotOrSerial)))
                     .append(HtmlDocumentBuilder.tdRight(l.quantity() + " " + HtmlDocumentBuilder.escape(l.partUnit())))
-                    .append(HtmlDocumentBuilder.tdRight(l.unitDebitPrice() + " " + escCurrency))
+                    .append(HtmlDocumentBuilder.tdRight(HtmlDocumentBuilder.formatMoney(l.unitDebitPrice()) + " " + escCurrency))
                     .append(HtmlDocumentBuilder.tdRight(String.valueOf(l.expectedReplacementQty())))
-                    .append(HtmlDocumentBuilder.tdRightBold(l.lineDebitTotal() + " " + escCurrency))
+                    .append(HtmlDocumentBuilder.tdRightBold(HtmlDocumentBuilder.formatMoney(l.lineDebitTotal()) + " " + escCurrency))
                     .append("</tr>");
         }
         String totalsHtml = """
@@ -953,11 +953,11 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 <div>Settled Amount: %s %s</div>
                 <div style="font-size:16px;margin-top:6px">Remaining Debit Balance: <strong>%s %s</strong></div>
                 """.formatted(
-                rtv.totalReturnValue(), escCurrency,
-                rtv.expectedReplacementValue(), escCurrency,
-                rtv.expectedFinancialDebitTotal(), escCurrency,
-                rtv.settledFinancialTotal(), escCurrency,
-                rtv.remainingDebitBalance(), escCurrency
+                HtmlDocumentBuilder.formatMoney(rtv.totalReturnValue()), escCurrency,
+                HtmlDocumentBuilder.formatMoney(rtv.expectedReplacementValue()), escCurrency,
+                HtmlDocumentBuilder.formatMoney(rtv.expectedFinancialDebitTotal()), escCurrency,
+                HtmlDocumentBuilder.formatMoney(rtv.settledFinancialTotal()), escCurrency,
+                HtmlDocumentBuilder.formatMoney(rtv.remainingDebitBalance()), escCurrency
         );
         return HtmlDocumentBuilder.renderDocument(new HtmlDocumentBuilder.DocumentSpec(
                 new HtmlDocumentBuilder.DocumentHeader(

@@ -4,10 +4,13 @@ import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.purchasing.application.PurchaseOrderService;
 import com.ims.purchasing.application.PurchaseReturnOrderService;
+import com.ims.shared.HtmlDocumentBuilder;
 import com.ims.shared.PaginationUtils;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -164,5 +167,15 @@ public class PurchaseReturnOrderController {
     @PreAuthorize("hasAuthority('ORDER:VIEW')")
     public ResponseEntity<String> document(@PathVariable UUID id) {
         return ResponseEntity.ok(service.renderBasicDocumentHtml(id));
+    }
+
+    @GetMapping(value = "/{id}/document.pdf", produces = MediaType.APPLICATION_PDF_VALUE)
+    @PreAuthorize("hasAuthority('ORDER:VIEW')")
+    public ResponseEntity<byte[]> documentPdf(@PathVariable UUID id) {
+        byte[] pdf = HtmlDocumentBuilder.renderPdf(service.renderBasicDocumentHtml(id));
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().filename("RTV-" + id + ".pdf").build().toString())
+                .body(pdf);
     }
 }
