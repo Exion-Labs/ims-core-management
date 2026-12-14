@@ -40,6 +40,9 @@ management:
   metrics:
     tags:
       application: inventory-api
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
 
 ims:
   signup:
