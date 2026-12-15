@@ -105,9 +105,9 @@ class ManufacturingIntegrationTest {
         UUID binId = createLocation("Production Bin P1");
 
         // 1. Create Assembly (Drone Controller), Sub-Assembly (Power Module), and Untracked Resistor
-        UUID droneId = createPart("ASM-DRONE-1", "Flight Controller Assembly", true, true);
-        UUID pwrId = createPart("SUB-PWR-1", "Power Regulator Module", true, true);
-        UUID resId = createPart("CMP-RES-10K", "10kOhm Resistor", false, false);
+        UUID droneId = createPart("ASM-001", "Flight Controller Assembly", true, true);
+        UUID pwrId = createPart("SUB-001", "Power Regulator Module", true, true);
+        UUID resId = createPart("CMP-001", "10kOhm Resistor", false, false);
 
         // Build BOM: Drone -> Power Module (1), Drone -> Resistor (4); Power Module -> Resistor (2)
         addBomItem(droneId, pwrId, 1, "U1");

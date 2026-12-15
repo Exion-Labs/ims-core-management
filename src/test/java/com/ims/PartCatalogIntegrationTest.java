@@ -177,7 +177,7 @@ class PartCatalogIntegrationTest {
                         .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
-                                "ipn", "CAP-0001",
+                                "ipn", "CAP-001",
                                 "name", "Illegal Structural Assignment",
                                 "categoryId", electronicsId
                         ))))
@@ -189,7 +189,7 @@ class PartCatalogIntegrationTest {
                         .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
-                                "ipn", "SW-LIC-001",
+                                "ipn", "SWL-001",
                                 "name", "Firmware License Key",
                                 "virtual", true,
                                 "purchaseable", true
@@ -218,7 +218,7 @@ class PartCatalogIntegrationTest {
 
         // 2. Incompatible unit on parameter value ("10 mA" for Farads) falls back to free text (null numeric SI value),
         //    while incompatible unit on numeric range filter is rejected with 400
-        UUID basePartId = createPart(tenantA, "CAP-TEMPLATE", "MLCC Capacitor Family", catId, null, null, "A", null, null);
+        UUID basePartId = createPart(tenantA, "CAP-010", "MLCC Capacitor Family", catId, null, null, "A", null, null);
         mockMvc.perform(post("/api/v1/parts/" + basePartId + "/parameters")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
                         .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
@@ -239,13 +239,13 @@ class PartCatalogIntegrationTest {
                 .andExpect(status().isBadRequest());
 
         // 3. Create variant parts with different metric prefixes: 470nF, 4.7uF, 10uF, 100uF
-        UUID p470n = createPart(tenantA, "CAP-470N", "MLCC 470nF X7R", catId, basePartId, null, "A", capTemplateId, "470 nF");
-        UUID p4u7 = createPart(tenantA, "CAP-4U7", "MLCC 4.7uF X7R", catId, basePartId, null, "A", capTemplateId, "4.7 uF");
-        UUID p10u = createPart(tenantA, "CAP-10U", "MLCC 10uF X5R", catId, basePartId, null, "A", capTemplateId, "10 uF");
-        UUID p100u = createPart(tenantA, "CAP-100U", "MLCC 100uF X5R", catId, basePartId, null, "A", capTemplateId, "100 uF");
+        UUID p470n = createPart(tenantA, "CAP-011", "MLCC 470nF X7R", catId, basePartId, null, "A", capTemplateId, "470 nF");
+        UUID p4u7 = createPart(tenantA, "CAP-012", "MLCC 4.7uF X7R", catId, basePartId, null, "A", capTemplateId, "4.7 uF");
+        UUID p10u = createPart(tenantA, "CAP-013", "MLCC 10uF X5R", catId, basePartId, null, "A", capTemplateId, "10 uF");
+        UUID p100u = createPart(tenantA, "CAP-014", "MLCC 100uF X5R", catId, basePartId, null, "A", capTemplateId, "100 uF");
 
-        // Create Revision B of CAP-4U7
-        UUID p4u7RevB = createPart(tenantA, "CAP-4U7", "MLCC 4.7uF X7R Rev B", catId, basePartId, p4u7, "B", capTemplateId, "4.7 uF");
+        // Create Revision B of CAP-012
+        UUID p4u7RevB = createPart(tenantA, "CAP-012", "MLCC 4.7uF X7R Rev B", catId, basePartId, p4u7, "B", capTemplateId, "4.7 uF");
 
         // Verify variants and revisions endpoints
         mockMvc.perform(get("/api/v1/parts/" + basePartId + "/variants")
@@ -264,7 +264,8 @@ class PartCatalogIntegrationTest {
         // 4. Import 1,000 parts from CSV via the Phase 0 Import framework
         StringBuilder csv = new StringBuilder("ipn,name,unit,minimumStock,component,purchaseable\n");
         for (int i = 1; i <= 1000; i++) {
-            csv.append(String.format("RES-%04d,Precision Resistor %d Ohm,pcs,100,true,true\n", i, i * 10));
+            String rowIpn = i <= 999 ? String.format("R-%03d", i) : "C-001";
+            csv.append(String.format("%s,Precision Resistor %d Ohm,pcs,100,true,true\n", rowIpn, i * 10));
         }
         MockMultipartFile csvFile = new MockMultipartFile(
                 "file",
@@ -363,6 +364,41 @@ class PartCatalogIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("name", "Hijack"))))
                 .andExpect(status().isNotFound());
+
+        // 8. Live SKU duplicate check & lowercase-to-uppercase normalization + tenant isolation
+        UUID elPartId = createPart(tenantA, "el-001", "Wireless Scanner", catId, null, null, "a", null, null);
+        mockMvc.perform(get("/api/v1/parts/" + elPartId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ipn").value("EL-001"))
+                .andExpect(jsonPath("$.revision").value("A"));
+
+        mockMvc.perform(get("/api/v1/parts/check-ipn")
+                        .param("ipn", "el-001")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.available").value(false))
+                .andExpect(jsonPath("$.validFormat").value(true))
+                .andExpect(jsonPath("$.existingPartId").value(elPartId.toString()))
+                .andExpect(jsonPath("$.existingIpn").value("EL-001"))
+                .andExpect(jsonPath("$.existingName").value("Wireless Scanner"));
+
+        mockMvc.perform(get("/api/v1/parts/check-ipn")
+                        .param("ipn", "el-001")
+                        .param("excludeId", elPartId.toString())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantA.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.available").value(true));
+
+        mockMvc.perform(get("/api/v1/parts/check-ipn")
+                        .param("ipn", "el-001")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantB.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.available").value(true));
     }
 
     private UUID createCategory(TenantProvisioningPort.AuthTokensResponse tenant, String name, UUID parentId, boolean structural) throws Exception {

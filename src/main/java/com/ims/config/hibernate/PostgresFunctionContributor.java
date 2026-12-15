@@ -60,5 +60,12 @@ public class PostgresFunctionContributor implements FunctionContributor {
                 "similarity(?1, ?2)",
                 doubleType
         );
+
+        // jsonb text field extraction
+        registry.registerPattern(
+                "jsonb_text",
+                "jsonb_extract_path_text(?1, ?2)",
+                stringType
+        );
     }
 }

@@ -2,7 +2,9 @@ package com.ims.catalog.application;
 
 import com.ims.catalog.domain.model.BomItem;
 import com.ims.catalog.domain.model.Part;
+import com.ims.catalog.domain.model.PartCategory;
 import com.ims.catalog.infrastructure.persistence.BomItemRepository;
+import com.ims.catalog.infrastructure.persistence.PartCategoryRepository;
 import com.ims.catalog.infrastructure.persistence.PartRepository;
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.shared.exception.ResourceNotFoundException;
@@ -10,9 +12,12 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
+
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -21,10 +26,16 @@ import java.util.UUID;
 public class CatalogQueryService implements CatalogReadPort {
 
     private final PartRepository partRepository;
+    private final PartCategoryRepository categoryRepository;
     private final BomItemRepository bomItemRepository;
 
-    public CatalogQueryService(PartRepository partRepository, BomItemRepository bomItemRepository) {
+    public CatalogQueryService(
+            PartRepository partRepository,
+            PartCategoryRepository categoryRepository,
+            BomItemRepository bomItemRepository
+    ) {
         this.partRepository = partRepository;
+        this.categoryRepository = categoryRepository;
         this.bomItemRepository = bomItemRepository;
     }
 
@@ -53,6 +64,51 @@ public class CatalogQueryService implements CatalogReadPort {
     @Transactional(readOnly = true)
     public Optional<PartSummary> findPartSummary(UUID partId) {
         return partRepository.findById(partId).map(this::toSummary);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<PartQuickCatalogInfo> findPartQuickCatalogInfo(UUID partId) {
+        return partRepository.findById(partId).map(p -> {
+            String categoryPath = null;
+            if (p.getCategoryId() != null) {
+                categoryPath = categoryRepository.findById(p.getCategoryId())
+                        .map(PartCategory::getPathString)
+                        .orElse(null);
+            }
+            Map<String, Object> meta = p.getMetadata();
+            return new PartQuickCatalogInfo(
+                    p.getId(),
+                    p.getIpn(),
+                    p.getName(),
+                    p.getDescription(),
+                    categoryPath,
+                    p.getRevision(),
+                    p.getUnit(),
+                    p.getMinimumStock(),
+                    p.isActive(),
+                    p.isTrackable(),
+                    p.isPurchaseable(),
+                    p.isSalable(),
+                    readMetaDecimal(meta, "costPrice"),
+                    readMetaDecimal(meta, "sellingPrice")
+            );
+        });
+    }
+
+    private static BigDecimal readMetaDecimal(Map<String, Object> meta, String key) {
+        if (meta == null) return null;
+        Object raw = meta.get(key);
+        if (raw instanceof BigDecimal bd) return bd;
+        if (raw instanceof Number n) return BigDecimal.valueOf(n.doubleValue());
+        if (raw instanceof String s && !s.isBlank()) {
+            try {
+                return new BigDecimal(s.trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     @Override
@@ -105,6 +161,48 @@ public class CatalogQueryService implements CatalogReadPort {
         return partRepository.searchByKeyword(query, PageRequest.of(0, safeLimit)).stream()
                 .map(this::toSummary)
                 .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<PartSummary> findPartByIpn(String ipn, String revision) {
+        if (ipn == null || ipn.isBlank()) {
+            return Optional.empty();
+        }
+        String trimmed = ipn.trim();
+        String normIpn = trimmed.toUpperCase(Locale.ROOT);
+        String normRev = PartService.normalizeRevision(revision);
+        Optional<Part> direct = partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase(normIpn, normRev);
+        if (direct.isPresent()) {
+            return direct.map(this::toSummary);
+        }
+        List<Part> legacy = partRepository.findByLegacyIpnAndRevisionIgnoreCase(trimmed, normRev, PageRequest.of(0, 2));
+        return legacy.size() == 1 ? Optional.of(toSummary(legacy.getFirst())) : Optional.empty();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<PartSummary> findFirstPartByIpn(String ipn) {
+        if (ipn == null || ipn.isBlank()) {
+            return Optional.empty();
+        }
+        String trimmed = ipn.trim();
+        Optional<Part> direct = partRepository.findFirstByIpnIgnoreCaseOrderByRevisionAsc(trimmed.toUpperCase(Locale.ROOT));
+        if (direct.isPresent()) {
+            return direct.map(this::toSummary);
+        }
+        List<Part> legacy = partRepository.findByLegacyIpnIgnoreCase(trimmed, PageRequest.of(0, 2));
+        return legacy.size() == 1 ? Optional.of(toSummary(legacy.getFirst())) : Optional.empty();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<UUID> searchMatchingPartIds(String query, int limit) {
+        if (query == null || query.isBlank()) {
+            return List.of();
+        }
+        int safeLimit = Math.clamp(limit, 1, 500);
+        return partRepository.findMatchingPartIds(query.trim(), PageRequest.of(0, safeLimit));
     }
 
     @Override

@@ -597,9 +597,7 @@ public class SalesOrderService {
                 orderDate
         );
 
-        String currency = cmd.currency() != null && !cmd.currency().isBlank()
-                ? cmd.currency().trim().toUpperCase(Locale.ROOT)
-                : (customer.defaultCurrency() != null ? customer.defaultCurrency().toUpperCase(Locale.ROOT) : "USD");
+        String currency = currencyConversionPort.requireTenantBaseCurrency(cmd.currency());
 
         SalesOrder so = new SalesOrder();
         so.setReference(sequenceService.nextReference("SO"));
@@ -664,10 +662,9 @@ public class SalesOrderService {
         line.setSalesOrderId(so.getId());
         line.setPartId(part.id());
         line.setQuantity(cmd.quantity());
+        String lineCurrency = currencyConversionPort.requireTenantBaseCurrency(cmd.salePriceCurrency());
         line.setSalePrice(cmd.salePrice());
-        line.setSalePriceCurrency(cmd.salePriceCurrency() != null && !cmd.salePriceCurrency().isBlank()
-                ? cmd.salePriceCurrency().trim().toUpperCase(Locale.ROOT)
-                : so.getCurrency());
+        line.setSalePriceCurrency(lineCurrency);
         line.setDiscountPercent(discountPct);
         line.setReference(cmd.reference());
         line.setNotes(cmd.notes());
@@ -1040,7 +1037,7 @@ public class SalesOrderService {
         List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
         BigDecimal totalAmount = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
         BigDecimal netSettled = computeNetSettled(so.getId());
-        BigDecimal balanceDue = totalAmount.subtract(netSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal balanceDue = HtmlDocumentBuilder.scaleMoney(totalAmount.subtract(netSettled).max(BigDecimal.ZERO));
         BigDecimal amount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
 
         if (balanceDue.compareTo(BigDecimal.ZERO) <= 0) {
@@ -1164,9 +1161,7 @@ public class SalesOrderService {
         if (!DIRECT_PAYMENT_METHODS.contains(method)) {
             throw new ValidationException("Receipt paymentMethod must be CASH, CARD, BANK_TRANSFER, CHECK, or OTHER");
         }
-        String currency = cmd.currency() != null && !cmd.currency().isBlank()
-                ? cmd.currency().trim().toUpperCase(Locale.ROOT)
-                : (customer.defaultCurrency() != null ? customer.defaultCurrency().toUpperCase(Locale.ROOT) : "USD");
+        String currency = currencyConversionPort.requireTenantBaseCurrency(cmd.currency());
         BigDecimal totalAmount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
         Instant receivedAt = cmd.receivedAt() != null ? cmd.receivedAt() : Instant.now();
 
@@ -1206,7 +1201,7 @@ public class SalesOrderService {
                     List<SalesOrderLineItem> lines = preLines.getOrDefault(cand.getId(), List.of());
                     BigDecimal soTotal = computeBreakdown(cand, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
                     BigDecimal soSettled = sumNetSettled(prePayments.getOrDefault(cand.getId(), List.of()));
-                    BigDecimal soBalanceDue = soTotal.subtract(soSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                    BigDecimal soBalanceDue = HtmlDocumentBuilder.scaleMoney(soTotal.subtract(soSettled).max(BigDecimal.ZERO));
                     if (soBalanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
                     candidateIds.add(cand.getId());
                     projectedRemaining = projectedRemaining.subtract(soBalanceDue);
@@ -1226,7 +1221,7 @@ public class SalesOrderService {
                     List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
                     BigDecimal soTotal = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
                     BigDecimal soSettled = computeNetSettled(so.getId());
-                    BigDecimal soBalanceDue = soTotal.subtract(soSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                    BigDecimal soBalanceDue = HtmlDocumentBuilder.scaleMoney(soTotal.subtract(soSettled).max(BigDecimal.ZERO));
                     if (soBalanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
 
                     beforeSoSnapshots.put(so.getId(), toSoSnapshot(toView(so, true)));
@@ -1274,7 +1269,7 @@ public class SalesOrderService {
                 List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
                 BigDecimal soTotal = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
                 BigDecimal soSettled = computeNetSettled(so.getId());
-                BigDecimal soBalanceDue = soTotal.subtract(soSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                BigDecimal soBalanceDue = HtmlDocumentBuilder.scaleMoney(soTotal.subtract(soSettled).max(BigDecimal.ZERO));
                 if (entry.getValue().compareTo(soBalanceDue) > 0) {
                     throw new BusinessRuleException("Allocation (" + entry.getValue() + ") for " + so.getReference() + " exceeds balance due (" + soBalanceDue + ")");
                 }
@@ -1896,6 +1891,88 @@ public class SalesOrderService {
     }
 
     @Transactional(readOnly = true)
+    public String renderBasicDocumentHtml(UUID salesOrderId) {
+        SalesOrderView so = getSalesOrder(salesOrderId);
+        String escCurr = HtmlDocumentBuilder.escape(so.currency());
+        StringBuilder rows = new StringBuilder();
+        for (SalesOrderLineView line : so.lines()) {
+            String discLabel = line.discountPercent() != null && line.discountPercent().compareTo(BigDecimal.ZERO) > 0
+                    ? line.discountPercent().stripTrailingZeros().toPlainString() + "%"
+                    : "—";
+            String unitCurr = HtmlDocumentBuilder.escape(
+                    line.salePriceCurrency() != null && !line.salePriceCurrency().isBlank()
+                            ? line.salePriceCurrency()
+                            : so.currency()
+            );
+            String unitPriceStr = line.salePrice() != null
+                    ? HtmlDocumentBuilder.formatMoney(line.salePrice()) + " " + unitCurr
+                    : "—";
+            String lineTotalStr = line.salePrice() != null
+                    ? HtmlDocumentBuilder.formatMoney(line.lineTotal()) + " " + escCurr
+                    : "—";
+            rows.append("<tr>")
+                    .append(HtmlDocumentBuilder.tdLeft((line.partIpn() != null ? HtmlDocumentBuilder.escape(line.partIpn()) + " — " : "") + HtmlDocumentBuilder.escape(line.partName())))
+                    .append(HtmlDocumentBuilder.tdRight(line.quantity() + (line.partUnit() != null ? " " + HtmlDocumentBuilder.escape(line.partUnit()) : "")))
+                    .append(HtmlDocumentBuilder.tdRight(unitPriceStr))
+                    .append(HtmlDocumentBuilder.tdRight(discLabel))
+                    .append(HtmlDocumentBuilder.tdRightBold(lineTotalStr))
+                    .append("</tr>");
+        }
+        StringBuilder totals = new StringBuilder();
+        totals.append("<div>Subtotal: <strong>").append(HtmlDocumentBuilder.formatMoney(so.subtotal())).append(" ").append(escCurr).append("</strong></div>");
+        if (so.lineDiscountTotal() != null && so.lineDiscountTotal().compareTo(BigDecimal.ZERO) > 0) {
+            totals.append("<div style='color:#15803d'>Line Discounts Included: -").append(HtmlDocumentBuilder.formatMoney(so.lineDiscountTotal())).append(" ").append(escCurr).append("</div>");
+        }
+        if (so.orderDiscountAmount() != null && so.orderDiscountAmount().compareTo(BigDecimal.ZERO) > 0) {
+            String label = "PERCENT".equals(so.discountType()) && so.discountValue() != null
+                    ? "Order Discount (" + so.discountValue().stripTrailingZeros().toPlainString() + "%)"
+                    : "Order Discount";
+            totals.append("<div style='color:#15803d'>").append(label).append(": -").append(HtmlDocumentBuilder.formatMoney(so.orderDiscountAmount())).append(" ").append(escCurr).append("</div>");
+        }
+        totals.append("<div style=\"margin-top:8px;font-size:16px;border-top:2px solid #18181B;padding-top:8px\">Grand Total: <strong>")
+                .append(HtmlDocumentBuilder.formatMoney(so.totalAmount())).append(" ").append(escCurr).append("</strong></div>");
+        if (so.paidAmount() != null && so.paidAmount().compareTo(BigDecimal.ZERO) > 0) {
+            totals.append("<div>Amount Paid: -").append(HtmlDocumentBuilder.formatMoney(so.paidAmount())).append(" ").append(escCurr).append("</div>");
+        }
+        if (so.appliedRmaOffsetAmount() != null && so.appliedRmaOffsetAmount().compareTo(BigDecimal.ZERO) > 0) {
+            totals.append("<div>Return Offsets: -").append(HtmlDocumentBuilder.formatMoney(so.appliedRmaOffsetAmount())).append(" ").append(escCurr).append("</div>");
+        }
+        totals.append("<div><strong>Balance Due: ").append(HtmlDocumentBuilder.formatMoney(so.balanceDue())).append(" ").append(escCurr).append("</strong></div>");
+
+        String leftHeaderHtml = """
+                <h1 style="margin:0;font-size:24px">INVOICE / ORDER %s</h1>
+                <p style="margin:4px 0;color:#52525B">Customer: <strong>%s</strong></p>
+                """.formatted(
+                HtmlDocumentBuilder.escape(so.reference()),
+                HtmlDocumentBuilder.escape(so.customerName())
+        );
+        String rightHeaderHtml = """
+                <div>Status: <strong>%s</strong></div>
+                <div>Currency: <strong>%s</strong></div>
+                <div>Date: %s | Terms: %s</div>
+                """.formatted(
+                HtmlDocumentBuilder.escape(so.status()),
+                escCurr,
+                so.orderDate() != null ? so.orderDate().toString() : so.createdAt().toString().substring(0, 10),
+                HtmlDocumentBuilder.escape(so.paymentTerms() != null ? so.paymentTerms() : "DUE_ON_RECEIPT")
+        );
+        return HtmlDocumentBuilder.renderDocument(
+                so.reference(),
+                leftHeaderHtml,
+                rightHeaderHtml,
+                List.of(
+                        new HtmlDocumentBuilder.TableColumn("Item", false),
+                        new HtmlDocumentBuilder.TableColumn("Qty", true),
+                        new HtmlDocumentBuilder.TableColumn("Unit Price", true),
+                        new HtmlDocumentBuilder.TableColumn("Disc %", true),
+                        new HtmlDocumentBuilder.TableColumn("Total", true)
+                ),
+                rows.toString(),
+                totals.toString()
+        );
+    }
+
+    @Transactional(readOnly = true)
     public String renderCustomerStatementHtml(UUID customerId) {
         CustomerStatementView st = getCustomerStatement(customerId);
         String escCurr = HtmlDocumentBuilder.escape(st.currency());
@@ -1906,24 +1983,24 @@ public class SalesOrderService {
                     .append(HtmlDocumentBuilder.tdLeft(line.orderDate() != null ? line.orderDate().toString() : "—"))
                     .append(HtmlDocumentBuilder.tdLeft(line.dueDate() != null ? line.dueDate().toString() : "—"))
                     .append(HtmlDocumentBuilder.tdRight(line.daysOverdue() > 0 ? line.daysOverdue() + "d" : "Current"))
-                    .append(HtmlDocumentBuilder.tdRight(line.totalAmount() + " " + escCurr))
-                    .append(HtmlDocumentBuilder.tdRight(line.paidOrCreditedAmount() + " " + escCurr))
-                    .append(HtmlDocumentBuilder.tdRightBold(line.balanceDue() + " " + escCurr))
+                    .append(HtmlDocumentBuilder.tdRight(HtmlDocumentBuilder.formatMoney(line.totalAmount()) + " " + escCurr))
+                    .append(HtmlDocumentBuilder.tdRight(HtmlDocumentBuilder.formatMoney(line.paidOrCreditedAmount()) + " " + escCurr))
+                    .append(HtmlDocumentBuilder.tdRightBold(HtmlDocumentBuilder.formatMoney(line.balanceDue()) + " " + escCurr))
                     .append("</tr>");
         }
         String totalsHtml = """
-                <div>Current: %s %s &nbsp;|&nbsp; 1-30d: %s %s &nbsp;|&nbsp; 31-60d: %s %s &nbsp;|&nbsp; 61+d: %s %s</div>
+                <div>Current: %s %s &#160;|&#160; 1-30d: %s %s &#160;|&#160; 31-60d: %s %s &#160;|&#160; 61+d: %s %s</div>
                 <div style="margin-top:6px">Open Invoices Total: <strong>%s %s</strong></div>
                 <div>Available Credits &amp; Advances: -%s %s</div>
                 <div style="font-size:16px;margin-top:8px">Net Balance Payable: <strong>%s %s</strong></div>
                 """.formatted(
-                st.currentBucket(), escCurr,
-                st.days1To30Bucket(), escCurr,
-                st.days31To60Bucket(), escCurr,
-                st.days61PlusBucket(), escCurr,
-                st.totalOpenReceivable(), escCurr,
-                st.totalAvailableCredit(), escCurr,
-                st.netBalancePayable(), escCurr
+                HtmlDocumentBuilder.formatMoney(st.currentBucket()), escCurr,
+                HtmlDocumentBuilder.formatMoney(st.days1To30Bucket()), escCurr,
+                HtmlDocumentBuilder.formatMoney(st.days31To60Bucket()), escCurr,
+                HtmlDocumentBuilder.formatMoney(st.days61PlusBucket()), escCurr,
+                HtmlDocumentBuilder.formatMoney(st.totalOpenReceivable()), escCurr,
+                HtmlDocumentBuilder.formatMoney(st.totalAvailableCredit()), escCurr,
+                HtmlDocumentBuilder.formatMoney(st.netBalancePayable()), escCurr
         );
         return HtmlDocumentBuilder.renderDocument(new HtmlDocumentBuilder.DocumentSpec(
                 new HtmlDocumentBuilder.DocumentHeader(
@@ -2430,7 +2507,7 @@ public class SalesOrderService {
         BigDecimal appliedRmaOffset = sumRmaOffset(payments);
         BigDecimal creditsApplied = sumCreditsApplied(payments);
         BigDecimal netSettled = paidAmount.add(appliedRmaOffset).setScale(4, RoundingMode.HALF_UP);
-        BigDecimal balanceDue = totalAmount.subtract(netSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal balanceDue = HtmlDocumentBuilder.scaleMoney(totalAmount.subtract(netSettled).max(BigDecimal.ZERO));
         BigDecimal balanceDueInBase = currencyConversionPort.convert(balanceDue, so.getCurrency(), baseCurrency);
         String paymentStatus = PaymentTermsUtils.computePaymentStatus(so.getStatus(), !lines.isEmpty(), totalAmount, netSettled);
         long daysOver = PaymentTermsUtils.daysOverdue(so.getStatus(), balanceDue, so.getDueDate(), asOfDate != null ? asOfDate : LocalDate.now());

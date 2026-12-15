@@ -51,6 +51,27 @@ public interface CatalogReadPort {
             boolean active
     ) {}
 
+    record PartQuickCatalogInfo(
+            UUID id,
+            String ipn,
+            String name,
+            String description,
+            String categoryPathString,
+            String revision,
+            String unit,
+            BigDecimal minimumStock,
+            boolean active,
+            boolean trackable,
+            boolean purchaseable,
+            boolean salable,
+            BigDecimal catalogCostPrice,
+            BigDecimal catalogSellingPrice
+    ) {}
+
+    default Optional<PartQuickCatalogInfo> findPartQuickCatalogInfo(UUID partId) {
+        return Optional.empty();
+    }
+
     Optional<PartThreshold> findPartThreshold(UUID partId);
 
     PartSummary requirePartSummary(UUID partId);
@@ -68,6 +89,12 @@ public interface CatalogReadPort {
     long countParts();
 
     List<PartSummary> searchPartsByKeyword(String query, int limit);
+
+    Optional<PartSummary> findPartByIpn(String ipn, String revision);
+
+    Optional<PartSummary> findFirstPartByIpn(String ipn);
+
+    List<UUID> searchMatchingPartIds(String query, int limit);
 
     List<BomItemSummary> listBomItems(UUID assemblyPartId);
 }

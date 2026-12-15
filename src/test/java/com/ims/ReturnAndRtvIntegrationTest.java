@@ -72,7 +72,7 @@ class ReturnAndRtvIntegrationTest {
     void discountedPartialBatchReturnAndExchangeSettlements() throws Exception {
         UUID binA = createLocation("Main-Bin");
         UUID quarantine = createLocation("Quarantine-Bay");
-        UUID partId = createSalablePart("RET-SENS-01", "Precision Sensor");
+        UUID partId = createSalablePart("RET-001", "Precision Sensor");
         UUID stockId = createStock(partId, binA, 20);
         UUID customerId = createCompany("Acme Robotics", true, false);
 
@@ -193,7 +193,7 @@ class ReturnAndRtvIntegrationTest {
     void walkInCounterReturnAndDamagedRmaToSupplierRtvMixedFlow() throws Exception {
         UUID binA = createLocation("Bin-A");
         UUID quarantine = createLocation("Quarantine-Bay");
-        UUID partId = createSalablePart("RTV-PART-01", "Valve Assembly");
+        UUID partId = createSalablePart("RTV-001", "Valve Assembly");
         UUID customerId = createCompany("Walk-In Buyer", true, false);
         UUID supplierId = createCompany("Valve Co Supplier", false, true);
 

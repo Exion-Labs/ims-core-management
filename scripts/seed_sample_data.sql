@@ -103,7 +103,7 @@ BEGIN
     SELECT
         md5('ims-demo-part-' || i)::uuid,
         v_tenant_id,
-        'ACM-' || LPAD(i::text, 5, '0'),
+        'ACM-' || LPAD(i::text, 3, '0'),
         (ARRAY[
             '6-DOF Servo Joint Module','24V Brushless Drive Controller','Solid-State LiDAR Scanner Unit',
             'Smart BMS 48V Pack Assembly','Dual-Channel Motor Driver Board','End-Effector Gripper Subassembly',
@@ -1202,7 +1202,7 @@ BEGIN
         v_user_id,
         'demo-evt-' || LPAD(i::text, 4, '0'),
         (ARRAY['CATALOG_BOM','WAREHOUSE_CONFIG','PURCHASING','FULFILLMENT','MANUFACTURING'])[1 + (i % 5)],
-        'ACM-' || LPAD(i::text, 5, '0'),
+        'ACM-' || LPAD(i::text, 3, '0'),
         'SUCCESS',
         'WEB_UI',
         'Mozilla/5.0 (AcmeDemoWorkspace)',

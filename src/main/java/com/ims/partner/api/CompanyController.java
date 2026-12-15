@@ -232,6 +232,15 @@ public class CompanyController {
         );
     }
 
+    @GetMapping("/companies/{companyId}/supplier-parts/check-sku")
+    @PreAuthorize("hasAuthority('COMPANY:VIEW')")
+    public CompanyService.SupplierSkuAvailabilityView checkSupplierSkuAvailability(
+            @PathVariable UUID companyId,
+            @RequestParam String sku
+    ) {
+        return companyService.checkSupplierSkuAvailability(companyId, sku);
+    }
+
     @PostMapping("/supplier-parts")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('COMPANY:CREATE')")
@@ -239,6 +248,22 @@ public class CompanyController {
             @Valid @RequestBody CompanyService.CreateSupplierPartCommand command
     ) {
         return companyService.createSupplierPart(command);
+    }
+
+    @PutMapping("/supplier-parts/{supplierPartId}")
+    @PreAuthorize("hasAuthority('COMPANY:UPDATE')")
+    public CompanyService.SupplierPartView updateSupplierPart(
+            @PathVariable UUID supplierPartId,
+            @Valid @RequestBody CompanyService.UpdateSupplierPartCommand command
+    ) {
+        return companyService.updateSupplierPart(supplierPartId, command);
+    }
+
+    @DeleteMapping("/supplier-parts/{supplierPartId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasAuthority('COMPANY:UPDATE')")
+    public void deleteSupplierPart(@PathVariable UUID supplierPartId) {
+        companyService.deleteSupplierPart(supplierPartId);
     }
 
     @PostMapping("/supplier-parts/{supplierPartId}/price-breaks")

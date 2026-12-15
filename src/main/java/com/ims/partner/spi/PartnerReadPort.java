@@ -47,6 +47,21 @@ public interface PartnerReadPort {
             List<SupplierPriceBreakSummary> priceBreaks
     ) {}
 
+    record SupplierPartDetailSummary(
+            UUID id,
+            UUID partId,
+            UUID supplierId,
+            String supplierName,
+            String sku,
+            BigDecimal packQuantity,
+            BigDecimal moq,
+            BigDecimal multiple,
+            Integer leadTimeDays,
+            String currency,
+            boolean active,
+            List<SupplierPriceBreakSummary> priceBreaks
+    ) {}
+
     CompanySummary requireCompanySummary(UUID companyId);
 
     Map<UUID, CompanySummary> getCompanySummaries(Collection<UUID> companyIds);
@@ -57,7 +72,19 @@ public interface PartnerReadPort {
 
     List<SupplierPartSummary> listSupplierPartsForPart(UUID partId);
 
+    default List<SupplierPartDetailSummary> listSupplierPartDetailsForPart(UUID partId) {
+        return List.of();
+    }
+
     Optional<SupplierPriceBreakSummary> resolveBestPriceBreak(UUID supplierPartId, BigDecimal quantity);
 
     Optional<UUID> findSupplierPartIdByBarcode(String barcode);
+
+    default Optional<UUID> findSupplierPartIdByExactBarcode(String barcode) {
+        return findSupplierPartIdByBarcode(barcode);
+    }
+
+    default Optional<UUID> findSupplierPartIdByBarcodeIgnoreCaseUnambiguous(String barcode) {
+        return Optional.empty();
+    }
 }

@@ -94,18 +94,29 @@ class BarcodeServiceTest {
         when(catalogReadPort.requirePartSummary(partId)).thenReturn(partSummary);
         assertThat(service.resolveScan("IMS:PART:" + partId).matchedType()).isEqualTo("PART");
 
-        // Custom barcode on StockItem
+        // Custom barcode: exact match precedence + unambiguous case-insensitive fallback
         StockItem si = new StockItem();
         when(stockItemRepository.findByCustomBarcode("CUST-1")).thenReturn(Optional.of(si));
         when(stockService.enrichSingleStockItem(si)).thenReturn(itemView);
         assertThat(service.resolveScan("CUST-1").matchedType()).isEqualTo("STOCK_ITEM");
 
-        // Exact IPN fallback
-        when(catalogReadPort.searchPartsByKeyword("IPN-1", 5)).thenReturn(List.of(partSummary));
-        assertThat(service.resolveScan("IPN-1").matchedType()).isEqualTo("PART");
+        when(stockItemRepository.findByCustomBarcode("cust-1")).thenReturn(Optional.empty());
+        when(stockItemRepository.findTop2ByCustomBarcodeIgnoreCase("cust-1")).thenReturn(List.of(si));
+        assertThat(service.resolveScan("cust-1").matchedType()).isEqualTo("STOCK_ITEM");
+
+        // Ambiguous case-insensitive custom barcode falls through instead of picking an arbitrary record
+        when(stockItemRepository.findByCustomBarcode("ambig")).thenReturn(Optional.empty());
+        when(stockItemRepository.findTop2ByCustomBarcodeIgnoreCase("ambig")).thenReturn(List.of(si, new StockItem()));
+        when(catalogReadPort.findFirstPartByIpn("ambig")).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.resolveScan("ambig"))
+                .isInstanceOf(ResourceNotFoundException.class);
+
+        // Exact IPN / legacy IPN fallback
+        when(catalogReadPort.findFirstPartByIpn("ipn-001")).thenReturn(Optional.of(partSummary));
+        assertThat(service.resolveScan("ipn-001").matchedType()).isEqualTo("PART");
 
         // Unknown throws 404
-        when(catalogReadPort.searchPartsByKeyword("NOPE", 5)).thenReturn(List.of());
+        when(catalogReadPort.findFirstPartByIpn("NOPE")).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.resolveScan("NOPE"))
                 .isInstanceOf(ResourceNotFoundException.class);
     }

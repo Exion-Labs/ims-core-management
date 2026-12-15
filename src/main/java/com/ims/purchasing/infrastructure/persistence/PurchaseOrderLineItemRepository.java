@@ -3,6 +3,7 @@ package com.ims.purchasing.infrastructure.persistence;
 import com.ims.purchasing.domain.model.*;
 
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -19,10 +20,21 @@ public interface PurchaseOrderLineItemRepository extends JpaRepository<PurchaseO
 
     List<PurchaseOrderLineItem> findByPurchaseOrderIdInOrderByCreatedAtAsc(Collection<UUID> purchaseOrderIds);
 
+    boolean existsBySupplierPartId(UUID supplierPartId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select l from PurchaseOrderLineItem l where l.id = :id and l.purchaseOrderId = :poId")
     Optional<PurchaseOrderLineItem> findByIdAndPurchaseOrderIdForUpdate(
             @Param("id") UUID id,
             @Param("poId") UUID poId
     );
+
+    @Query("""
+            select l from PurchaseOrderLineItem l
+            join PurchaseOrder po on po.id = l.purchaseOrderId
+            where l.partId = :partId
+              and po.status <> 'CANCELLED'
+            order by coalesce(po.issueDate, cast(po.createdAt as LocalDate)) desc, po.createdAt desc, l.createdAt desc
+            """)
+    List<PurchaseOrderLineItem> findRecentNonCancelledByPartId(@Param("partId") UUID partId, Pageable pageable);
 }

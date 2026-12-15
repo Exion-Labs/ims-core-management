@@ -12,6 +12,8 @@ import com.ims.common.audit.snapshot.WarehouseConfigSnapshots.PartTestTemplateSn
 import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
+import com.ims.partner.spi.CurrencyConversionPort;
+import org.springframework.beans.factory.annotation.Autowired;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
@@ -35,11 +37,13 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -260,6 +264,7 @@ public class StockService {
     private final CatalogReadPort catalogReadPort;
     private final EntitlementFacade EntitlementFacade;
     private final AuditRecorder auditRecorder;
+    private final CurrencyConversionPort currencyConversionPort;
 
     public StockService(
             StockItemRepository stockItemRepository,
@@ -274,6 +279,26 @@ public class StockService {
             EntitlementFacade EntitlementFacade,
             AuditRecorder auditRecorder
     ) {
+        this(stockItemRepository, locationRepository, locationService, trackingRepository, summaryRepository,
+                testTemplateRepository, testResultRepository, deltaAccumulator, catalogReadPort,
+                EntitlementFacade, auditRecorder, null);
+    }
+
+    @Autowired
+    public StockService(
+            StockItemRepository stockItemRepository,
+            StockLocationRepository locationRepository,
+            StockLocationService locationService,
+            StockItemTrackingRepository trackingRepository,
+            PartStockSummaryRepository summaryRepository,
+            PartTestTemplateRepository testTemplateRepository,
+            StockItemTestResultRepository testResultRepository,
+            StockDeltaAccumulator deltaAccumulator,
+            CatalogReadPort catalogReadPort,
+            EntitlementFacade EntitlementFacade,
+            AuditRecorder auditRecorder,
+            CurrencyConversionPort currencyConversionPort
+    ) {
         this.stockItemRepository = stockItemRepository;
         this.locationRepository = locationRepository;
         this.locationService = locationService;
@@ -285,6 +310,7 @@ public class StockService {
         this.catalogReadPort = catalogReadPort;
         this.EntitlementFacade = EntitlementFacade;
         this.auditRecorder = auditRecorder;
+        this.currencyConversionPort = currencyConversionPort;
     }
 
     // =========================================================================
@@ -352,11 +378,25 @@ public class StockService {
             }
             if (filter.q() != null && !filter.q().isBlank()) {
                 String pat = "%" + filter.q().trim().toLowerCase(Locale.ROOT) + "%";
-                preds.add(cb.or(
-                        cb.like(cb.lower(cb.coalesce(root.get("batchCode"), "")), pat),
-                        cb.like(cb.lower(cb.coalesce(root.get("serialNumber"), "")), pat),
-                        cb.like(cb.lower(cb.coalesce(root.get("customBarcode"), "")), pat)
-                ));
+                List<Predicate> qPreds = new ArrayList<>();
+                qPreds.add(cb.like(cb.lower(cb.coalesce(root.get("batchCode"), "")), pat));
+                qPreds.add(cb.like(cb.lower(cb.coalesce(root.get("serialNumber"), "")), pat));
+                qPreds.add(cb.like(cb.lower(cb.coalesce(root.get("customBarcode"), "")), pat));
+                if (query != null) {
+                    Subquery<UUID> partSub = query.subquery(UUID.class);
+                    Root<com.ims.catalog.domain.model.Part> partRoot =
+                            partSub.from(com.ims.catalog.domain.model.Part.class);
+                    partSub.select(partRoot.get("id"))
+                            .where(
+                                    cb.equal(partRoot.get("id"), root.get("partId")),
+                                    cb.or(
+                                            cb.like(cb.lower(partRoot.get("ipn")), pat),
+                                            cb.like(cb.lower(partRoot.get("name")), pat)
+                                    )
+                            );
+                    qPreds.add(cb.exists(partSub));
+                }
+                preds.add(cb.or(qPreds.toArray(new Predicate[0])));
             }
             return cb.and(preds.toArray(new Predicate[0]));
         };
@@ -462,6 +502,8 @@ public class StockService {
             }
         }
 
+        deltaAccumulator.ensureSummaryRowExists(part.id());
+
         String serial = cmd.serialNumber() != null && !cmd.serialNumber().isBlank() ? cmd.serialNumber().trim() : null;
         if (serial != null) {
             EntitlementFacade.requireFeature(Feature.SERIAL_TRACKING);
@@ -473,13 +515,12 @@ public class StockService {
                 throw new BusinessRuleException("SERIALIZED_STOCK_QUANTITY_MUST_BE_ONE: Serialized stock items must have quantity == 1"
                 );
             }
-            if (stockItemRepository.existsByPartIdAndSerialNumber(part.id(), serial)) {
+            summaryRepository.findByPartIdForUpdate(part.id());
+            if (stockItemRepository.existsByPartIdAndSerialNumberIgnoreCase(part.id(), serial)) {
                 throw new ConflictException("Serial number '" + serial + "' already exists for part '" + part.ipn() + "'"
                 );
             }
         }
-
-        deltaAccumulator.ensureSummaryRowExists(part.id());
 
         StockItem item = new StockItem();
         item.setPartId(part.id());
@@ -490,7 +531,14 @@ public class StockService {
         item.setStatus(cmd.status() != null && !cmd.status().isBlank() ? cmd.status().trim().toUpperCase(Locale.ROOT) : StockItem.Status.OK.name());
         item.setExpiryDate(cmd.expiryDate());
         item.setPurchasePrice(cmd.purchasePrice());
-        item.setCurrency(cmd.currency() != null && !cmd.currency().isBlank() ? cmd.currency().trim().toUpperCase(Locale.ROOT) : null);
+        if (currencyConversionPort != null) {
+            String resolvedCurrency = currencyConversionPort.requireTenantBaseCurrency(cmd.currency());
+            item.setCurrency(cmd.purchasePrice() != null || (cmd.currency() != null && !cmd.currency().isBlank())
+                    ? resolvedCurrency
+                    : null);
+        } else {
+            item.setCurrency(cmd.currency() != null && !cmd.currency().isBlank() ? cmd.currency().trim().toUpperCase(Locale.ROOT) : null);
+        }
         item.setPackaging(cmd.packaging());
         item.setBuilding(Boolean.TRUE.equals(cmd.building()));
         item.setCustomBarcode(cmd.customBarcode() != null && !cmd.customBarcode().isBlank() ? cmd.customBarcode().trim() : null);
@@ -734,13 +782,14 @@ public class StockService {
         if (cmd.serialNumbers() == null || cmd.serialNumbers().isEmpty()) {
             throw new ValidationException("serialNumbers list must not be empty");
         }
-        List<String> serials = cmd.serialNumbers().stream()
-                .map(s -> s == null ? "" : s.trim())
-                .filter(s -> !s.isEmpty())
-                .distinct()
-                .toList();
-        if (serials.size() != cmd.serialNumbers().size()) {
-            throw new ValidationException("serialNumbers must be non-blank and unique");
+        List<String> serials = new ArrayList<>(cmd.serialNumbers().size());
+        Set<String> seenNormalizedSerials = new HashSet<>(cmd.serialNumbers().size());
+        for (String rawSn : cmd.serialNumbers()) {
+            String trimmed = rawSn == null ? "" : rawSn.trim();
+            if (trimmed.isEmpty() || !seenNormalizedSerials.add(trimmed.toLowerCase(Locale.ROOT))) {
+                throw new ValidationException("serialNumbers must be non-blank and unique");
+            }
+            serials.add(trimmed);
         }
 
         StockItem batch = requireStockItemForUpdate(stockItemId);
@@ -760,8 +809,11 @@ public class StockService {
             );
         }
 
+        deltaAccumulator.ensureSummaryRowExists(part.id());
+        summaryRepository.findByPartIdForUpdate(part.id());
+
         for (String sn : serials) {
-            if (stockItemRepository.existsByPartIdAndSerialNumber(part.id(), sn)) {
+            if (stockItemRepository.existsByPartIdAndSerialNumberIgnoreCase(part.id(), sn)) {
                 throw new ConflictException("Serial number '" + sn + "' already exists for part " + part.ipn());
             }
         }
@@ -1285,14 +1337,9 @@ public class StockService {
             return false;
         }
         BigDecimal quantity = new BigDecimal(qtyStr);
-        List<CatalogReadPort.PartSummary> matchingParts = catalogReadPort.searchPartsByKeyword(ipn, 20);
-        CatalogReadPort.PartSummary part = matchingParts.stream()
-                .filter(p -> p.ipn().equalsIgnoreCase(ipn) && p.revision().equalsIgnoreCase(revision))
-                .findFirst()
-                .orElseGet(() -> matchingParts.stream()
-                        .filter(p -> p.ipn().equalsIgnoreCase(ipn))
-                        .findFirst()
-                        .orElseThrow(() -> new ResourceNotFoundException("Part not found for IPN: " + ipn)));
+        CatalogReadPort.PartSummary part = catalogReadPort.findPartByIpn(ipn, revision)
+                .or(() -> catalogReadPort.findFirstPartByIpn(ipn))
+                .orElseThrow(() -> new ResourceNotFoundException("Part not found for IPN: " + ipn));
 
         UUID locationId = null;
         String locationName = mappedRow.getOrDefault("location", "").trim();

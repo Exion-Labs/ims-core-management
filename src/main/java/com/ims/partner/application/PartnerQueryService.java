@@ -89,6 +89,30 @@ public class PartnerQueryService implements PartnerReadPort {
 
     @Override
     @Transactional(readOnly = true)
+    public List<SupplierPartDetailSummary> listSupplierPartDetailsForPart(UUID partId) {
+        return companyService.listSupplierPartsForPart(partId, org.springframework.data.domain.Pageable.unpaged())
+                .getContent()
+                .stream()
+                .map(v -> new SupplierPartDetailSummary(
+                        v.id(),
+                        v.partId(),
+                        v.supplierId(),
+                        v.supplierName(),
+                        v.sku(),
+                        v.packQuantity(),
+                        v.moq(),
+                        v.multiple(),
+                        v.leadTimeDays(),
+                        v.currency(),
+                        v.active(),
+                        v.priceBreaks() == null ? List.of()
+                                : v.priceBreaks().stream().map(this::toPriceBreakSummary).toList()
+                ))
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public Optional<SupplierPriceBreakSummary> resolveBestPriceBreak(UUID supplierPartId, BigDecimal quantity) {
         return companyService.resolveBestPriceBreak(supplierPartId, quantity)
                 .map(this::toPriceBreakSummary);
@@ -99,6 +123,18 @@ public class PartnerQueryService implements PartnerReadPort {
     public Optional<UUID> findSupplierPartIdByBarcode(String barcode) {
         return companyService.findByCustomBarcode(barcode)
                 .map(CompanyService.SupplierPartView::id);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<UUID> findSupplierPartIdByExactBarcode(String barcode) {
+        return companyService.findSupplierPartIdByExactBarcode(barcode);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<UUID> findSupplierPartIdByBarcodeIgnoreCaseUnambiguous(String barcode) {
+        return companyService.findSupplierPartIdByBarcodeIgnoreCaseUnambiguous(barcode);
     }
 
     private CompanySummary toCompanySummary(Company c) {

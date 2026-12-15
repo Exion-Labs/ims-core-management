@@ -136,7 +136,7 @@ public class DevDataSeeder implements CommandLineRunner {
             ));
 
             var scanner1 = partService.createPart(new PartService.CreatePartCommand(
-                    "SCN-2D-PRO",
+                    "SCN-001",
                     "Wireless 2D QR & Barcode Scanner",
                     "Bluetooth & 2.4GHz USB cordless handheld scanner with charging cradle",
                     scannersCat.id(),
@@ -150,7 +150,7 @@ public class DevDataSeeder implements CommandLineRunner {
             ));
 
             var printer1 = partService.createPart(new PartService.CreatePartCommand(
-                    "PRT-THERM-80",
+                    "PRT-001",
                     "80mm Thermal Receipt Printer (USB/LAN)",
                     "High-speed 250mm/s auto-cutter POS receipt printer",
                     printersCat.id(),
@@ -164,7 +164,7 @@ public class DevDataSeeder implements CommandLineRunner {
             ));
 
             var paperRoll = partService.createPart(new PartService.CreatePartCommand(
-                    "SUP-ROLL-80X80",
+                    "SUP-001",
                     "Thermal Receipt Paper Rolls 80x80mm (Box of 50)",
                     "BPA-free high sensitivity thermal paper rolls",
                     labelsCat.id(),
@@ -178,7 +178,7 @@ public class DevDataSeeder implements CommandLineRunner {
             ));
 
             var shippingLabels = partService.createPart(new PartService.CreatePartCommand(
-                    "SUP-LBL-4X6",
+                    "SUP-002",
                     "4x6 Direct Thermal Shipping Labels (Roll of 500)",
                     "Perforated self-adhesive fanfold/roll labels for courier waybills",
                     labelsCat.id(),
@@ -192,7 +192,7 @@ public class DevDataSeeder implements CommandLineRunner {
             ));
 
             partService.createPart(new PartService.CreatePartCommand(
-                    "POS-DRAWER-16",
+                    "POS-001",
                     "Heavy-Duty 16\" Cash Drawer (RJ11)",
                     "5-bill / 8-coin removable tray steel cash register drawer",
                     posCat.id(),
@@ -235,7 +235,7 @@ public class DevDataSeeder implements CommandLineRunner {
             ));
 
             var baseCap = partService.createPart(new PartService.CreatePartCommand(
-                    "CAP-MLCC-X7R",
+                    "CAP-001",
                     "MLCC Capacitor Family X7R",
                     "Base template for X7R ceramic capacitors",
                     capacitors.id(),
@@ -246,7 +246,7 @@ public class DevDataSeeder implements CommandLineRunner {
             ));
 
             partService.createPart(new PartService.CreatePartCommand(
-                    "CAP-0402-4U7",
+                    "CAP-002",
                     "MLCC 4.7uF 25V 0402 X7R",
                     "Decoupling ceramic capacitor 4.7uF",
                     capacitors.id(),
@@ -261,7 +261,7 @@ public class DevDataSeeder implements CommandLineRunner {
             ));
 
             partService.createPart(new PartService.CreatePartCommand(
-                    "CAP-0603-10U",
+                    "CAP-003",
                     "MLCC 10uF 16V 0603 X5R",
                     "Bulk rail bypass capacitor 10uF",
                     capacitors.id(),
@@ -276,7 +276,7 @@ public class DevDataSeeder implements CommandLineRunner {
             ));
 
             partService.createPart(new PartService.CreatePartCommand(
-                    "RES-0402-10K",
+                    "RES-001",
                     "Thin Film Resistor 10kOhm 0.1% 0402",
                     "Precision pull-up / divider resistor",
                     resistors.id(),
@@ -290,7 +290,7 @@ public class DevDataSeeder implements CommandLineRunner {
             ));
 
             partService.createPart(new PartService.CreatePartCommand(
-                    "MCU-STM32G474",
+                    "MCU-001",
                     "STM32G474RET6 Mixed-Signal MCU",
                     "170 MHz Cortex-M4F microcontroller for motor control assembly",
                     mcus.id(),

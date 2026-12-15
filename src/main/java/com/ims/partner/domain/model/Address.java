@@ -33,7 +33,7 @@ public class Address extends VersionedTenantEntity {
     private String postalCode;
 
     @Column(name = "country", nullable = false, length = 80)
-    private String country = "US";
+    private String country = "SL";
 
     @Column(name = "primary_shipping", nullable = false)
     private boolean primaryShipping = false;

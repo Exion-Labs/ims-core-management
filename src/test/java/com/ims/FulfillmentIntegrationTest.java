@@ -70,7 +70,7 @@ class FulfillmentIntegrationTest {
         UUID binB = createLocation("Fulfill-Bin-B");
         UUID quarantine = createLocation("Quarantine-Bay");
 
-        UUID partId = createSalablePart("SAL-DEV-01", "Salable Sensor");
+        UUID partId = createSalablePart("SAL-001", "Salable Sensor");
         UUID stockId = createStock(partId, binA, 20);
         UUID customerId = createCustomer("Orbital Dynamics");
 
@@ -242,7 +242,7 @@ class FulfillmentIntegrationTest {
     @Test
     void salesOrderLineAndHeaderDiscountsComputeNetTotalsAndLockAfterShipment() throws Exception {
         UUID bin = createLocation("Disc-Bin-A");
-        UUID partId = createSalablePart("SAL-DISC-01", "Discountable Module");
+        UUID partId = createSalablePart("SAL-002", "Discountable Module");
         UUID stockId = createStock(partId, bin, 10);
         UUID customerId = createCustomer("Discount Buyer Ltd");
 

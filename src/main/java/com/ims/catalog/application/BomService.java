@@ -284,13 +284,9 @@ public class BomService {
         if (assemblyIpn.isEmpty() || componentIpn.isEmpty()) {
             return false;
         }
-        Part assembly = partService.searchPartsByKeyword(assemblyIpn, 10).stream()
-                .filter(p -> p.getIpn().equalsIgnoreCase(assemblyIpn))
-                .findFirst()
+        Part assembly = partService.findFirstPartByIpn(assemblyIpn)
                 .orElseThrow(() -> new ResourceNotFoundException("Assembly part not found: " + assemblyIpn));
-        Part component = partService.searchPartsByKeyword(componentIpn, 10).stream()
-                .filter(p -> p.getIpn().equalsIgnoreCase(componentIpn))
-                .findFirst()
+        Part component = partService.findFirstPartByIpn(componentIpn)
                 .orElseThrow(() -> new ResourceNotFoundException("Component part not found: " + componentIpn));
 
         BigDecimal qty = new BigDecimal(qtyStr);

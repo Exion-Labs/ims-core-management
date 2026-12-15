@@ -72,7 +72,7 @@ class OrderPaymentsAndCreditsIntegrationTest {
     @Test
     void creditTermsCreditLimitSoftWarningAndCreditHoldHardBlock() throws Exception {
         UUID bin = createLocation("Main-Bin");
-        UUID partId = createPart("CRD-PART-01", "Controller Board", true, true);
+        UUID partId = createPart("CRD-001", "Controller Board", true, true);
         UUID stockId = createStock(partId, bin, 20);
 
         UUID customerId = createCompany("Apex Credit Co", true, false, "NET_30", new BigDecimal("1000"), false, null);
@@ -121,7 +121,7 @@ class OrderPaymentsAndCreditsIntegrationTest {
 
     @Test
     void lumpSumReceiptAutoFifoAdvanceAndBounceVoid() throws Exception {
-        UUID partId = createPart("FIFO-PART-01", "Relay Module", true, true);
+        UUID partId = createPart("FIF-001", "Relay Module", true, true);
         UUID customerId = createCompany("Bulk Payer Ltd", true, false, "NET_30", null, false, null);
 
         UUID so1 = UUID.fromString(createSalesOrder(customerId, "CUSTOM", LocalDate.now().plusDays(5)).get("id").asText());
@@ -202,7 +202,7 @@ class OrderPaymentsAndCreditsIntegrationTest {
 
     @Test
     void arAgingAndCustomerStatementOfAccount() throws Exception {
-        UUID partId = createPart("AGE-PART-01", "Switch", true, true);
+        UUID partId = createPart("AGE-001", "Switch", true, true);
         UUID customerId = createCompany("Aging Corp", true, false, "NET_30", null, false, null);
 
         UUID soCur = UUID.fromString(createSalesOrder(customerId, "CUSTOM", LocalDate.now().plusDays(10)).get("id").asText());
@@ -260,7 +260,7 @@ class OrderPaymentsAndCreditsIntegrationTest {
     @Test
     void unpaidAndPartiallyPaidSoRmaGuardrailsAndUnderTotalProtection() throws Exception {
         UUID bin = createLocation("Main-Bin");
-        UUID partId = createPart("RMA-PART-01", "Servo", true, true);
+        UUID partId = createPart("RMA-001", "Servo", true, true);
         UUID stockId = createStock(partId, bin, 10);
         UUID customerId = createCompany("Guardrail Cust", true, false, "NET_30", null, false, null);
 
@@ -362,7 +362,7 @@ class OrderPaymentsAndCreditsIntegrationTest {
     @Test
     void purchaseOrderPaymentsSupplierCreditNotesAndRtvOffsetReopen() throws Exception {
         UUID bin = createLocation("Recv-Bin");
-        UUID partId = createPart("PO-PART-01", "Power Supply", false, true);
+        UUID partId = createPart("POP-001", "Power Supply", false, true);
         UUID supplierId = createCompany("Vendor Alpha", false, true, "NET_30", null, false, null);
         UUID spId = createSupplierPart(partId, supplierId, "VEND-PSU-01");
 

@@ -1,6 +1,7 @@
 package com.ims.purchasing.application;
 
 import com.ims.integration.spi.ReportDataProvider;
+import com.ims.shared.HtmlDocumentBuilder;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
@@ -30,13 +31,13 @@ public class PurchaseOrderReportDataProvider implements ReportDataProvider {
         model.put("supplierName", po.supplierName());
         model.put("status", po.status());
         model.put("currency", po.currency());
-        model.put("subtotal", po.subtotal());
-        model.put("lineDiscountTotal", po.lineDiscountTotal());
+        model.put("subtotal", HtmlDocumentBuilder.scaleMoney(po.subtotal()));
+        model.put("lineDiscountTotal", HtmlDocumentBuilder.scaleMoney(po.lineDiscountTotal()));
         model.put("discountType", po.discountType());
         model.put("discountValue", po.discountValue());
-        model.put("orderDiscountAmount", po.orderDiscountAmount());
-        model.put("totalDiscountAmount", po.totalDiscountAmount());
-        model.put("totalAmount", po.totalAmount());
+        model.put("orderDiscountAmount", HtmlDocumentBuilder.scaleMoney(po.orderDiscountAmount()));
+        model.put("totalDiscountAmount", HtmlDocumentBuilder.scaleMoney(po.totalDiscountAmount()));
+        model.put("totalAmount", HtmlDocumentBuilder.scaleMoney(po.totalAmount()));
         return model;
     }
 }

@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -42,17 +43,20 @@ public class StockController {
 
     private final StockLocationService locationService;
     private final StockService stockService;
+    private final PartQuickSummaryService quickSummaryService;
     private final BarcodeService barcodeService;
     private final StockReconciliationJob reconciliationJob;
 
     public StockController(
             StockLocationService locationService,
             StockService stockService,
+            PartQuickSummaryService quickSummaryService,
             BarcodeService barcodeService,
             StockReconciliationJob reconciliationJob
     ) {
         this.locationService = locationService;
         this.stockService = stockService;
+        this.quickSummaryService = quickSummaryService;
         this.barcodeService = barcodeService;
         this.reconciliationJob = reconciliationJob;
     }
@@ -266,6 +270,18 @@ public class StockController {
     @PreAuthorize("hasAuthority('STOCK:VIEW')")
     public StockService.StockSummaryView getPartStockSummary(@PathVariable UUID partId) {
         return stockService.getPartStockSummary(partId);
+    }
+
+    @GetMapping("/parts/{partId}/quick-summary")
+    @PreAuthorize("hasAnyAuthority('PART:VIEW', 'STOCK:VIEW', 'COMPANY:VIEW', 'ORDER:VIEW')")
+    public PartQuickSummaryService.PartQuickSummaryView getPartQuickSummary(
+            @PathVariable UUID partId,
+            @RequestParam(required = false) UUID supplierPartId,
+            @RequestParam(required = false) UUID supplierId,
+            @RequestParam(required = false) UUID stockItemId,
+            @RequestParam(required = false) BigDecimal quantity
+    ) {
+        return quickSummaryService.getQuickSummary(partId, supplierPartId, supplierId, stockItemId, quantity);
     }
 
     @IdempotencyExempt(reason = "Read-only batch lookup exposed via POST because of the request body size")
