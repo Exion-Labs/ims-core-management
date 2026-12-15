@@ -34,7 +34,7 @@ public interface PurchaseOrderLineItemRepository extends JpaRepository<PurchaseO
             join PurchaseOrder po on po.id = l.purchaseOrderId
             where l.partId = :partId
               and po.status <> 'CANCELLED'
-            order by po.issueDate desc nulls last, po.createdAt desc, l.createdAt desc
+            order by coalesce(po.issueDate, cast(po.createdAt as LocalDate)) desc, po.createdAt desc, l.createdAt desc
             """)
     List<PurchaseOrderLineItem> findRecentNonCancelledByPartId(@Param("partId") UUID partId, Pageable pageable);
 }

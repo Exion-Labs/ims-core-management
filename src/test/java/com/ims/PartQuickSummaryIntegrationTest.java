@@ -198,4 +198,65 @@ class PartQuickSummaryIntegrationTest {
                 .andExpect(jsonPath("$.selectedSupplierPart.resolvedAutoPackPrice").value(400))
                 .andExpect(jsonPath("$.selectedSupplierPart.resolvedAutoInternalUnitPrice").value(40));
     }
+
+    @Test
+    void fallsBackToLowestPriceBreakWhenQuantityBelowAllTiers() throws Exception {
+        MvcResult partRes = mockMvc.perform(authed(post("/api/v1/parts"))
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "ipn", "EL-102",
+                                "name", "Thermal Label",
+                                "unit", "pcs",
+                                "purchaseable", true
+                        ))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String partId = objectMapper.readTree(partRes.getResponse().getContentAsString()).get("id").asText();
+
+        MvcResult supRes = mockMvc.perform(authed(post("/api/v1/companies"))
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "name", "Label Co",
+                                "supplier", true
+                        ))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String supplierId = objectMapper.readTree(supRes.getResponse().getContentAsString()).get("id").asText();
+
+        MvcResult spRes = mockMvc.perform(authed(post("/api/v1/supplier-parts"))
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "partId", partId,
+                                "supplierId", supplierId,
+                                "sku", "SUP-EL-102",
+                                "packQuantity", 10,
+                                "moq", 5,
+                                "multiple", 1,
+                                "currency", "LKR"
+                        ))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String spId = objectMapper.readTree(spRes.getResponse().getContentAsString()).get("id").asText();
+
+        mockMvc.perform(authed(post("/api/v1/supplier-parts/" + spId + "/price-breaks"))
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "minQuantity", 5,
+                                "unitPrice", 500,
+                                "currency", "LKR"
+                        ))))
+                .andExpect(status().isCreated());
+        mockMvc.perform(authed(post("/api/v1/supplier-parts/" + spId + "/price-breaks"))
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "minQuantity", 20,
+                                "unitPrice", 400,
+                                "currency", "LKR"
+                        ))))
+                .andExpect(status().isCreated());
+
+        // Omit quantity (defaults to 1, below minQuantity=5) -> falls back to lowest break (5 -> 500)
+        mockMvc.perform(authed(get("/api/v1/parts/" + partId + "/quick-summary")
+                        .param("supplierPartId", spId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.selectedSupplierPart.autoPriceSource").value("PRICE_BREAK"))
+                .andExpect(jsonPath("$.selectedSupplierPart.matchedMinQuantity").value(5))
+                .andExpect(jsonPath("$.selectedSupplierPart.resolvedAutoPackPrice").value(500))
+                .andExpect(jsonPath("$.selectedSupplierPart.resolvedAutoInternalUnitPrice").value(50));
+    }
 }

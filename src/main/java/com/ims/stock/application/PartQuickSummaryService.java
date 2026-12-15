@@ -339,7 +339,8 @@ public class PartQuickSummaryService {
         // Mirrors PurchaseOrderService.addLineItem -> partnerReadPort.resolveBestPriceBreak
         Optional<PartnerReadPort.SupplierPriceBreakSummary> bestBreak = breaks.stream()
                 .filter(pb -> pb.minQuantity().compareTo(qty) <= 0)
-                .max(Comparator.comparing(PartnerReadPort.SupplierPriceBreakSummary::minQuantity));
+                .max(Comparator.comparing(PartnerReadPort.SupplierPriceBreakSummary::minQuantity))
+                .or(() -> breaks.stream().min(Comparator.comparing(PartnerReadPort.SupplierPriceBreakSummary::minQuantity)));
 
         BigDecimal resolvedAutoPackPrice;
         String source;
