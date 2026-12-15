@@ -89,6 +89,30 @@ public class PartnerQueryService implements PartnerReadPort {
 
     @Override
     @Transactional(readOnly = true)
+    public List<SupplierPartDetailSummary> listSupplierPartDetailsForPart(UUID partId) {
+        return companyService.listSupplierPartsForPart(partId, org.springframework.data.domain.Pageable.unpaged())
+                .getContent()
+                .stream()
+                .map(v -> new SupplierPartDetailSummary(
+                        v.id(),
+                        v.partId(),
+                        v.supplierId(),
+                        v.supplierName(),
+                        v.sku(),
+                        v.packQuantity(),
+                        v.moq(),
+                        v.multiple(),
+                        v.leadTimeDays(),
+                        v.currency(),
+                        v.active(),
+                        v.priceBreaks() == null ? List.of()
+                                : v.priceBreaks().stream().map(this::toPriceBreakSummary).toList()
+                ))
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public Optional<SupplierPriceBreakSummary> resolveBestPriceBreak(UUID supplierPartId, BigDecimal quantity) {
         return companyService.resolveBestPriceBreak(supplierPartId, quantity)
                 .map(this::toPriceBreakSummary);

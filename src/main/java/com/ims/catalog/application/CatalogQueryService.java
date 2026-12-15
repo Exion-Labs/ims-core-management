@@ -2,13 +2,17 @@ package com.ims.catalog.application;
 
 import com.ims.catalog.domain.model.BomItem;
 import com.ims.catalog.domain.model.Part;
+import com.ims.catalog.domain.model.PartCategory;
 import com.ims.catalog.infrastructure.persistence.BomItemRepository;
+import com.ims.catalog.infrastructure.persistence.PartCategoryRepository;
 import com.ims.catalog.infrastructure.persistence.PartRepository;
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.shared.exception.ResourceNotFoundException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
 
 import java.util.Collection;
 import java.util.HashMap;
@@ -22,10 +26,16 @@ import java.util.UUID;
 public class CatalogQueryService implements CatalogReadPort {
 
     private final PartRepository partRepository;
+    private final PartCategoryRepository categoryRepository;
     private final BomItemRepository bomItemRepository;
 
-    public CatalogQueryService(PartRepository partRepository, BomItemRepository bomItemRepository) {
+    public CatalogQueryService(
+            PartRepository partRepository,
+            PartCategoryRepository categoryRepository,
+            BomItemRepository bomItemRepository
+    ) {
         this.partRepository = partRepository;
+        this.categoryRepository = categoryRepository;
         this.bomItemRepository = bomItemRepository;
     }
 
@@ -54,6 +64,51 @@ public class CatalogQueryService implements CatalogReadPort {
     @Transactional(readOnly = true)
     public Optional<PartSummary> findPartSummary(UUID partId) {
         return partRepository.findById(partId).map(this::toSummary);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<PartQuickCatalogInfo> findPartQuickCatalogInfo(UUID partId) {
+        return partRepository.findById(partId).map(p -> {
+            String categoryPath = null;
+            if (p.getCategoryId() != null) {
+                categoryPath = categoryRepository.findById(p.getCategoryId())
+                        .map(PartCategory::getPathString)
+                        .orElse(null);
+            }
+            Map<String, Object> meta = p.getMetadata();
+            return new PartQuickCatalogInfo(
+                    p.getId(),
+                    p.getIpn(),
+                    p.getName(),
+                    p.getDescription(),
+                    categoryPath,
+                    p.getRevision(),
+                    p.getUnit(),
+                    p.getMinimumStock(),
+                    p.isActive(),
+                    p.isTrackable(),
+                    p.isPurchaseable(),
+                    p.isSalable(),
+                    readMetaDecimal(meta, "costPrice"),
+                    readMetaDecimal(meta, "sellingPrice")
+            );
+        });
+    }
+
+    private static BigDecimal readMetaDecimal(Map<String, Object> meta, String key) {
+        if (meta == null) return null;
+        Object raw = meta.get(key);
+        if (raw instanceof BigDecimal bd) return bd;
+        if (raw instanceof Number n) return BigDecimal.valueOf(n.doubleValue());
+        if (raw instanceof String s && !s.isBlank()) {
+            try {
+                return new BigDecimal(s.trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     @Override
