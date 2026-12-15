@@ -14,3 +14,7 @@ target/
 .env
 .env.*
 !.env.example
+
+# VPS backup secrets and runtime logs
+deploy/vps/secrets/
+deploy/vps/backup/logs/

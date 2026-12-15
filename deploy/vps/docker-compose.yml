@@ -1,8 +1,23 @@
 services:
   postgres:
-    image: postgres:17-alpine
+    build:
+      context: ./postgres
+      dockerfile: Dockerfile
+    image: ims-postgres:17-alpine-pgbackrest
     container_name: ims-postgres
     restart: unless-stopped
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=replica"
+      - "-c"
+      - "archive_mode=on"
+      - "-c"
+      - "archive_timeout=180s"
+      - "-c"
+      - "archive_command=pgbackrest --stanza=ims archive-push %p"
+      - "-c"
+      - "max_wal_senders=3"
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-ims}
       POSTGRES_USER: ${DB_USER:-ims}
@@ -11,6 +26,9 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - ims_pg_data:/var/lib/postgresql/data
+      - ims_pgbackrest_spool:/var/spool/pgbackrest
+      - ims_pgbackrest_log:/var/log/pgbackrest
+      - ./secrets/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-ims} -d ${POSTGRES_DB:-ims}"]
       interval: 5s
@@ -61,3 +79,5 @@ services:
 
 volumes:
   ims_pg_data:
+  ims_pgbackrest_spool:
+  ims_pgbackrest_log:
