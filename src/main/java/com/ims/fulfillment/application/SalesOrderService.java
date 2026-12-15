@@ -597,9 +597,7 @@ public class SalesOrderService {
                 orderDate
         );
 
-        String currency = cmd.currency() != null && !cmd.currency().isBlank()
-                ? cmd.currency().trim().toUpperCase(Locale.ROOT)
-                : (customer.defaultCurrency() != null ? customer.defaultCurrency().toUpperCase(Locale.ROOT) : "USD");
+        String currency = currencyConversionPort.requireTenantBaseCurrency(cmd.currency());
 
         SalesOrder so = new SalesOrder();
         so.setReference(sequenceService.nextReference("SO"));
@@ -664,10 +662,9 @@ public class SalesOrderService {
         line.setSalesOrderId(so.getId());
         line.setPartId(part.id());
         line.setQuantity(cmd.quantity());
+        String lineCurrency = currencyConversionPort.requireTenantBaseCurrency(cmd.salePriceCurrency());
         line.setSalePrice(cmd.salePrice());
-        line.setSalePriceCurrency(cmd.salePriceCurrency() != null && !cmd.salePriceCurrency().isBlank()
-                ? cmd.salePriceCurrency().trim().toUpperCase(Locale.ROOT)
-                : so.getCurrency());
+        line.setSalePriceCurrency(lineCurrency);
         line.setDiscountPercent(discountPct);
         line.setReference(cmd.reference());
         line.setNotes(cmd.notes());
@@ -1040,7 +1037,7 @@ public class SalesOrderService {
         List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
         BigDecimal totalAmount = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
         BigDecimal netSettled = computeNetSettled(so.getId());
-        BigDecimal balanceDue = totalAmount.subtract(netSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal balanceDue = HtmlDocumentBuilder.scaleMoney(totalAmount.subtract(netSettled).max(BigDecimal.ZERO));
         BigDecimal amount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
 
         if (balanceDue.compareTo(BigDecimal.ZERO) <= 0) {
@@ -1164,9 +1161,7 @@ public class SalesOrderService {
         if (!DIRECT_PAYMENT_METHODS.contains(method)) {
             throw new ValidationException("Receipt paymentMethod must be CASH, CARD, BANK_TRANSFER, CHECK, or OTHER");
         }
-        String currency = cmd.currency() != null && !cmd.currency().isBlank()
-                ? cmd.currency().trim().toUpperCase(Locale.ROOT)
-                : (customer.defaultCurrency() != null ? customer.defaultCurrency().toUpperCase(Locale.ROOT) : "USD");
+        String currency = currencyConversionPort.requireTenantBaseCurrency(cmd.currency());
         BigDecimal totalAmount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
         Instant receivedAt = cmd.receivedAt() != null ? cmd.receivedAt() : Instant.now();
 
@@ -1206,7 +1201,7 @@ public class SalesOrderService {
                     List<SalesOrderLineItem> lines = preLines.getOrDefault(cand.getId(), List.of());
                     BigDecimal soTotal = computeBreakdown(cand, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
                     BigDecimal soSettled = sumNetSettled(prePayments.getOrDefault(cand.getId(), List.of()));
-                    BigDecimal soBalanceDue = soTotal.subtract(soSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                    BigDecimal soBalanceDue = HtmlDocumentBuilder.scaleMoney(soTotal.subtract(soSettled).max(BigDecimal.ZERO));
                     if (soBalanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
                     candidateIds.add(cand.getId());
                     projectedRemaining = projectedRemaining.subtract(soBalanceDue);
@@ -1226,7 +1221,7 @@ public class SalesOrderService {
                     List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
                     BigDecimal soTotal = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
                     BigDecimal soSettled = computeNetSettled(so.getId());
-                    BigDecimal soBalanceDue = soTotal.subtract(soSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                    BigDecimal soBalanceDue = HtmlDocumentBuilder.scaleMoney(soTotal.subtract(soSettled).max(BigDecimal.ZERO));
                     if (soBalanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
 
                     beforeSoSnapshots.put(so.getId(), toSoSnapshot(toView(so, true)));
@@ -1274,7 +1269,7 @@ public class SalesOrderService {
                 List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
                 BigDecimal soTotal = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
                 BigDecimal soSettled = computeNetSettled(so.getId());
-                BigDecimal soBalanceDue = soTotal.subtract(soSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                BigDecimal soBalanceDue = HtmlDocumentBuilder.scaleMoney(soTotal.subtract(soSettled).max(BigDecimal.ZERO));
                 if (entry.getValue().compareTo(soBalanceDue) > 0) {
                     throw new BusinessRuleException("Allocation (" + entry.getValue() + ") for " + so.getReference() + " exceeds balance due (" + soBalanceDue + ")");
                 }
@@ -1904,8 +1899,13 @@ public class SalesOrderService {
             String discLabel = line.discountPercent() != null && line.discountPercent().compareTo(BigDecimal.ZERO) > 0
                     ? line.discountPercent().stripTrailingZeros().toPlainString() + "%"
                     : "—";
+            String unitCurr = HtmlDocumentBuilder.escape(
+                    line.salePriceCurrency() != null && !line.salePriceCurrency().isBlank()
+                            ? line.salePriceCurrency()
+                            : so.currency()
+            );
             String unitPriceStr = line.salePrice() != null
-                    ? HtmlDocumentBuilder.formatMoney(line.salePrice()) + " " + escCurr
+                    ? HtmlDocumentBuilder.formatMoney(line.salePrice()) + " " + unitCurr
                     : "—";
             String lineTotalStr = line.salePrice() != null
                     ? HtmlDocumentBuilder.formatMoney(line.lineTotal()) + " " + escCurr
@@ -2507,7 +2507,7 @@ public class SalesOrderService {
         BigDecimal appliedRmaOffset = sumRmaOffset(payments);
         BigDecimal creditsApplied = sumCreditsApplied(payments);
         BigDecimal netSettled = paidAmount.add(appliedRmaOffset).setScale(4, RoundingMode.HALF_UP);
-        BigDecimal balanceDue = totalAmount.subtract(netSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal balanceDue = HtmlDocumentBuilder.scaleMoney(totalAmount.subtract(netSettled).max(BigDecimal.ZERO));
         BigDecimal balanceDueInBase = currencyConversionPort.convert(balanceDue, so.getCurrency(), baseCurrency);
         String paymentStatus = PaymentTermsUtils.computePaymentStatus(so.getStatus(), !lines.isEmpty(), totalAmount, netSettled);
         long daysOver = PaymentTermsUtils.daysOverdue(so.getStatus(), balanceDue, so.getDueDate(), asOfDate != null ? asOfDate : LocalDate.now());

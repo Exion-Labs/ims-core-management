@@ -496,13 +496,7 @@ public class PurchaseOrderService {
             }
         }
 
-        String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
-        String currency = (cmd.currency() != null && !cmd.currency().isBlank())
-                ? cmd.currency().trim().toUpperCase(Locale.ROOT)
-                : supplier.defaultCurrency();
-        if (!currency.equalsIgnoreCase(baseCurrency)) {
-            entitlementFacade.requireFeature(Feature.MULTI_CURRENCY);
-        }
+        String currency = currencyConversionPort.requireTenantBaseCurrency(cmd.currency());
 
         OrderDiscountCalculator.NormalizedHeaderDiscount headerDiscount =
                 OrderDiscountCalculator.normalizeHeaderDiscount(cmd.discountType(), cmd.discountValue());
@@ -975,7 +969,7 @@ public class PurchaseOrderService {
         List<PurchaseOrderExtraLine> extras = extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
         BigDecimal totalAmount = computeTotalAmount(computeBreakdown(po, lines), extras);
         BigDecimal netSettled = computeNetSettled(poId);
-        BigDecimal balanceDue = totalAmount.subtract(netSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal balanceDue = HtmlDocumentBuilder.scaleMoney(totalAmount.subtract(netSettled).max(BigDecimal.ZERO));
         BigDecimal amount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
 
         if (balanceDue.compareTo(BigDecimal.ZERO) <= 0) {
@@ -1568,8 +1562,8 @@ public class PurchaseOrderService {
         BigDecimal creditApplied = sumSupplierCreditApplied(payments);
         BigDecimal netSettled = paidAmount.add(appliedRtvOffset).setScale(4, RoundingMode.HALF_UP);
         BigDecimal balanceDue = PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())
-                ? BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP)
-                : total.subtract(netSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+                : HtmlDocumentBuilder.scaleMoney(total.subtract(netSettled).max(BigDecimal.ZERO));
         BigDecimal balanceDueInBase = PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())
                 ? BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP)
                 : (baseCurrency != null ? currencyConversionPort.convert(balanceDue, po.getCurrency(), baseCurrency) : balanceDue);

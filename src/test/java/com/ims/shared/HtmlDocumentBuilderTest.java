@@ -19,13 +19,20 @@ class HtmlDocumentBuilderTest {
     }
 
     @Test
-    void renderPdfProducesValidPdfFromRenderedDocument() {
+    void sanitizeXmlStripsInvalidControlCharsAndPreservesValidUnicode() {
+        String dirty = "Acme\u0000\u000B\u000C\uFFFE & Sons\n\tසිංහල தமிழ்";
+        String clean = HtmlDocumentBuilder.sanitizeXml(dirty);
+        assertThat(clean).isEqualTo("Acme & Sons\n\tසිංහල தமிழ்");
+    }
+
+    @Test
+    void renderPdfProducesValidPdfFromRenderedDocumentWithSinhalaAndTamilAndControlChars() {
         String html = HtmlDocumentBuilder.renderDocument(new HtmlDocumentBuilder.DocumentSpec(
                 new HtmlDocumentBuilder.DocumentHeader(
                         "PO-001",
                         "PURCHASE ORDER PO-001",
                         "Supplier",
-                        "Acme & Sons",
+                        "Acme\u0000 & Sons · සිංහල · தமிழ்",
                         "PLACED",
                         "STANDARD",
                         "LKR"
@@ -34,12 +41,23 @@ class HtmlDocumentBuilderTest {
                         new HtmlDocumentBuilder.TableColumn("Item", false),
                         new HtmlDocumentBuilder.TableColumn("Total", true)
                 ),
-                "<tr>" + HtmlDocumentBuilder.tdLeft("Resistor") + HtmlDocumentBuilder.tdRightBold("1,250.00 LKR") + "</tr>",
+                "<tr>" + HtmlDocumentBuilder.tdLeft(HtmlDocumentBuilder.escape("Resistor / රෙසිස්ටර් / மின்தடையம்"))
+                        + HtmlDocumentBuilder.tdRightBold("1,250.00 LKR") + "</tr>",
                 "<div>Total: <strong>1,250.00 LKR</strong></div>"
         ));
 
         byte[] pdf = HtmlDocumentBuilder.renderPdf(html);
         assertThat(pdf.length).isGreaterThan(500);
         assertThat(new String(pdf, 0, 5, StandardCharsets.US_ASCII)).isEqualTo("%PDF-");
+    }
+
+    @Test
+    void computePaymentStatusMatchesTwoDecimalSettlementPolicy() {
+        assertThat(PaymentTermsUtils.computePaymentStatus("IN_PROGRESS", true, new BigDecimal("100.1260"), new BigDecimal("100.13")))
+                .isEqualTo("PAID");
+        assertThat(PaymentTermsUtils.computePaymentStatus("IN_PROGRESS", true, new BigDecimal("100.1234"), new BigDecimal("100.12")))
+                .isEqualTo("PAID");
+        assertThat(PaymentTermsUtils.computePaymentStatus("IN_PROGRESS", true, new BigDecimal("100.1234"), new BigDecimal("100.11")))
+                .isEqualTo("PARTIALLY_PAID");
     }
 }

@@ -33,6 +33,7 @@ import com.ims.identity.infrastructure.persistence.TenantRepository;
 import com.ims.identity.infrastructure.persistence.TenantSettingRepository;
 import com.ims.identity.infrastructure.persistence.UserAccountRepository;
 import com.ims.identity.infrastructure.persistence.UserRoleAssignmentRepository;
+import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
 import com.ims.shared.exception.ResourceNotFoundException;
 import com.ims.shared.exception.ValidationException;
@@ -206,10 +207,10 @@ public class TenantManagementService {
             tenant.setName(name.trim());
             syncMirrorSetting("org.name", name.trim(), "STRING");
         }
-        if (baseCurrency != null && !baseCurrency.isBlank() && !baseCurrency.equalsIgnoreCase(tenant.getBaseCurrency())) {
-            String upper = baseCurrency.trim().toUpperCase(Locale.ROOT);
-            tenant.setBaseCurrency(upper);
-            syncMirrorSetting("org.base_currency", upper, "STRING");
+        if (baseCurrency != null && !baseCurrency.isBlank() && !baseCurrency.trim().equalsIgnoreCase(tenant.getBaseCurrency())) {
+            throw new BusinessRuleException(
+                    "Base currency is locked to " + tenant.getBaseCurrency() + " and cannot be changed after tenant creation"
+            );
         }
         if (timezone != null && !timezone.isBlank() && !timezone.equals(tenant.getTimezone())) {
             tenant.setTimezone(timezone.trim());

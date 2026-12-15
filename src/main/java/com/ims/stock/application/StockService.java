@@ -12,6 +12,8 @@ import com.ims.common.audit.snapshot.WarehouseConfigSnapshots.PartTestTemplateSn
 import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
+import com.ims.partner.spi.CurrencyConversionPort;
+import org.springframework.beans.factory.annotation.Autowired;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
@@ -262,6 +264,7 @@ public class StockService {
     private final CatalogReadPort catalogReadPort;
     private final EntitlementFacade EntitlementFacade;
     private final AuditRecorder auditRecorder;
+    private final CurrencyConversionPort currencyConversionPort;
 
     public StockService(
             StockItemRepository stockItemRepository,
@@ -276,6 +279,26 @@ public class StockService {
             EntitlementFacade EntitlementFacade,
             AuditRecorder auditRecorder
     ) {
+        this(stockItemRepository, locationRepository, locationService, trackingRepository, summaryRepository,
+                testTemplateRepository, testResultRepository, deltaAccumulator, catalogReadPort,
+                EntitlementFacade, auditRecorder, null);
+    }
+
+    @Autowired
+    public StockService(
+            StockItemRepository stockItemRepository,
+            StockLocationRepository locationRepository,
+            StockLocationService locationService,
+            StockItemTrackingRepository trackingRepository,
+            PartStockSummaryRepository summaryRepository,
+            PartTestTemplateRepository testTemplateRepository,
+            StockItemTestResultRepository testResultRepository,
+            StockDeltaAccumulator deltaAccumulator,
+            CatalogReadPort catalogReadPort,
+            EntitlementFacade EntitlementFacade,
+            AuditRecorder auditRecorder,
+            CurrencyConversionPort currencyConversionPort
+    ) {
         this.stockItemRepository = stockItemRepository;
         this.locationRepository = locationRepository;
         this.locationService = locationService;
@@ -287,6 +310,7 @@ public class StockService {
         this.catalogReadPort = catalogReadPort;
         this.EntitlementFacade = EntitlementFacade;
         this.auditRecorder = auditRecorder;
+        this.currencyConversionPort = currencyConversionPort;
     }
 
     // =========================================================================
@@ -507,7 +531,14 @@ public class StockService {
         item.setStatus(cmd.status() != null && !cmd.status().isBlank() ? cmd.status().trim().toUpperCase(Locale.ROOT) : StockItem.Status.OK.name());
         item.setExpiryDate(cmd.expiryDate());
         item.setPurchasePrice(cmd.purchasePrice());
-        item.setCurrency(cmd.currency() != null && !cmd.currency().isBlank() ? cmd.currency().trim().toUpperCase(Locale.ROOT) : null);
+        if (currencyConversionPort != null) {
+            String resolvedCurrency = currencyConversionPort.requireTenantBaseCurrency(cmd.currency());
+            item.setCurrency(cmd.purchasePrice() != null || (cmd.currency() != null && !cmd.currency().isBlank())
+                    ? resolvedCurrency
+                    : null);
+        } else {
+            item.setCurrency(cmd.currency() != null && !cmd.currency().isBlank() ? cmd.currency().trim().toUpperCase(Locale.ROOT) : null);
+        }
         item.setPackaging(cmd.packaging());
         item.setBuilding(Boolean.TRUE.equals(cmd.building()));
         item.setCustomBarcode(cmd.customBarcode() != null && !cmd.customBarcode().isBlank() ? cmd.customBarcode().trim() : null);

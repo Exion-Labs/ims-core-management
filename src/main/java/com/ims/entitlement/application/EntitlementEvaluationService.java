@@ -108,7 +108,7 @@ public class EntitlementEvaluationService implements EntitlementFacade, Entitlem
         seedPlanIfMissing("TRIAL", "Trial (30 Days)", "Full-featured 30-day evaluation plan",
                 Set.of(
                         Feature.API_ACCESS, Feature.IMPORT_EXPORT, Feature.SERIAL_TRACKING,
-                        Feature.QUALITY_TESTS, Feature.BARCODES, Feature.MULTI_CURRENCY,
+                        Feature.QUALITY_TESTS, Feature.BARCODES,
                         Feature.PURCHASING, Feature.SALES,
                         Feature.RETURNS, Feature.TRANSFERS
                 ),
@@ -137,7 +137,7 @@ public class EntitlementEvaluationService implements EntitlementFacade, Entitlem
         seedPlanIfMissing("PRO", "Professional", "Full warehouse, manufacturing, multi-currency, sales and webhooks",
                 Set.of(
                         Feature.API_ACCESS, Feature.IMPORT_EXPORT, Feature.SERIAL_TRACKING,
-                        Feature.QUALITY_TESTS, Feature.BARCODES, Feature.MULTI_CURRENCY,
+                        Feature.QUALITY_TESTS, Feature.BARCODES,
                         Feature.PURCHASING, Feature.SALES,
                         Feature.RETURNS, Feature.TRANSFERS, Feature.PRICING_ROLLUP,
                         Feature.WEBHOOKS, Feature.REALTIME
@@ -154,7 +154,7 @@ public class EntitlementEvaluationService implements EntitlementFacade, Entitlem
         seedPlanIfMissing("ENTERPRISE", "Enterprise", "Unlimited scale with custom PDF templates, SLA and dedicated support",
                 Set.of(
                         Feature.API_ACCESS, Feature.IMPORT_EXPORT, Feature.SERIAL_TRACKING,
-                        Feature.QUALITY_TESTS, Feature.BARCODES, Feature.MULTI_CURRENCY,
+                        Feature.QUALITY_TESTS, Feature.BARCODES,
                         Feature.PURCHASING, Feature.SALES,
                         Feature.RETURNS, Feature.TRANSFERS, Feature.PRICING_ROLLUP,
                         Feature.CUSTOM_REPORTS, Feature.WEBHOOKS, Feature.REALTIME

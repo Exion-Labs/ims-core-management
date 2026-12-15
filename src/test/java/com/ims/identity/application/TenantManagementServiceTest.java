@@ -20,6 +20,7 @@ import com.ims.identity.infrastructure.persistence.TenantRepository;
 import com.ims.identity.infrastructure.persistence.TenantSettingRepository;
 import com.ims.identity.infrastructure.persistence.UserAccountRepository;
 import com.ims.identity.infrastructure.persistence.UserRoleAssignmentRepository;
+import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
 import com.ims.shared.exception.ValidationException;
 import org.junit.jupiter.api.Test;
@@ -111,9 +112,13 @@ class TenantManagementServiceTest {
             assertThat(me.tenantSlug()).isEqualTo("acme");
             assertThat(me.usage().get("MAX_USERS")).isEqualTo(3L);
 
-            Tenant updated = service.updateOrganization("Acme Robotics", "EUR", "Asia/Colombo", "https://logo");
+            Tenant updated = service.updateOrganization("Acme Robotics", "USD", "Asia/Colombo", "https://logo");
             assertThat(updated.getName()).isEqualTo("Acme Robotics");
-            assertThat(updated.getBaseCurrency()).isEqualTo("EUR");
+            assertThat(updated.getBaseCurrency()).isEqualTo("USD");
+
+            assertThatThrownBy(() -> service.updateOrganization("Acme Robotics", "EUR", "Asia/Colombo", null))
+                    .isInstanceOf(BusinessRuleException.class)
+                    .hasMessageContaining("locked");
         });
         verify(auditRecorder).record(any());
     }
