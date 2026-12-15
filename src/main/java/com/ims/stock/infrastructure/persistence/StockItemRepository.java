@@ -63,4 +63,19 @@ public interface StockItemRepository extends JpaRepository<StockItem, UUID>, Jpa
 
     @Query("select coalesce(sum(s.quantity), 0) from StockItem s where s.partId = :partId and s.building = true")
     BigDecimal computeActualInProductionOutputsForPart(@Param("partId") UUID partId);
+
+    @Query("""
+            select s.locationId, coalesce(sum(s.quantity), 0), count(s)
+            from StockItem s
+            where s.partId = :partId
+              and s.locationId is not null
+              and s.status in ('OK', 'ATTENTION')
+              and s.building = false
+              and s.customerId is null
+              and s.installedInId is null
+              and s.quantity > 0
+            group by s.locationId
+            order by sum(s.quantity) desc
+            """)
+    List<Object[]> aggregateWarehouseLocationsByPartId(@Param("partId") UUID partId, Pageable pageable);
 }
