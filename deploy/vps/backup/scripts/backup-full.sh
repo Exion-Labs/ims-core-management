@@ -15,13 +15,17 @@ log_info "Starting FULL backup for stanza '${STANZA}'..."
 if pgbackrest_exec --type=full backup && pgbackrest_exec check; then
   END_EPOCH="$(date +%s)"
   DURATION="$(format_duration $((END_EPOCH - START_EPOCH)))"
-  REPO_SIZE="$(pgbackrest_exec --output=json info | grep -o '"repository":{"delta":[0-9]*,"size":[0-9]*' | head -n1 || true)"
+  BUCKET_BYTES="$(get_r2_bucket_bytes || true)"
+  REPO_LINE=""
+  if [[ -n "${BUCKET_BYTES}" && "${BUCKET_BYTES}" -gt 0 ]]; then
+    REPO_LINE="Repo: $((BUCKET_BYTES / 1048576)) MB total in R2"
+  fi
   log_info "FULL backup succeeded in ${DURATION}."
   ping_hc "${HC_PING_URL_BACKUP:-}" ""
   notify_telegram "IMS PostgreSQL · Full Backup SUCCESS
 Stanza: ${STANZA}
 Duration: ${DURATION}
-${REPO_SIZE:+Repo: ${REPO_SIZE}}"
+${REPO_LINE}"
 else
   END_EPOCH="$(date +%s)"
   DURATION="$(format_duration $((END_EPOCH - START_EPOCH)))"

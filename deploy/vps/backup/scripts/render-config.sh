@@ -40,6 +40,8 @@ content="${content//'${R2_ACCESS_KEY_ID}'/${R2_ACCESS_KEY_ID}}"
 content="${content//'${R2_SECRET_ACCESS_KEY}'/${R2_SECRET_ACCESS_KEY}}"
 content="${content//'${PGBACKREST_CIPHER_PASS}'/${PGBACKREST_CIPHER_PASS}}"
 content="${content//'${RETENTION_BLOCK}'/${RETENTION_BLOCK}}"
+content="${content//'${DB_USER}'/${DB_USER:-ims}}"
+content="${content//'${POSTGRES_DB}'/${POSTGRES_DB:-ims}}"
 
 umask 027
 printf '%s\n' "${content}" > "${OUTPUT_FILE}"

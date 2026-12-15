@@ -48,6 +48,10 @@ acquire_lock() {
   fi
 }
 
+release_lock() {
+  exec 9>&- 2>/dev/null || true
+}
+
 notify_telegram() {
   local message="$1"
   if [[ -z "${TELEGRAM_BOT_TOKEN:-}" || -z "${TELEGRAM_CHAT_ID:-}" ]]; then
@@ -79,4 +83,61 @@ format_duration() {
 
 pgbackrest_exec() {
   docker exec -u postgres "${PG_CONTAINER}" pgbackrest --stanza="${STANZA}" "$@"
+}
+
+get_r2_bucket_bytes() {
+  local summary
+  if ! summary="$(AWS_ACCESS_KEY_ID="${R2_ACCESS_KEY_ID}" AWS_SECRET_ACCESS_KEY="${R2_SECRET_ACCESS_KEY}" \
+    docker run --rm -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
+    amazon/aws-cli --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com" \
+    s3 ls "s3://${R2_BUCKET}" --recursive --summarize 2>/dev/null)"; then
+    return 1
+  fi
+  echo "${summary}" | awk '/Total Size:/ {print $3}' | tail -n1
+}
+
+wait_for_pg_ready_and_promoted() {
+  local container="$1"
+  local ready_timeout="${RESTORE_WAIT_TIMEOUT_SECS:-120}"
+  local promote_timeout="${RECOVERY_PROMOTE_TIMEOUT_SECS:-120}"
+  local elapsed=0
+
+  while true; do
+    if [[ "$(docker inspect -f '{{.State.Running}}' "${container}" 2>/dev/null || echo false)" != "true" ]]; then
+      log_error "Container '${container}' exited before becoming ready. Recent logs:"
+      docker logs --tail=50 "${container}" >&2 || true
+      return 1
+    fi
+    if docker exec "${container}" pg_isready -U "${DB_USER}" -d "${DB_NAME}" >/dev/null 2>&1; then
+      break
+    fi
+    if (( elapsed >= ready_timeout )); then
+      log_error "Timed out after ${ready_timeout}s waiting for '${container}' pg_isready. Recent logs:"
+      docker logs --tail=50 "${container}" >&2 || true
+      return 1
+    fi
+    sleep 1
+    elapsed=$((elapsed + 1))
+  done
+
+  elapsed=0
+  while true; do
+    if [[ "$(docker inspect -f '{{.State.Running}}' "${container}" 2>/dev/null || echo false)" != "true" ]]; then
+      log_error "Container '${container}' exited during recovery promotion. Recent logs:"
+      docker logs --tail=50 "${container}" >&2 || true
+      return 1
+    fi
+    local in_recovery
+    in_recovery="$(docker exec "${container}" psql -U "${DB_USER}" -d "${DB_NAME}" -Atc "SELECT pg_is_in_recovery();" 2>/dev/null || echo "err")"
+    if [[ "${in_recovery}" == "f" ]]; then
+      return 0
+    fi
+    if (( elapsed >= promote_timeout )); then
+      log_error "Timed out after ${promote_timeout}s waiting for '${container}' to finish recovery (pg_is_in_recovery=${in_recovery}). Recent logs:"
+      docker logs --tail=50 "${container}" >&2 || true
+      return 1
+    fi
+    sleep 1
+    elapsed=$((elapsed + 1))
+  done
 }

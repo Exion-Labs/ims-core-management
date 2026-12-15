@@ -8,12 +8,10 @@ source "${SCRIPT_DIR}/common.sh"
 load_env
 
 FREE_TIER_BYTES="${R2_FREE_TIER_BYTES:-10737418240}" # 10 GiB
-INFO_JSON="$("${SCRIPT_DIR}/backup-info.sh" --output=json)"
 
-# Extract total repository size (bytes) from pgBackRest JSON without requiring jq
-REPO_BYTES="$(echo "${INFO_JSON}" | grep -o '"repository":{"delta":[0-9]*,"size":[0-9]*' | head -n1 | sed -E 's/.*"size":([0-9]+).*/\1/' || echo 0)"
+REPO_BYTES="$(get_r2_bucket_bytes || echo 0)"
 if [[ -z "${REPO_BYTES}" || "${REPO_BYTES}" -eq 0 ]]; then
-  log_warn "Could not parse repository size from pgBackRest info."
+  log_warn "Could not measure R2 bucket usage."
   exit 0
 fi
 

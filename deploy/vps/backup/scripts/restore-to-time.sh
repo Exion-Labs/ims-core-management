@@ -14,7 +14,6 @@ TARGET_TIME="$1"
 MODE="${2:-isolated}"
 
 load_env
-acquire_lock
 cd "${APP_DIR}"
 
 if [[ "${MODE}" == "--in-place-prod" ]]; then
@@ -24,6 +23,9 @@ if [[ "${MODE}" == "--in-place-prod" ]]; then
     echo "Aborted."
     exit 1
   fi
+
+  acquire_lock
+  trap release_lock EXIT
 
   log_info "Stopping backend and postgres for in-place PITR to '${TARGET_TIME}'..."
   docker compose stop backend postgres || true
@@ -38,12 +40,14 @@ if [[ "${MODE}" == "--in-place-prod" ]]; then
 
   log_info "Starting postgres and waiting for recovery completion..."
   docker compose up -d postgres
-  until docker exec "${PG_CONTAINER}" pg_isready -U "${DB_USER}" -d "${DB_NAME}" >/dev/null 2>&1; do sleep 1; done
+  wait_for_pg_ready_and_promoted "${PG_CONTAINER}"
 
-  IN_RECOVERY="$(docker exec "${PG_CONTAINER}" psql -U "${DB_USER}" -d "${DB_NAME}" -Atc "SELECT pg_is_in_recovery();")"
-  log_info "Postgres ready. pg_is_in_recovery=${IN_RECOVERY}. Validate data before starting backend."
+  log_info "Postgres ready and promoted (pg_is_in_recovery=f). Validate data before starting backend."
   exit 0
 fi
+
+acquire_lock
+trap release_lock EXIT
 
 # Default: isolated PITR test container on 127.0.0.1:5433 with archive_mode=off
 TEST_VOL="ims_pg_pitr_test"
@@ -70,16 +74,17 @@ docker run --rm -u 70:70 \
   --target-action=promote \
   restore
 
-# Boot with archive_mode=off so test container NEVER pushes WALs/timelines to prod R2
+# Boot with archive_mode=off so test container NEVER pushes WALs/timelines to prod R2,
+# while mounting pgbackrest.conf :ro so restore_command can fetch WALs from R2.
 docker run -d --name "${TEST_CONTAINER}" \
   -p "127.0.0.1:5433:5432" \
   -v "${TEST_VOL}:/var/lib/postgresql/data" \
+  -v "${SECRETS_DIR}/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" \
   "${IMAGE_NAME}" \
   postgres -c archive_mode=off >/dev/null
 
-until docker exec "${TEST_CONTAINER}" pg_isready -U "${DB_USER}" -d "${DB_NAME}" >/dev/null 2>&1; do sleep 1; done
-IN_RECOVERY="$(docker exec "${TEST_CONTAINER}" psql -U "${DB_USER}" -d "${DB_NAME}" -Atc "SELECT pg_is_in_recovery();")"
+wait_for_pg_ready_and_promoted "${TEST_CONTAINER}"
 
-log_info "Isolated PITR instance '${TEST_CONTAINER}' is UP on 127.0.0.1:5433 (pg_is_in_recovery=${IN_RECOVERY})."
+log_info "Isolated PITR instance '${TEST_CONTAINER}' is UP on 127.0.0.1:5433 (pg_is_in_recovery=f)."
 echo "Inspect with: docker exec -it ${TEST_CONTAINER} psql -U ${DB_USER} -d ${DB_NAME}"
 echo "Cleanup with: docker rm -f ${TEST_CONTAINER} && docker volume rm ${TEST_VOL}"

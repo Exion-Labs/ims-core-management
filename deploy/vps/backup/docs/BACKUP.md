@@ -18,11 +18,15 @@ HC_PING_URL_BACKUP=""
 HC_PING_URL_WAL=""
 ```
 
-Render `/home/azureuser/app/secrets/pgbackrest.conf` (`chmod 640`, group `70` for Alpine `postgres`):
+Render `/home/azureuser/app/secrets/pgbackrest.conf` (`chmod 640`, group `70` for Alpine `postgres`), then initialize the stanza, verify connectivity, and take an initial full backup before installing cron:
 
 ```bash
 cd ~/app
 ./backup/scripts/render-config.sh
+docker compose up -d postgres
+docker exec -u postgres ims-postgres pgbackrest --stanza=ims stanza-create
+./backup/scripts/backup-check.sh
+./backup/scripts/backup-full.sh
 ```
 
 ## 2. Daily & Weekly Operations
