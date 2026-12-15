@@ -68,8 +68,13 @@ public final class PartnerSnapshots {
             String sku,
             UUID manufacturerPartId,
             BigDecimal packQuantity,
+            BigDecimal moq,
+            BigDecimal multiple,
+            Integer leadTimeDays,
+            String description,
             String currency,
-            String customBarcode
+            String customBarcode,
+            boolean active
     ) {}
 
     public record SupplierPriceBreakSnapshot(

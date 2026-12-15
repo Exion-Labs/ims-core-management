@@ -2,12 +2,15 @@ package com.ims.fulfillment.api;
 
 import com.ims.fulfillment.application.*;
 
+import com.ims.shared.HtmlDocumentBuilder;
 import com.ims.shared.PaginationUtils;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -258,11 +261,39 @@ public class SalesOrderController {
         return salesOrderService.getCustomerStatement(customerId);
     }
 
+    @GetMapping(value = "/{id}/document", produces = MediaType.TEXT_HTML_VALUE)
+    @PreAuthorize("hasAuthority('ORDER:VIEW')")
+    public ResponseEntity<String> document(@PathVariable UUID id) {
+        return ResponseEntity.ok()
+                .contentType(MediaType.TEXT_HTML)
+                .body(salesOrderService.renderBasicDocumentHtml(id));
+    }
+
+    @GetMapping(value = "/{id}/document.pdf", produces = MediaType.APPLICATION_PDF_VALUE)
+    @PreAuthorize("hasAuthority('ORDER:VIEW')")
+    public ResponseEntity<byte[]> documentPdf(@PathVariable UUID id) {
+        byte[] pdf = HtmlDocumentBuilder.renderPdf(salesOrderService.renderBasicDocumentHtml(id));
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().filename("SO-" + id + ".pdf").build().toString())
+                .body(pdf);
+    }
+
     @GetMapping(value = "/customer-statement/{customerId}/document", produces = MediaType.TEXT_HTML_VALUE)
     @PreAuthorize("hasAuthority('ORDER:VIEW')")
     public ResponseEntity<String> customerStatementDocument(@PathVariable UUID customerId) {
         return ResponseEntity.ok()
                 .contentType(MediaType.TEXT_HTML)
                 .body(salesOrderService.renderCustomerStatementHtml(customerId));
+    }
+
+    @GetMapping(value = "/customer-statement/{customerId}/pdf", produces = MediaType.APPLICATION_PDF_VALUE)
+    @PreAuthorize("hasAuthority('ORDER:VIEW')")
+    public ResponseEntity<byte[]> customerStatementPdf(@PathVariable UUID customerId) {
+        byte[] pdf = HtmlDocumentBuilder.renderPdf(salesOrderService.renderCustomerStatementHtml(customerId));
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().filename("Statement-" + customerId + ".pdf").build().toString())
+                .body(pdf);
     }
 }

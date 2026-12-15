@@ -11,6 +11,7 @@ import com.ims.common.audit.snapshot.PartnerSnapshots.SupplierPartSnapshot;
 import com.ims.common.audit.snapshot.PartnerSnapshots.SupplierPriceBreakSnapshot;
 import com.ims.partner.domain.model.*;
 import com.ims.partner.infrastructure.persistence.*;
+import com.ims.partner.spi.SupplierPartUsagePort;
 import com.ims.shared.PaymentTermsUtils;
 import com.ims.shared.exception.*;
 
@@ -222,6 +223,25 @@ public class CompanyService {
             @Size(max = 128) String customBarcode
     ) {}
 
+    public record UpdateSupplierPartCommand(
+            @NotBlank(message = "sku is required") @Size(max = 120) String sku,
+            @Size(max = 500) String description,
+            @Positive(message = "packQuantity must be > 0")
+            @Digits(integer = 15, fraction = 4)
+            BigDecimal packQuantity,
+            @Positive(message = "moq must be > 0")
+            @Digits(integer = 15, fraction = 4)
+            BigDecimal moq,
+            @Positive(message = "multiple must be > 0")
+            @Digits(integer = 15, fraction = 4)
+            BigDecimal multiple,
+            @PositiveOrZero(message = "leadTimeDays must be >= 0")
+            Integer leadTimeDays,
+            @Size(min = 3, max = 3) String currency,
+            @Size(max = 128) String customBarcode,
+            Boolean active
+    ) {}
+
     public record UpsertPriceBreakCommand(
             @NotNull(message = "minQuantity is required")
             @Positive(message = "minQuantity must be > 0")
@@ -244,6 +264,7 @@ public class CompanyService {
     private final CurrencyService currencyService;
     private final EntitlementFacade EntitlementFacade;
     private final AuditRecorder auditRecorder;
+    private final List<SupplierPartUsagePort> supplierPartUsagePorts;
 
     public CompanyService(
             CompanyRepository companyRepository,
@@ -255,7 +276,8 @@ public class CompanyService {
             CatalogReadPort catalogReadPort,
             CurrencyService currencyService,
             EntitlementFacade EntitlementFacade,
-            AuditRecorder auditRecorder
+            AuditRecorder auditRecorder,
+            List<SupplierPartUsagePort> supplierPartUsagePorts
     ) {
         this.companyRepository = companyRepository;
         this.contactRepository = contactRepository;
@@ -267,6 +289,7 @@ public class CompanyService {
         this.currencyService = currencyService;
         this.EntitlementFacade = EntitlementFacade;
         this.auditRecorder = auditRecorder;
+        this.supplierPartUsagePorts = supplierPartUsagePorts != null ? supplierPartUsagePorts : List.of();
     }
 
     // =========================================================================
@@ -315,13 +338,7 @@ public class CompanyService {
             throw new ConflictException("Company '" + name + "' already exists");
         }
 
-        String baseCurrency = currencyService.getTenantBaseCurrency();
-        String currency = cmd.defaultCurrency() != null && !cmd.defaultCurrency().isBlank()
-                ? cmd.defaultCurrency().trim().toUpperCase(Locale.ROOT)
-                : baseCurrency;
-        if (!currency.equalsIgnoreCase(baseCurrency)) {
-            EntitlementFacade.requireFeature(Feature.MULTI_CURRENCY);
-        }
+        String currency = currencyService.requireTenantBaseCurrency(cmd.defaultCurrency());
 
         Company c = new Company();
         c.setName(name);
@@ -376,11 +393,7 @@ public class CompanyService {
         if (cmd.phone() != null) c.setPhone(cmd.phone());
         if (cmd.taxId() != null) c.setTaxId(cmd.taxId());
         if (cmd.defaultCurrency() != null && !cmd.defaultCurrency().isBlank()) {
-            String nextCurr = cmd.defaultCurrency().trim().toUpperCase(Locale.ROOT);
-            if (!nextCurr.equalsIgnoreCase(currencyService.getTenantBaseCurrency())) {
-                EntitlementFacade.requireFeature(Feature.MULTI_CURRENCY);
-            }
-            c.setDefaultCurrency(nextCurr);
+            c.setDefaultCurrency(currencyService.requireTenantBaseCurrency(cmd.defaultCurrency()));
         }
         if (cmd.supplier() != null) c.setSupplier(cmd.supplier());
         if (cmd.manufacturer() != null) c.setManufacturer(cmd.manufacturer());
@@ -528,7 +541,7 @@ public class CompanyService {
         a.setCity(cmd.city());
         a.setStateRegion(cmd.stateRegion());
         a.setPostalCode(cmd.postalCode());
-        a.setCountry(cmd.country() != null && !cmd.country().isBlank() ? cmd.country().trim() : "US");
+        a.setCountry(cmd.country() != null && !cmd.country().isBlank() ? cmd.country().trim() : "SL");
         a.setPrimaryShipping(Boolean.TRUE.equals(cmd.primaryShipping()));
         a.setPrimaryBilling(Boolean.TRUE.equals(cmd.primaryBilling()));
         Address saved = addressRepository.saveAndFlush(a);
@@ -552,7 +565,7 @@ public class CompanyService {
         a.setCity(cmd.city());
         a.setStateRegion(cmd.stateRegion());
         a.setPostalCode(cmd.postalCode());
-        a.setCountry(cmd.country() != null && !cmd.country().isBlank() ? cmd.country().trim() : "US");
+        a.setCountry(cmd.country() != null && !cmd.country().isBlank() ? cmd.country().trim() : "SL");
         if (cmd.primaryShipping() != null) {
             a.setPrimaryShipping(cmd.primaryShipping());
         }
@@ -793,13 +806,7 @@ public class CompanyService {
             throw new ConflictException("Supplier SKU '" + sku + "' already exists for " + supplier.getName());
         }
 
-        String baseCurrency = currencyService.getTenantBaseCurrency();
-        String currency = (cmd.currency() != null && !cmd.currency().isBlank())
-                ? cmd.currency().trim().toUpperCase(Locale.ROOT)
-                : supplier.getDefaultCurrency();
-        if (!currency.equalsIgnoreCase(baseCurrency)) {
-            EntitlementFacade.requireFeature(Feature.MULTI_CURRENCY);
-        }
+        String currency = currencyService.requireTenantBaseCurrency(cmd.currency());
 
         BigDecimal packQty = cmd.packQuantity() != null ? cmd.packQuantity() : BigDecimal.ONE;
         if (packQty.compareTo(BigDecimal.ZERO) <= 0) {
@@ -821,12 +828,110 @@ public class CompanyService {
         sp.setActive(true);
 
         SupplierPart saved = supplierPartRepository.saveAndFlush(sp);
-        auditRecorder.record(PartnerAuditEntry.createSupplierPart(new SupplierPartSnapshot(
-                saved.getId(), part.id(), part.ipn(), supplier.getId(), supplier.getName(),
-                saved.getSku(), saved.getManufacturerPartId(), saved.getPackQuantity(),
-                saved.getCurrency(), saved.getCustomBarcode()
-        )));
+        auditRecorder.record(PartnerAuditEntry.createSupplierPart(
+                toSupplierPartSnapshot(saved, part.ipn(), supplier.getName())
+        ));
         return enrichSupplierPart(saved);
+    }
+
+    @Transactional
+    public SupplierPartView updateSupplierPart(UUID supplierPartId, UpdateSupplierPartCommand cmd) {
+        SupplierPart sp = requireSupplierPart(supplierPartId);
+        if (cmd.sku() == null || cmd.sku().isBlank()) {
+            throw new ValidationException("sku is required");
+        }
+        CatalogReadPort.PartSummary part = catalogReadPort.requirePartSummary(sp.getPartId());
+        Company supplier = requireCompany(sp.getSupplierId());
+        SupplierPartSnapshot before = toSupplierPartSnapshot(sp, part.ipn(), supplier.getName());
+
+        String nextSku = cmd.sku().trim().toUpperCase(Locale.ROOT);
+        if (nextSku.length() > 120) {
+            throw new ValidationException("Vendor SKU must be at most 120 characters");
+        }
+        if (!nextSku.equalsIgnoreCase(sp.getSku())
+                && supplierPartRepository.existsBySupplierIdAndSkuIgnoreCase(supplier.getId(), nextSku)) {
+            throw new ConflictException("Supplier SKU '" + nextSku + "' already exists for " + supplier.getName());
+        }
+
+        String currency = currencyService.requireTenantBaseCurrency(cmd.currency());
+
+        if (cmd.packQuantity() != null) {
+            if (cmd.packQuantity().compareTo(BigDecimal.ZERO) <= 0) {
+                throw new ValidationException("packQuantity must be positive");
+            }
+            if (cmd.packQuantity().compareTo(sp.getPackQuantity()) != 0) {
+                sp.setPackQuantity(cmd.packQuantity().setScale(4, RoundingMode.HALF_UP));
+            }
+        }
+        if (cmd.moq() != null) {
+            if (cmd.moq().compareTo(BigDecimal.ZERO) <= 0) {
+                throw new ValidationException("moq must be positive");
+            }
+            if (cmd.moq().compareTo(sp.getMoq()) != 0) {
+                sp.setMoq(cmd.moq().setScale(4, RoundingMode.HALF_UP));
+            }
+        }
+        if (cmd.multiple() != null) {
+            if (cmd.multiple().compareTo(BigDecimal.ZERO) <= 0) {
+                throw new ValidationException("multiple must be positive");
+            }
+            if (cmd.multiple().compareTo(sp.getMultiple()) != 0) {
+                sp.setMultiple(cmd.multiple().setScale(4, RoundingMode.HALF_UP));
+            }
+        }
+
+        sp.setSku(nextSku);
+        if (cmd.description() != null) {
+            sp.setDescription(cmd.description().isBlank() ? null : cmd.description().trim());
+        }
+        if (cmd.leadTimeDays() != null) {
+            sp.setLeadTimeDays(cmd.leadTimeDays());
+        }
+        sp.setCurrency(currency);
+        if (cmd.customBarcode() != null) {
+            sp.setCustomBarcode(cmd.customBarcode().isBlank() ? null : cmd.customBarcode().trim());
+        }
+        if (cmd.active() != null) {
+            sp.setActive(cmd.active());
+        }
+
+        SupplierPart saved = supplierPartRepository.saveAndFlush(sp);
+        auditRecorder.record(PartnerAuditEntry.editSupplierPart(
+                before,
+                toSupplierPartSnapshot(saved, part.ipn(), supplier.getName())
+        ));
+        return enrichSupplierPart(saved);
+    }
+
+    @Transactional
+    public void deleteSupplierPart(UUID supplierPartId) {
+        SupplierPart sp = requireSupplierPart(supplierPartId);
+        boolean inUse = supplierPartUsagePorts.stream()
+                .anyMatch(port -> port.isSupplierPartInUse(supplierPartId));
+        if (inUse) {
+            throw new ConflictException(
+                    "Cannot remove supplier SKU '" + sp.getSku() + "' because it is used on existing purchase orders"
+            );
+        }
+        CatalogReadPort.PartSummary part = catalogReadPort.findPartSummary(sp.getPartId()).orElse(null);
+        Company supplier = companyRepository.findById(sp.getSupplierId()).orElse(null);
+        SupplierPartSnapshot before = toSupplierPartSnapshot(
+                sp,
+                part != null ? part.ipn() : "",
+                supplier != null ? supplier.getName() : "Unknown"
+        );
+        supplierPartRepository.delete(sp);
+        supplierPartRepository.flush();
+        auditRecorder.record(PartnerAuditEntry.deleteSupplierPart(before));
+    }
+
+    private SupplierPartSnapshot toSupplierPartSnapshot(SupplierPart sp, String partIpn, String supplierName) {
+        return new SupplierPartSnapshot(
+                sp.getId(), sp.getPartId(), partIpn, sp.getSupplierId(), supplierName,
+                sp.getSku(), sp.getManufacturerPartId(), sp.getPackQuantity(),
+                sp.getMoq(), sp.getMultiple(), sp.getLeadTimeDays(), sp.getDescription(),
+                sp.getCurrency(), sp.getCustomBarcode(), sp.isActive()
+        );
     }
 
     @Transactional
@@ -839,13 +944,7 @@ public class CompanyService {
             throw new ValidationException("unitPrice cannot be negative");
         }
 
-        String baseCurrency = currencyService.getTenantBaseCurrency();
-        String currency = (cmd.currency() != null && !cmd.currency().isBlank())
-                ? cmd.currency().trim().toUpperCase(Locale.ROOT)
-                : sp.getCurrency();
-        if (!currency.equalsIgnoreCase(baseCurrency)) {
-            EntitlementFacade.requireFeature(Feature.MULTI_CURRENCY);
-        }
+        String currency = currencyService.requireTenantBaseCurrency(cmd.currency());
 
         List<SupplierPriceBreak> existingList = priceBreakRepository.findBySupplierPartIdOrderByMinQuantityAsc(supplierPartId);
         SupplierPriceBreak existingPb = existingList.stream()
@@ -863,7 +962,7 @@ public class CompanyService {
         pb.setCurrency(currency);
         SupplierPriceBreak saved = priceBreakRepository.saveAndFlush(pb);
         auditRecorder.record(PartnerAuditEntry.upsertPriceBreak(beforePb, toPriceBreakSnapshot(saved, sp.getSku())));
-        return toPriceBreakView(saved, sp.getPackQuantity(), baseCurrency);
+        return toPriceBreakView(saved, sp.getPackQuantity(), currency);
     }
 
     @Transactional
@@ -957,8 +1056,7 @@ public class CompanyService {
             }
         }
         final BigDecimal packQty = parsedPackQty;
-        String rawCurr = mappedRow.getOrDefault("currency", supplier.getDefaultCurrency()).trim();
-        final String currency = rawCurr.isEmpty() ? supplier.getDefaultCurrency() : rawCurr;
+        final String currency = currencyService.requireTenantBaseCurrency(mappedRow.get("currency"));
 
         SupplierPartView spView = supplierPartRepository.findBySupplierIdAndSkuIgnoreCase(supplier.getId(), sku)
                 .map(this::enrichSupplierPart)

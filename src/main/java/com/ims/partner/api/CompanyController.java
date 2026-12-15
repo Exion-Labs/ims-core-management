@@ -250,6 +250,22 @@ public class CompanyController {
         return companyService.createSupplierPart(command);
     }
 
+    @PutMapping("/supplier-parts/{supplierPartId}")
+    @PreAuthorize("hasAuthority('COMPANY:UPDATE')")
+    public CompanyService.SupplierPartView updateSupplierPart(
+            @PathVariable UUID supplierPartId,
+            @Valid @RequestBody CompanyService.UpdateSupplierPartCommand command
+    ) {
+        return companyService.updateSupplierPart(supplierPartId, command);
+    }
+
+    @DeleteMapping("/supplier-parts/{supplierPartId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasAuthority('COMPANY:UPDATE')")
+    public void deleteSupplierPart(@PathVariable UUID supplierPartId) {
+        companyService.deleteSupplierPart(supplierPartId);
+    }
+
     @PostMapping("/supplier-parts/{supplierPartId}/price-breaks")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('COMPANY:UPDATE')")

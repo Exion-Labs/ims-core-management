@@ -496,13 +496,7 @@ public class PurchaseOrderService {
             }
         }
 
-        String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
-        String currency = (cmd.currency() != null && !cmd.currency().isBlank())
-                ? cmd.currency().trim().toUpperCase(Locale.ROOT)
-                : supplier.defaultCurrency();
-        if (!currency.equalsIgnoreCase(baseCurrency)) {
-            entitlementFacade.requireFeature(Feature.MULTI_CURRENCY);
-        }
+        String currency = currencyConversionPort.requireTenantBaseCurrency(cmd.currency());
 
         OrderDiscountCalculator.NormalizedHeaderDiscount headerDiscount =
                 OrderDiscountCalculator.normalizeHeaderDiscount(cmd.discountType(), cmd.discountValue());
@@ -975,7 +969,7 @@ public class PurchaseOrderService {
         List<PurchaseOrderExtraLine> extras = extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
         BigDecimal totalAmount = computeTotalAmount(computeBreakdown(po, lines), extras);
         BigDecimal netSettled = computeNetSettled(poId);
-        BigDecimal balanceDue = totalAmount.subtract(netSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal balanceDue = HtmlDocumentBuilder.scaleMoney(totalAmount.subtract(netSettled).max(BigDecimal.ZERO));
         BigDecimal amount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
 
         if (balanceDue.compareTo(BigDecimal.ZERO) <= 0) {
@@ -1216,33 +1210,33 @@ public class PurchaseOrderService {
                     ? line.discountPercent().stripTrailingZeros().toPlainString() + "%"
                     : "—";
             rowsHtml.append("<tr>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;font-family:monospace'>").append(escapeHtml(line.supplierSku())).append("</td>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7'>").append(escapeHtml(line.partIpn())).append(" — ").append(escapeHtml(line.partName())).append("</td>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right'>").append(line.quantity()).append(" (×").append(line.packQuantity()).append(" ").append(escapeHtml(line.partUnit())).append(")</td>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right'>").append(line.unitPrice()).append(" ").append(escapeHtml(line.currency())).append("</td>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right'>").append(discLabel).append("</td>")
-                    .append("<td style='padding:8px;border-bottom:1px solid #e4e4e7;text-align:right;font-weight:600'>").append(line.lineTotal()).append(" ").append(escapeHtml(line.currency())).append("</td>")
+                    .append(HtmlDocumentBuilder.tdMono(escapeHtml(line.supplierSku())))
+                    .append(HtmlDocumentBuilder.tdLeft(escapeHtml(line.partIpn()) + " — " + escapeHtml(line.partName())))
+                    .append(HtmlDocumentBuilder.tdRight(line.quantity() + " (×" + line.packQuantity() + " " + escapeHtml(line.partUnit()) + ")"))
+                    .append(HtmlDocumentBuilder.tdRight(HtmlDocumentBuilder.formatMoney(line.unitPrice()) + " " + escapeHtml(line.currency())))
+                    .append(HtmlDocumentBuilder.tdRight(discLabel))
+                    .append(HtmlDocumentBuilder.tdRightBold(HtmlDocumentBuilder.formatMoney(line.lineTotal()) + " " + escapeHtml(line.currency())))
                     .append("</tr>");
         }
         StringBuilder summaryRows = new StringBuilder();
-        summaryRows.append("<div>Subtotal: <strong>").append(po.subtotal()).append(" ").append(escapeHtml(po.currency())).append("</strong></div>");
+        summaryRows.append("<div>Subtotal: <strong>").append(HtmlDocumentBuilder.formatMoney(po.subtotal())).append(" ").append(escapeHtml(po.currency())).append("</strong></div>");
         if (po.lineDiscountTotal() != null && po.lineDiscountTotal().compareTo(BigDecimal.ZERO) > 0) {
-            summaryRows.append("<div style='color:#15803d'>Line Discounts: -").append(po.lineDiscountTotal()).append(" ").append(escapeHtml(po.currency())).append("</div>");
+            summaryRows.append("<div style='color:#15803d'>Line Discounts: -").append(HtmlDocumentBuilder.formatMoney(po.lineDiscountTotal())).append(" ").append(escapeHtml(po.currency())).append("</div>");
         }
         if (po.orderDiscountAmount() != null && po.orderDiscountAmount().compareTo(BigDecimal.ZERO) > 0) {
             String label = "PERCENT".equals(po.discountType())
                     ? "Order Discount (" + po.discountValue().stripTrailingZeros().toPlainString() + "%)"
                     : "Order Discount";
-            summaryRows.append("<div style='color:#15803d'>").append(label).append(": -").append(po.orderDiscountAmount()).append(" ").append(escapeHtml(po.currency())).append("</div>");
+            summaryRows.append("<div style='color:#15803d'>").append(label).append(": -").append(HtmlDocumentBuilder.formatMoney(po.orderDiscountAmount())).append(" ").append(escapeHtml(po.currency())).append("</div>");
         }
         if (po.extraLinesTotal() != null && po.extraLinesTotal().compareTo(BigDecimal.ZERO) > 0) {
-            summaryRows.append("<div>Extra Charges: +").append(po.extraLinesTotal()).append(" ").append(escapeHtml(po.currency())).append("</div>");
+            summaryRows.append("<div>Extra Charges: +").append(HtmlDocumentBuilder.formatMoney(po.extraLinesTotal())).append(" ").append(escapeHtml(po.currency())).append("</div>");
         }
-        summaryRows.append("<div>Paid / Credited: ").append(po.paidAmount().add(po.appliedRtvOffsetAmount())).append(" ").append(escapeHtml(po.currency())).append("</div>");
-        summaryRows.append("<div><strong>Balance Due: ").append(po.balanceDue()).append(" ").append(escapeHtml(po.currency())).append("</strong> (").append(escapeHtml(po.paymentStatus())).append(")</div>");
+        summaryRows.append("<div>Paid / Credited: ").append(HtmlDocumentBuilder.formatMoney(po.paidAmount().add(po.appliedRtvOffsetAmount()))).append(" ").append(escapeHtml(po.currency())).append("</div>");
+        summaryRows.append("<div><strong>Balance Due: ").append(HtmlDocumentBuilder.formatMoney(po.balanceDue())).append(" ").append(escapeHtml(po.currency())).append("</strong> (").append(escapeHtml(po.paymentStatus())).append(")</div>");
         summaryRows.append("<div style=\"margin-top:8px;font-size:16px;border-top:2px solid #18181B;padding-top:8px\">Total: <strong>")
-                .append(po.totalAmount()).append(" ").append(escapeHtml(po.currency()))
-                .append("</strong> (≈ ").append(po.totalAmountInBase()).append(" ").append(escapeHtml(po.tenantBaseCurrency()))
+                .append(HtmlDocumentBuilder.formatMoney(po.totalAmount())).append(" ").append(escapeHtml(po.currency()))
+                .append("</strong> (≈ ").append(HtmlDocumentBuilder.formatMoney(po.totalAmountInBase())).append(" ").append(escapeHtml(po.tenantBaseCurrency()))
                 .append(")</div>");
 
         String leftHeaderHtml = """
@@ -1568,8 +1562,8 @@ public class PurchaseOrderService {
         BigDecimal creditApplied = sumSupplierCreditApplied(payments);
         BigDecimal netSettled = paidAmount.add(appliedRtvOffset).setScale(4, RoundingMode.HALF_UP);
         BigDecimal balanceDue = PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())
-                ? BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP)
-                : total.subtract(netSettled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+                : HtmlDocumentBuilder.scaleMoney(total.subtract(netSettled).max(BigDecimal.ZERO));
         BigDecimal balanceDueInBase = PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())
                 ? BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP)
                 : (baseCurrency != null ? currencyConversionPort.convert(balanceDue, po.getCurrency(), baseCurrency) : balanceDue);

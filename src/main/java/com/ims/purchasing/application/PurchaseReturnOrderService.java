@@ -30,6 +30,7 @@ import com.ims.purchasing.infrastructure.persistence.PurchaseReturnSettlementRep
 import com.ims.purchasing.spi.PurchaseReturnReadPort;
 import com.ims.shared.HtmlDocumentBuilder;
 import com.ims.shared.OrderDiscountCalculator;
+import com.ims.shared.OrderDiscountCalculator;
 import com.ims.shared.PaymentTermsUtils;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
@@ -417,10 +418,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         }
 
         String resolution = normalizeResolution(cmd.resolutionType());
-        String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
-        String currency = cmd.currency() != null && !cmd.currency().isBlank()
-                ? cmd.currency().trim().toUpperCase(Locale.ROOT)
-                : (linkedPo != null ? linkedPo.getCurrency() : baseCurrency);
+        String currency = currencyConversionPort.requireTenantBaseCurrency(cmd.currency());
 
         PurchaseReturnOrder rtv = new PurchaseReturnOrder();
         rtv.setReference(sequenceService.nextReference("RTV"));
@@ -941,9 +939,9 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                     .append(HtmlDocumentBuilder.tdLeft(HtmlDocumentBuilder.escape(l.partIpn()) + " — " + HtmlDocumentBuilder.escape(l.partName())))
                     .append(HtmlDocumentBuilder.tdMono(HtmlDocumentBuilder.escape(lotOrSerial)))
                     .append(HtmlDocumentBuilder.tdRight(l.quantity() + " " + HtmlDocumentBuilder.escape(l.partUnit())))
-                    .append(HtmlDocumentBuilder.tdRight(l.unitDebitPrice() + " " + escCurrency))
+                    .append(HtmlDocumentBuilder.tdRight(HtmlDocumentBuilder.formatMoney(l.unitDebitPrice()) + " " + escCurrency))
                     .append(HtmlDocumentBuilder.tdRight(String.valueOf(l.expectedReplacementQty())))
-                    .append(HtmlDocumentBuilder.tdRightBold(l.lineDebitTotal() + " " + escCurrency))
+                    .append(HtmlDocumentBuilder.tdRightBold(HtmlDocumentBuilder.formatMoney(l.lineDebitTotal()) + " " + escCurrency))
                     .append("</tr>");
         }
         String totalsHtml = """
@@ -953,11 +951,11 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 <div>Settled Amount: %s %s</div>
                 <div style="font-size:16px;margin-top:6px">Remaining Debit Balance: <strong>%s %s</strong></div>
                 """.formatted(
-                rtv.totalReturnValue(), escCurrency,
-                rtv.expectedReplacementValue(), escCurrency,
-                rtv.expectedFinancialDebitTotal(), escCurrency,
-                rtv.settledFinancialTotal(), escCurrency,
-                rtv.remainingDebitBalance(), escCurrency
+                HtmlDocumentBuilder.formatMoney(rtv.totalReturnValue()), escCurrency,
+                HtmlDocumentBuilder.formatMoney(rtv.expectedReplacementValue()), escCurrency,
+                HtmlDocumentBuilder.formatMoney(rtv.expectedFinancialDebitTotal()), escCurrency,
+                HtmlDocumentBuilder.formatMoney(rtv.settledFinancialTotal()), escCurrency,
+                HtmlDocumentBuilder.formatMoney(rtv.remainingDebitBalance()), escCurrency
         );
         return HtmlDocumentBuilder.renderDocument(new HtmlDocumentBuilder.DocumentSpec(
                 new HtmlDocumentBuilder.DocumentHeader(
@@ -1116,7 +1114,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 .map(PurchaseReturnSettlement::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .setScale(4, RoundingMode.HALF_UP);
-        return expectedDebit.subtract(settled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        return HtmlDocumentBuilder.scaleMoney(expectedDebit.subtract(settled).max(BigDecimal.ZERO));
     }
 
     private void syncPurchaseOrderPaymentStatus(PurchaseOrder po) {
@@ -1228,7 +1226,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 .map(PurchaseReturnSettlement::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .setScale(4, RoundingMode.HALF_UP);
-        BigDecimal remainingDebitBalance = expectedFinancialDebitTotal.subtract(settledFinancialTotal).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal remainingDebitBalance = HtmlDocumentBuilder.scaleMoney(expectedFinancialDebitTotal.subtract(settledFinancialTotal).max(BigDecimal.ZERO));
 
         String settlementStatus;
         if (expectedFinancialDebitTotal.compareTo(BigDecimal.ZERO) == 0 || remainingDebitBalance.compareTo(BigDecimal.ZERO) == 0) {

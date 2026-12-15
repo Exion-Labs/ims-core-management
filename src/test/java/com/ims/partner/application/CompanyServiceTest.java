@@ -11,6 +11,7 @@ import com.ims.partner.infrastructure.persistence.ContactRepository;
 import com.ims.partner.infrastructure.persistence.ManufacturerPartRepository;
 import com.ims.partner.infrastructure.persistence.SupplierPartRepository;
 import com.ims.partner.infrastructure.persistence.SupplierPriceBreakRepository;
+import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
 import com.ims.shared.exception.ValidationException;
 import org.junit.jupiter.api.Test;
@@ -47,8 +48,9 @@ class CompanyServiceTest {
     private CompanyService service;
 
     @Test
-    void createAndUpdateCompanyEnforcesDuplicatesCurrencyFeatureAndCreditLimit() {
+    void createAndUpdateCompanyEnforcesDuplicatesTenantCurrencyAndCreditLimit() {
         when(currencyService.getTenantBaseCurrency()).thenReturn("USD");
+        when(currencyService.requireTenantBaseCurrency(any())).thenCallRealMethod();
         when(companyRepository.existsByNameIgnoreCase("Acme")).thenReturn(true);
 
         assertThatThrownBy(() -> service.createCompany(
@@ -57,9 +59,13 @@ class CompanyServiceTest {
 
         when(companyRepository.existsByNameIgnoreCase("Beta")).thenReturn(false);
         assertThatThrownBy(() -> service.createCompany(
-                new CompanyService.CreateCompanyCommand("Beta", null, null, null, null, null, null, "EUR", false, false, true, false, true, "NET_30", new BigDecimal("-5"), false, null, false)))
+                new CompanyService.CreateCompanyCommand("Beta", null, null, null, null, null, null, "EUR", false, false, true, false, true, "NET_30", new BigDecimal("10"), false, null, false)))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("tenant base currency");
+
+        assertThatThrownBy(() -> service.createCompany(
+                new CompanyService.CreateCompanyCommand("Beta", null, null, null, null, null, null, "USD", false, false, true, false, true, "NET_30", new BigDecimal("-5"), false, null, false)))
                 .isInstanceOf(ValidationException.class);
-        verify(entitlementFacade).requireFeature(Feature.MULTI_CURRENCY);
 
         UUID id = UUID.randomUUID();
         when(companyRepository.saveAndFlush(any(Company.class))).thenAnswer(inv -> {

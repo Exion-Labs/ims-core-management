@@ -19,6 +19,8 @@ public interface PurchaseOrderLineItemRepository extends JpaRepository<PurchaseO
 
     List<PurchaseOrderLineItem> findByPurchaseOrderIdInOrderByCreatedAtAsc(Collection<UUID> purchaseOrderIds);
 
+    boolean existsBySupplierPartId(UUID supplierPartId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select l from PurchaseOrderLineItem l where l.id = :id and l.purchaseOrderId = :poId")
     Optional<PurchaseOrderLineItem> findByIdAndPurchaseOrderIdForUpdate(

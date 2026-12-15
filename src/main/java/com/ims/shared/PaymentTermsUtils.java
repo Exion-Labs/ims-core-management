@@ -3,6 +3,7 @@ package com.ims.shared;
 import com.ims.shared.exception.ValidationException;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.Locale;
@@ -109,8 +110,12 @@ public final class PaymentTermsUtils {
         if ("CANCELLED".equalsIgnoreCase(orderStatus)) {
             return "UNPAID";
         }
-        BigDecimal total = totalAmount != null ? totalAmount : BigDecimal.ZERO;
-        BigDecimal settled = netSettledAmount != null ? netSettledAmount : BigDecimal.ZERO;
+        BigDecimal total = totalAmount != null
+                ? totalAmount.setScale(2, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal settled = netSettledAmount != null
+                ? netSettledAmount.setScale(2, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
 
         if (total.compareTo(BigDecimal.ZERO) <= 0 && settled.compareTo(BigDecimal.ZERO) <= 0) {
             return hasLinesOrExtras ? "PAID" : "UNPAID";
