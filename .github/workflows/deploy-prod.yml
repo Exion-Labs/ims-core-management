@@ -50,7 +50,7 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          source: "deploy/vps/docker-compose.yml,deploy/vps/Dockerfile,deploy/vps/.dockerignore"
+          source: "deploy/vps/docker-compose.yml,deploy/vps/Dockerfile,deploy/vps/.dockerignore,deploy/vps/postgres/*,deploy/vps/backup/scripts/*,deploy/vps/backup/docs/*"
           target: "/home/azureuser/app/"
           strip_components: 2
 
@@ -107,6 +107,7 @@ jobs:
               exit 1
             fi
             cd ~/app
+            chmod +x ~/app/backup/scripts/*.sh 2>/dev/null || true
             docker compose up -d --build --remove-orphans backend
             HEALTHY=0
             for i in $(seq 1 100); do
