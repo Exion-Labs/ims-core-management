@@ -32,9 +32,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Milestone 3 Verification Suite:
- * - Companies (Supplier, Manufacturer, Customer), Contacts, and Addresses
+ * - Single-tenant-currency enforcement (MULTI_CURRENCY disabled; non-base currencies rejected with 422)
+ * - Companies (Supplier, Manufacturer, Customer), Contacts, and Addresses in tenant base currency (USD)
  * - Link an internal Part to multiple ManufacturerParts and SupplierParts with packQuantity conversion
- * - Tiered SupplierPriceBreaks in foreign currencies (EUR, JPY) converted to the tenant's base currency (USD)
+ * - Tiered SupplierPriceBreaks in tenant base currency (USD) with pack-to-unit conversion
  * - SupplierPart barcode scan resolution via Phase 2 /api/v1/barcode/scan
  */
 @SpringBootTest
@@ -80,8 +81,8 @@ class CompanyCatalogIntegrationTest {
     }
 
     @Test
-    void multiManufacturerSupplierPartsPackQuantityAndMultiCurrencyPriceBreaksConvertToBaseCurrency() throws Exception {
-        // 1. Set explicit EUR exchange rate (1 USD = 0.80 EUR -> 1 EUR = 1.25 USD)
+    void multiManufacturerSupplierPartsPackQuantityAndPriceBreaksEnforceTenantBaseCurrency() throws Exception {
+        // 1. MULTI_CURRENCY is disabled across plans -> exchange-rate mutation is forbidden (403)
         mockMvc.perform(post("/api/v1/currencies/rates")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantUsd.accessToken())
                         .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
@@ -90,7 +91,19 @@ class CompanyCatalogIntegrationTest {
                                 "targetCurrency", "EUR",
                                 "rate", new BigDecimal("0.800000")
                         ))))
-                .andExpect(status().isOk());
+                .andExpect(status().isForbidden());
+
+        // Non-base currency company creation is rejected with 422
+        mockMvc.perform(post("/api/v1/companies")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantUsd.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "name", "Foreign Currency Co",
+                                "supplier", true,
+                                "defaultCurrency", "EUR"
+                        ))))
+                .andExpect(status().isUnprocessableEntity());
 
         // 2. Create internal Part
         MvcResult partRes = mockMvc.perform(post("/api/v1/parts")
@@ -106,11 +119,11 @@ class CompanyCatalogIntegrationTest {
                 .andReturn();
         UUID partId = UUID.fromString(objectMapper.readTree(partRes.getResponse().getContentAsString()).get("id").asText());
 
-        // 3. Create 2 Manufacturers (Murata, TDK) and 2 Suppliers (Mouser in USD, Wurth in EUR)
-        UUID murataId = createCompany("Murata Manufacturing", false, true, false, "JPY");
-        UUID tdkId = createCompany("TDK Corporation", false, true, false, "JPY");
+        // 3. Create 2 Manufacturers (Murata, TDK) and 2 Suppliers (Mouser, Wurth) in tenant base currency (USD)
+        UUID murataId = createCompany("Murata Manufacturing", false, true, false, "USD");
+        UUID tdkId = createCompany("TDK Corporation", false, true, false, "USD");
         UUID mouserId = createCompany("Mouser Electronics", true, false, false, "USD");
-        UUID wurthId = createCompany("Wurth Elektronik Europe", true, true, false, "EUR");
+        UUID wurthId = createCompany("Wurth Elektronik Europe", true, true, false, "USD");
 
         // Add contact & address to Wurth
         mockMvc.perform(post("/api/v1/companies/" + wurthId + "/contacts")
@@ -129,9 +142,9 @@ class CompanyCatalogIntegrationTest {
         UUID murataMpId = createManufacturerPart(partId, murataId, "GRM155R71H104KE14D");
         UUID tdkMpId = createManufacturerPart(partId, tdkId, "C1005X7R1H104K050BB");
 
-        // 5. Link to Supplier 1 (Mouser, packQuantity = 100 pcs/pack, USD) and Supplier 2 (Wurth, packQuantity = 1000 pcs/reel, EUR)
+        // 5. Link to Supplier 1 (Mouser, packQuantity = 100 pcs/pack, USD) and Supplier 2 (Wurth, packQuantity = 1000 pcs/reel, USD)
         UUID mouserSpId = createSupplierPart(partId, mouserId, murataMpId, "81-GRM155R71H104KE14D", new BigDecimal("100"), "USD", "SUP-BC-MOUSER-01");
-        UUID wurthSpId = createSupplierPart(partId, wurthId, tdkMpId, "WE-REEL-100N", new BigDecimal("1000"), "EUR", "SUP-BC-WURTH-01");
+        UUID wurthSpId = createSupplierPart(partId, wurthId, tdkMpId, "WE-REEL-100N", new BigDecimal("1000"), "USD", "SUP-BC-WURTH-01");
 
         // 5b. Live supplier SKU check & case-insensitive search by internal IPN
         mockMvc.perform(get("/api/v1/companies/" + wurthId + "/supplier-parts/check-sku")
@@ -156,9 +169,9 @@ class CompanyCatalogIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(1));
 
-        // 6. Add tiered price breaks on Wurth in EUR:
-        //    - minQty 1 reel (1000 pcs): 80.00 EUR -> converts to 100.00 USD per reel (0.1000 USD per internal pc)
-        //    - minQty 10 reels (10000 pcs): 64.00 EUR -> converts to 80.00 USD per reel (0.0800 USD per internal pc)
+        // 6. Add tiered price breaks on Wurth in USD (rejecting non-base EUR):
+        //    - minQty 1 reel (1000 pcs): 100.00 USD per reel (0.1000 USD per internal pc)
+        //    - minQty 10 reels (10000 pcs): 80.00 USD per reel (0.0800 USD per internal pc)
         mockMvc.perform(post("/api/v1/supplier-parts/" + wurthSpId + "/price-breaks")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantUsd.accessToken())
                         .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
@@ -167,6 +180,17 @@ class CompanyCatalogIntegrationTest {
                                 "minQuantity", 1,
                                 "unitPrice", new BigDecimal("80.00"),
                                 "currency", "EUR"
+                        ))))
+                .andExpect(status().isUnprocessableEntity());
+
+        mockMvc.perform(post("/api/v1/supplier-parts/" + wurthSpId + "/price-breaks")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenantUsd.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "minQuantity", 1,
+                                "unitPrice", new BigDecimal("100.00"),
+                                "currency", "USD"
                         ))))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.tenantBaseCurrency").value("USD"))
@@ -179,8 +203,8 @@ class CompanyCatalogIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "minQuantity", 10,
-                                "unitPrice", new BigDecimal("64.00"),
-                                "currency", "EUR"
+                                "unitPrice", new BigDecimal("80.00"),
+                                "currency", "USD"
                         ))))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.convertedPackPriceInBase").value(80.0))

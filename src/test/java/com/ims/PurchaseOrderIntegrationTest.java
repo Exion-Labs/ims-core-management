@@ -36,7 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Milestone 4 Verification Suite:
- * - Create a Purchase Order in a foreign currency (EUR)
+ * - Create a Purchase Order in tenant base currency (USD), rejecting foreign currencies (422)
  * - Auto-price line items from SupplierPriceBreak with packQuantity conversion
  * - Place PO -> verifies PartStockSummary.onOrder increments
  * - Receive partial & full deliveries into warehouse bins -> converts packs to internal units,
@@ -88,12 +88,12 @@ class PurchaseOrderIntegrationTest {
     }
 
     @Test
-    void foreignCurrencyPoPlacementPartialAndFullReceivingUpdatesStockAndOnOrderAtomically() throws Exception {
-        // 1. Create Part, Warehouse Bin, Supplier (EUR), SupplierPart (packQuantity = 500), PriceBreak (25.00 EUR/pack)
+    void poPlacementPartialAndFullReceivingUpdatesStockAndOnOrderAtomically() throws Exception {
+        // 1. Create Part, Warehouse Bin, Supplier (USD), SupplierPart (packQuantity = 500), PriceBreak (25.00 USD/pack)
         UUID partId = createPart("RES-001", "Resistor 1kOhm 0603");
         UUID binId = createLocation("Receiving Bin R1");
-        UUID supplierId = createSupplier("EuroComponents GmbH", "EUR");
-        UUID spId = createSupplierPart(partId, supplierId, "EU-RES-1K-REEL", new BigDecimal("500"), "EUR");
+        UUID supplierId = createSupplier("EuroComponents GmbH", "USD");
+        UUID spId = createSupplierPart(partId, supplierId, "EU-RES-1K-REEL", new BigDecimal("500"), "USD");
 
         mockMvc.perform(post("/api/v1/supplier-parts/" + spId + "/price-breaks")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenant.accessToken())
@@ -102,11 +102,24 @@ class PurchaseOrderIntegrationTest {
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "minQuantity", 1,
                                 "unitPrice", new BigDecimal("25.00"),
-                                "currency", "EUR"
+                                "currency", "USD"
                         ))))
                 .andExpect(status().isCreated());
 
-        // 2. Create PO in EUR -> reference PO-0001
+        // Creating a PO in a non-tenant currency (EUR on USD tenant) is rejected with 422
+        mockMvc.perform(post("/api/v1/purchase-orders")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenant.accessToken())
+                        .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "supplierId", supplierId,
+                                "description", "Foreign Currency Attempt",
+                                "currency", "EUR",
+                                "destinationLocationId", binId
+                        ))))
+                .andExpect(status().isUnprocessableEntity());
+
+        // 2. Create PO in USD -> reference PO-0001
         MvcResult poRes = mockMvc.perform(post("/api/v1/purchase-orders")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenant.accessToken())
                         .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
@@ -114,7 +127,7 @@ class PurchaseOrderIntegrationTest {
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "supplierId", supplierId,
                                 "description", "Q4 Resistor Replenishment",
-                                "currency", "EUR",
+                                "currency", "USD",
                                 "destinationLocationId", binId
                         ))))
                 .andExpect(status().isCreated())
@@ -123,7 +136,7 @@ class PurchaseOrderIntegrationTest {
                 .andReturn();
         UUID poId = UUID.fromString(objectMapper.readTree(poRes.getResponse().getContentAsString()).get("id").asText());
 
-        // 3. Add line item: 4 packs (4 * 500 = 2,000 internal pcs), auto-priced at 25.00 EUR/pack = 100.00 EUR total
+        // 3. Add line item: 4 packs (4 * 500 = 2,000 internal pcs), auto-priced at 25.00 USD/pack = 100.00 USD total
         MvcResult addLineRes = mockMvc.perform(post("/api/v1/purchase-orders/" + poId + "/lines")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenant.accessToken())
                         .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
@@ -168,7 +181,7 @@ class PurchaseOrderIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orderStatus").value("IN_PROGRESS"))
                 .andExpect(jsonPath("$.createdStockItems[0].quantity").value(500.0))
-                .andExpect(jsonPath("$.createdStockItems[0].currency").value("EUR"));
+                .andExpect(jsonPath("$.createdStockItems[0].currency").value("USD"));
 
         mockMvc.perform(get("/api/v1/parts/" + partId + "/stock-summary")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + tenant.accessToken())

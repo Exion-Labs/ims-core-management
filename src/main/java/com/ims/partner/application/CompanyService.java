@@ -962,7 +962,7 @@ public class CompanyService {
         pb.setCurrency(currency);
         SupplierPriceBreak saved = priceBreakRepository.saveAndFlush(pb);
         auditRecorder.record(PartnerAuditEntry.upsertPriceBreak(beforePb, toPriceBreakSnapshot(saved, sp.getSku())));
-        return toPriceBreakView(saved, sp.getPackQuantity(), baseCurrency);
+        return toPriceBreakView(saved, sp.getPackQuantity(), currency);
     }
 
     @Transactional
