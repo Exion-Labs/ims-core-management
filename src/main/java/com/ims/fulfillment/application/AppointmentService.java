@@ -12,6 +12,7 @@ import com.ims.fulfillment.infrastructure.persistence.AppointmentRepository;
 import com.ims.fulfillment.infrastructure.persistence.SalesOrderRepository;
 import com.ims.identity.spi.TenantReadPort;
 import com.ims.partner.spi.PartnerReadPort;
+import com.ims.shared.exception.InvalidStateTransitionException;
 import com.ims.shared.exception.ResourceNotFoundException;
 import com.ims.shared.exception.ValidationException;
 import jakarta.persistence.criteria.Predicate;
@@ -97,6 +98,19 @@ public class AppointmentService {
             @NotBlank String status,
             @Size(max = 500) String reason
     ) {}
+
+    public record ReopenAppointmentCommand(
+            @NotBlank(message = "A reason is required to reopen an appointment")
+            @Size(max = 500)
+            String reason
+    ) {}
+
+    private static final Map<Appointment.Status, Set<Appointment.Status>> ALLOWED_TRANSITIONS = Map.of(
+            Appointment.Status.SCHEDULED, Set.of(Appointment.Status.ARRIVED, Appointment.Status.COMPLETED, Appointment.Status.CANCELLED),
+            Appointment.Status.ARRIVED, Set.of(Appointment.Status.COMPLETED, Appointment.Status.CANCELLED),
+            Appointment.Status.COMPLETED, Set.of(),
+            Appointment.Status.CANCELLED, Set.of()
+    );
 
     private final AppointmentRepository appointmentRepository;
     private final SalesOrderRepository salesOrderRepository;
@@ -243,6 +257,10 @@ public class AppointmentService {
     @Transactional
     public AppointmentView updateAppointment(UUID id, UpdateAppointmentCommand cmd) {
         Appointment apt = requireAppointment(id);
+        Appointment.Status currentStatus = parseStatus(apt.getStatus());
+        if (currentStatus == Appointment.Status.COMPLETED || currentStatus == Appointment.Status.CANCELLED) {
+            throw new InvalidStateTransitionException("Appointment " + apt.getReference(), currentStatus.name(), "EDIT");
+        }
         String oldCustomerName = partnerReadPort.getCompanySummaries(List.of(apt.getCustomerId()))
                 .get(apt.getCustomerId()) != null
                 ? partnerReadPort.getCompanySummaries(List.of(apt.getCustomerId())).get(apt.getCustomerId()).name()
@@ -299,12 +317,20 @@ public class AppointmentService {
     @Transactional
     public AppointmentView updateStatus(UUID id, UpdateAppointmentStatusCommand cmd) {
         Appointment apt = requireAppointment(id);
+        Appointment.Status currentStatus = parseStatus(apt.getStatus());
         Appointment.Status nextStatus = parseStatus(cmd.status());
 
-        String customerName = partnerReadPort.getCompanySummaries(List.of(apt.getCustomerId()))
-                .get(apt.getCustomerId()) != null
-                ? partnerReadPort.getCompanySummaries(List.of(apt.getCustomerId())).get(apt.getCustomerId()).name()
-                : null;
+        if (currentStatus == nextStatus) {
+            return hydrateSingle(apt);
+        }
+        Set<Appointment.Status> allowed = ALLOWED_TRANSITIONS.getOrDefault(currentStatus, Set.of());
+        if (!allowed.contains(nextStatus)) {
+            throw new InvalidStateTransitionException(
+                    "Appointment " + apt.getReference(), currentStatus.name(), nextStatus.name()
+            );
+        }
+
+        String customerName = resolveCustomerName(apt.getCustomerId());
         AppointmentSnapshot before = toSnapshot(apt, customerName);
 
         Instant now = Instant.now();
@@ -337,6 +363,39 @@ public class AppointmentService {
                 action, before, toSnapshot(saved, customerName), trimToNull(cmd.reason())
         ));
         return hydrateSingle(saved);
+    }
+
+    @Transactional
+    public AppointmentView reopenAppointment(UUID id, ReopenAppointmentCommand cmd) {
+        Appointment apt = requireAppointment(id);
+        Appointment.Status currentStatus = parseStatus(apt.getStatus());
+        if (currentStatus != Appointment.Status.COMPLETED && currentStatus != Appointment.Status.CANCELLED) {
+            throw new InvalidStateTransitionException(
+                    "Appointment " + apt.getReference(), currentStatus.name(), "REOPEN"
+            );
+        }
+        String reason = trimToNull(cmd.reason());
+        if (reason == null) {
+            throw new ValidationException("A reason is required to reopen an appointment.");
+        }
+
+        String customerName = resolveCustomerName(apt.getCustomerId());
+        AppointmentSnapshot before = toSnapshot(apt, customerName);
+
+        apt.setStatus(Appointment.Status.SCHEDULED.name());
+        apt.setArrivedAt(null);
+        apt.setCompletedAt(null);
+
+        Appointment saved = appointmentRepository.save(apt);
+        auditRecorder.record(FulfillmentAuditEntry.appointmentAction(
+                AuditAction.EDIT, before, toSnapshot(saved, customerName), "Reopened: " + reason
+        ));
+        return hydrateSingle(saved);
+    }
+
+    private String resolveCustomerName(UUID customerId) {
+        PartnerReadPort.CompanySummary summary = partnerReadPort.getCompanySummaries(List.of(customerId)).get(customerId);
+        return summary != null ? summary.name() : null;
     }
 
     private Appointment requireAppointment(UUID id) {

@@ -6,6 +6,8 @@ import com.ims.fulfillment.application.AppointmentService;
 import com.ims.shared.PaginationUtils;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -47,6 +49,28 @@ public class AppointmentController {
             @RequestParam(defaultValue = "25") int size,
             @RequestParam(required = false) String sort
     ) {
+        Pageable basePageable = PaginationUtils.pageable(
+                page,
+                size,
+                200,
+                sort,
+                Map.of(
+                        "reference", "reference",
+                        "serviceTitle", "serviceTitle",
+                        "scheduledAt", "scheduledAt",
+                        "status", "status",
+                        "assignedLead", "assignedLead",
+                        "location", "location",
+                        "createdAt", "createdAt"
+                ),
+                Sort.by(Sort.Direction.ASC, "scheduledAt")
+                        .and(Sort.by(Sort.Direction.ASC, "reference"))
+                        .and(Sort.by(Sort.Direction.ASC, "id"))
+        );
+        Sort stableSort = basePageable.getSort()
+                .and(Sort.by(Sort.Direction.ASC, "reference"))
+                .and(Sort.by(Sort.Direction.ASC, "id"));
+        Pageable stablePageable = PageRequest.of(basePageable.getPageNumber(), basePageable.getPageSize(), stableSort);
         return appointmentService.searchAppointments(
                 q,
                 status,
@@ -54,22 +78,7 @@ public class AppointmentController {
                 from,
                 to,
                 includeCancelled,
-                PaginationUtils.pageable(
-                        page,
-                        size,
-                        200,
-                        sort,
-                        Map.of(
-                                "reference", "reference",
-                                "serviceTitle", "serviceTitle",
-                                "scheduledAt", "scheduledAt",
-                                "status", "status",
-                                "assignedLead", "assignedLead",
-                                "location", "location",
-                                "createdAt", "createdAt"
-                        ),
-                        Sort.by(Sort.Direction.ASC, "scheduledAt")
-                )
+                stablePageable
         );
     }
 
@@ -112,5 +121,14 @@ public class AppointmentController {
             @Valid @RequestBody AppointmentService.UpdateAppointmentStatusCommand cmd
     ) {
         return appointmentService.updateStatus(id, cmd);
+    }
+
+    @PostMapping("/{id}/reopen")
+    @PreAuthorize("hasAuthority('ADMIN:UPDATE')")
+    public AppointmentService.AppointmentView reopen(
+            @PathVariable UUID id,
+            @Valid @RequestBody AppointmentService.ReopenAppointmentCommand cmd
+    ) {
+        return appointmentService.reopenAppointment(id, cmd);
     }
 }

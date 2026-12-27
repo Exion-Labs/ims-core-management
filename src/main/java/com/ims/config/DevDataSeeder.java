@@ -2,19 +2,31 @@ package com.ims.config;
 
 import com.ims.config.tenant.TenantContext;
 import com.ims.entitlement.spi.EntitlementAdminPort;
+import com.ims.entitlement.spi.EntitlementFacade;
+import com.ims.entitlement.spi.Feature;
+import com.ims.fulfillment.application.AppointmentService;
 import com.ims.identity.spi.TenantProvisioningPort;
 import com.ims.identity.spi.TenantReadPort;
 import com.ims.catalog.application.PartCategoryService;
 import com.ims.catalog.application.PartService;
 import com.ims.common.audit.AuditContext;
+import com.ims.partner.application.CompanyService;
 import com.ims.stock.application.StockLocationService;
 import com.ims.stock.application.StockService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -31,27 +43,36 @@ public class DevDataSeeder implements CommandLineRunner {
     private final TenantProvisioningPort tenantProvisioningPort;
     private final TenantReadPort tenantReadPort;
     private final EntitlementAdminPort entitlementAdminPort;
+    private final EntitlementFacade entitlementFacade;
     private final PartCategoryService categoryService;
     private final PartService partService;
     private final StockLocationService stockLocationService;
     private final StockService stockService;
+    private final CompanyService companyService;
+    private final AppointmentService appointmentService;
 
     public DevDataSeeder(
             TenantProvisioningPort tenantProvisioningPort,
             TenantReadPort tenantReadPort,
             EntitlementAdminPort entitlementAdminPort,
+            EntitlementFacade entitlementFacade,
             PartCategoryService categoryService,
             PartService partService,
             StockLocationService stockLocationService,
-            StockService stockService
+            StockService stockService,
+            CompanyService companyService,
+            AppointmentService appointmentService
     ) {
         this.tenantProvisioningPort = tenantProvisioningPort;
         this.tenantReadPort = tenantReadPort;
         this.entitlementAdminPort = entitlementAdminPort;
+        this.entitlementFacade = entitlementFacade;
         this.categoryService = categoryService;
         this.partService = partService;
         this.stockLocationService = stockLocationService;
         this.stockService = stockService;
+        this.companyService = companyService;
+        this.appointmentService = appointmentService;
     }
 
     @Override
@@ -76,8 +97,12 @@ public class DevDataSeeder implements CommandLineRunner {
             log.info("Seeded Demo Tenant B (PRO): admin@acme-robotics.dev / Password123!");
 
             seedAcmeCatalog(acme.tenantId());
+            seedSampleAppointments(acme.tenantId());
         } else {
-            tenantReadPort.findBySlug("acme-robotics").ifPresent(t -> ensureBusinessSampleItems(t.id()));
+            tenantReadPort.findBySlug("acme-robotics").ifPresent(t -> {
+                ensureBusinessSampleItems(t.id());
+                seedSampleAppointments(t.id());
+            });
         }
 
         if (!tenantReadPort.existsBySlug("nordic-labs")) {
@@ -96,6 +121,173 @@ public class DevDataSeeder implements CommandLineRunner {
         } else {
             tenantReadPort.findBySlug("nordic-labs").ifPresent(t -> ensureBusinessSampleItems(t.id()));
         }
+
+        // Also seed sample appointments on any other existing tenant that has APPOINTMENTS enabled
+        for (TenantReadPort.TenantSummary t : tenantReadPort.findAll()) {
+            if (!"acme-robotics".equals(t.slug()) && !"nordic-labs".equals(t.slug())) {
+                seedSampleAppointments(t.id());
+            }
+        }
+    }
+
+    private void seedSampleAppointments(UUID tenantId) {
+        TenantContext.runAs(tenantId, () -> {
+            if (!entitlementFacade.getEffectiveForTenant(tenantId).isEnabled(Feature.APPOINTMENTS)) {
+                return;
+            }
+            long existingCount = appointmentService.searchAppointments(
+                    null, null, null, null, null, true, PageRequest.of(0, 1)
+            ).getTotalElements();
+            if (existingCount > 0) {
+                return;
+            }
+
+            List<CompanyService.CompanyView> customers = new ArrayList<>(
+                    companyService.searchCompanies(null, null, null, true, true, PageRequest.of(0, 20)).getContent()
+            );
+
+            String[][] defaultCustomers = {
+                    {"Marcus Vance Enterprises", "CUST-MV"},
+                    {"Nexus Logistics Co.", "CUST-NL"},
+                    {"Apex Mechatronics", "CUST-AM"},
+                    {"Vanguard Robotics", "CUST-VR"},
+                    {"Orbital Dynamics", "CUST-OD"},
+                    {"Kestrel Manufacturing", "CUST-KM"},
+                    {"Helios Automation", "CUST-HA"},
+                    {"Titan Industrial", "CUST-TI"}
+            };
+
+            if (customers.size() < 6) {
+                String baseCurrency = tenantReadPort.getCurrentTenantBaseCurrency();
+                for (String[] dc : defaultCustomers) {
+                    boolean exists = companyService.searchCompanies(dc[0], null, null, null, null, PageRequest.of(0, 5))
+                            .getContent().stream()
+                            .anyMatch(c -> c.name().equalsIgnoreCase(dc[0]));
+                    if (!exists) {
+                        var created = companyService.createCompany(new CompanyService.CreateCompanyCommand(
+                                dc[0], dc[1], "Sample customer for appointments", null, null, null, null,
+                                baseCurrency, false, false, true, false, true,
+                                "DUE_ON_RECEIPT", null, false, null, false
+                        ));
+                        customers.add(created);
+                    }
+                }
+            }
+
+            if (customers.isEmpty()) {
+                return;
+            }
+
+            String[] services = {
+                    "Actuator Assembly Inspection",
+                    "Vendor Onboarding Review",
+                    "Inbound Stock Receiving",
+                    "Safety Sensor Calibration",
+                    "BOM Revision Sign-off",
+                    "Controller Firmware Flash",
+                    "Return Merchandise Audit",
+                    "Dispatch Manifest Check",
+                    "Quarterly Parts Audit",
+                    "Custom Bracket Prototype",
+                    "SLA & Dispatch Sync",
+                    "Annual Maintenance Plan",
+                    "Servo Motor Diagnostics",
+                    "Warehouse Cycle Count",
+                    "QA Tolerance Verification",
+                    "Supplier Compliance Check"
+            };
+            String[] leads = {"Elena Rostova", "David Chen", "Samir Patel", "Maya Lin", "Lucas Weber"};
+            String[] locations = {
+                    "Bay 4 · North Wing",
+                    "Conf Room B",
+                    "Dock 2 · Warehouse A",
+                    "Line 3 · Assembly",
+                    "Virtual · Teams",
+                    "Lab 2 · Firmware",
+                    "QA Bench 1",
+                    "Dock 1 · Outbound",
+                    "Warehouse B",
+                    "Lab 1 · R&D"
+            };
+
+            ZoneId zone = tenantReadPort.findById(tenantId)
+                    .map(TenantReadPort.TenantSummary::timezone)
+                    .map(tz -> {
+                        try {
+                            return ZoneId.of(tz);
+                        } catch (Exception ignored) {
+                            return ZoneId.of("UTC");
+                        }
+                    })
+                    .orElse(ZoneId.of("UTC"));
+
+            Instant now = Instant.now().truncatedTo(ChronoUnit.MINUTES);
+            LocalDate today = ZonedDateTime.ofInstant(now, zone).toLocalDate();
+
+            // 30 sample appointments:
+            //   0..3   -> Today within next 5 hours (Red)
+            //   4..7   -> Today later / 6+ hours out (Orange)
+            //   8..9   -> Today (1 Attended/Gray, 1 Completed/Green)
+            //   10..21 -> Next 6 days (Weekly - mix of Scheduled/Yellow, Attended, Completed)
+            //   22..29 -> Other days (-4..-1 and +8..+12 - mix of Completed, Scheduled, 1 Cancelled)
+            int[] dayOffsets = {
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+                    -3, -2, -1, 8, 9, 10, 11, 12
+            };
+            int[] hourOffsetsFromNow = {1, 2, 3, 4, 6, 7, 8, 9};
+            int[] generalHours = {9, 10, 11, 13, 14, 15, 16, 17};
+
+            for (int i = 0; i < 30; i++) {
+                var customer = customers.get(i % customers.size());
+                String service = services[i % services.length];
+                String lead = leads[i % leads.length];
+                String location = locations[i % locations.length];
+                Instant scheduledAt;
+
+                if (i < 8) {
+                    scheduledAt = now.plus(hourOffsetsFromNow[i], ChronoUnit.HOURS);
+                } else if (i < 10) {
+                    scheduledAt = ZonedDateTime.of(today, LocalTime.of(i == 8 ? 10 : 9, i == 8 ? 30 : 0), zone).toInstant();
+                } else {
+                    LocalDate targetDate = today.plusDays(dayOffsets[i]);
+                    int hour = generalHours[i % generalHours.length];
+                    int minute = (i % 2 == 0) ? 0 : 30;
+                    scheduledAt = ZonedDateTime.of(targetDate, LocalTime.of(hour, minute), zone).toInstant();
+                }
+
+                var created = appointmentService.createAppointment(new AppointmentService.CreateAppointmentCommand(
+                        customer.id(),
+                        service,
+                        null,
+                        null,
+                        scheduledAt,
+                        (i % 3 == 0) ? 90 : ((i % 2 == 0) ? 60 : 45),
+                        lead,
+                        location,
+                        "Scheduled " + service.toLowerCase() + " for " + customer.name() + ". Verify checklist and sign-off logs."
+                ));
+
+                if (i == 8 || i == 12 || i == 17) {
+                    appointmentService.updateStatus(
+                            created.id(),
+                            new AppointmentService.UpdateAppointmentStatusCommand("ARRIVED", "Client arrived")
+                    );
+                } else if (i == 9 || i == 14 || i == 20 || i == 22 || i == 23 || i == 24) {
+                    appointmentService.updateStatus(
+                            created.id(),
+                            new AppointmentService.UpdateAppointmentStatusCommand("COMPLETED", "Completed on schedule")
+                    );
+                } else if (i == 29) {
+                    appointmentService.updateStatus(
+                            created.id(),
+                            new AppointmentService.UpdateAppointmentStatusCommand("CANCELLED", "Customer rescheduled")
+                    );
+                }
+            }
+
+            log.info("Seeded 30 sample appointments for tenant {}", tenantId);
+        });
     }
 
     private void ensureBusinessSampleItems(UUID tenantId) {
