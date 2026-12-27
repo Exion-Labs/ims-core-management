@@ -22,8 +22,14 @@ public class Appointment extends VersionedTenantEntity {
     @Column(nullable = false, length = 64)
     private String reference;
 
-    @Column(name = "customer_id", nullable = false)
+    @Column(name = "customer_id")
     private UUID customerId;
+
+    @Column(name = "guest_name", length = 150)
+    private String guestName;
+
+    @Column(name = "guest_phone", length = 40)
+    private String guestPhone;
 
     @Column(name = "service_title", nullable = false, length = 255)
     private String serviceTitle;
@@ -63,6 +69,12 @@ public class Appointment extends VersionedTenantEntity {
 
     public UUID getCustomerId() { return customerId; }
     public void setCustomerId(UUID customerId) { this.customerId = customerId; }
+
+    public String getGuestName() { return guestName; }
+    public void setGuestName(String guestName) { this.guestName = guestName; }
+
+    public String getGuestPhone() { return guestPhone; }
+    public void setGuestPhone(String guestPhone) { this.guestPhone = guestPhone; }
 
     public String getServiceTitle() { return serviceTitle; }
     public void setServiceTitle(String serviceTitle) { this.serviceTitle = serviceTitle; }

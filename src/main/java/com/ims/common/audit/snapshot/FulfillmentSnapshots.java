@@ -161,6 +161,8 @@ public final class FulfillmentSnapshots {
             String reference,
             UUID customerId,
             String customerName,
+            String guestName,
+            String guestPhone,
             String serviceTitle,
             UUID partId,
             UUID salesOrderId,

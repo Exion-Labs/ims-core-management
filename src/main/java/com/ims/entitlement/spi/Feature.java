@@ -23,6 +23,7 @@ public enum Feature {
     MANUFACTURING(FeatureType.BOOLEAN, false, "Multi-level BOMs & production build orders", 5, List.of()),
     SALES(FeatureType.BOOLEAN, false, "Customer sales orders & shipments", 6, List.of()),
     APPOINTMENTS(FeatureType.BOOLEAN, false, "Customer appointments & service scheduling", 6, List.of(SALES)),
+    WALK_IN_BOOKINGS(FeatureType.BOOLEAN, false, "Walk-in & unregistered guest appointment bookings", 6, List.of(APPOINTMENTS)),
     RETURNS(FeatureType.BOOLEAN, false, "RMA return orders & quarantine disposition", 6, List.of(SALES)),
     TRANSFERS(FeatureType.BOOLEAN, false, "Two-stage warehouse-to-warehouse transfer orders", 6, List.of()),
     PRICING_ROLLUP(FeatureType.BOOLEAN, false, "Automated multi-level BOM cost rollup", 7, List.of(MANUFACTURING)),

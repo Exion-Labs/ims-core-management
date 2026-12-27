@@ -258,6 +258,8 @@ public class DevDataSeeder implements CommandLineRunner {
 
                 var created = appointmentService.createAppointment(new AppointmentService.CreateAppointmentCommand(
                         customer.id(),
+                        null,
+                        null,
                         service,
                         null,
                         null,

@@ -7,6 +7,9 @@ import com.ims.common.audit.FulfillmentAuditEntry;
 import com.ims.common.audit.snapshot.FulfillmentSnapshots.AppointmentSnapshot;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.config.tenant.TenantContext;
+import com.ims.entitlement.spi.EntitlementFacade;
+import com.ims.entitlement.spi.Feature;
+import com.ims.entitlement.spi.FeatureNotEnabledException;
 import com.ims.fulfillment.domain.model.Appointment;
 import com.ims.fulfillment.infrastructure.persistence.AppointmentRepository;
 import com.ims.fulfillment.infrastructure.persistence.SalesOrderRepository;
@@ -46,6 +49,8 @@ public class AppointmentService {
             String reference,
             UUID customerId,
             String customerName,
+            String guestName,
+            String guestPhone,
             String serviceTitle,
             UUID partId,
             String partName,
@@ -69,7 +74,9 @@ public class AppointmentService {
     ) {}
 
     public record CreateAppointmentCommand(
-            @NotNull UUID customerId,
+            UUID customerId,
+            @Size(max = 150) String guestName,
+            @Size(max = 40) String guestPhone,
             @NotBlank @Size(max = 255) String serviceTitle,
             UUID partId,
             UUID salesOrderId,
@@ -82,6 +89,9 @@ public class AppointmentService {
 
     public record UpdateAppointmentCommand(
             UUID customerId,
+            boolean clearCustomer,
+            @Size(max = 150) String guestName,
+            @Size(max = 40) String guestPhone,
             @Size(max = 255) String serviceTitle,
             UUID partId,
             boolean clearPartId,
@@ -119,6 +129,7 @@ public class AppointmentService {
     private final TenantReadPort tenantReadPort;
     private final ReferenceSequenceService sequenceService;
     private final AuditRecorder auditRecorder;
+    private final EntitlementFacade entitlementFacade;
 
     public AppointmentService(
             AppointmentRepository appointmentRepository,
@@ -127,7 +138,8 @@ public class AppointmentService {
             CatalogReadPort catalogReadPort,
             TenantReadPort tenantReadPort,
             ReferenceSequenceService sequenceService,
-            AuditRecorder auditRecorder
+            AuditRecorder auditRecorder,
+            EntitlementFacade entitlementFacade
     ) {
         this.appointmentRepository = appointmentRepository;
         this.salesOrderRepository = salesOrderRepository;
@@ -136,6 +148,7 @@ public class AppointmentService {
         this.tenantReadPort = tenantReadPort;
         this.sequenceService = sequenceService;
         this.auditRecorder = auditRecorder;
+        this.entitlementFacade = entitlementFacade;
     }
 
     @Transactional(readOnly = true)
@@ -155,6 +168,8 @@ public class AppointmentService {
                 predicates.add(cb.or(
                         cb.like(cb.lower(root.get("reference")), pattern),
                         cb.like(cb.lower(root.get("serviceTitle")), pattern),
+                        cb.like(cb.lower(cb.coalesce(root.get("guestName"), "")), pattern),
+                        cb.like(cb.lower(cb.coalesce(root.get("guestPhone"), "")), pattern),
                         cb.like(cb.lower(cb.coalesce(root.get("assignedLead"), "")), pattern),
                         cb.like(cb.lower(cb.coalesce(root.get("location"), "")), pattern),
                         cb.like(cb.lower(cb.coalesce(root.get("notes"), "")), pattern)
@@ -188,17 +203,17 @@ public class AppointmentService {
         Set<UUID> partIds = new LinkedHashSet<>();
         Set<UUID> soIds = new LinkedHashSet<>();
         for (Appointment a : content) {
-            customerIds.add(a.getCustomerId());
+            if (a.getCustomerId() != null) customerIds.add(a.getCustomerId());
             if (a.getPartId() != null) partIds.add(a.getPartId());
             if (a.getSalesOrderId() != null) soIds.add(a.getSalesOrderId());
         }
 
-        Map<UUID, PartnerReadPort.CompanySummary> customers = partnerReadPort.getCompanySummaries(customerIds);
+        Map<UUID, PartnerReadPort.CompanySummary> customers = customerIds.isEmpty() ? Map.of() : partnerReadPort.getCompanySummaries(customerIds);
         Map<UUID, CatalogReadPort.PartSummary> parts = partIds.isEmpty() ? Map.of() : catalogReadPort.getPartSummaries(partIds);
         Map<UUID, String> soRefs = soIds.isEmpty() ? Map.of() : loadSalesOrderRefs(soIds);
 
         return page.map(a -> {
-            PartnerReadPort.CompanySummary customer = customers.get(a.getCustomerId());
+            PartnerReadPort.CompanySummary customer = a.getCustomerId() != null ? customers.get(a.getCustomerId()) : null;
             CatalogReadPort.PartSummary part = a.getPartId() != null ? parts.get(a.getPartId()) : null;
             String soRef = a.getSalesOrderId() != null ? soRefs.get(a.getSalesOrderId()) : null;
             return toView(a, customer != null ? customer.name() : null, part != null ? part.name() : null, soRef);
@@ -227,7 +242,26 @@ public class AppointmentService {
 
     @Transactional
     public AppointmentView createAppointment(CreateAppointmentCommand cmd) {
-        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(cmd.customerId());
+        UUID customerId = null;
+        String customerName = null;
+        String guestName = null;
+        String guestPhone = null;
+
+        if (cmd.customerId() != null) {
+            PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(cmd.customerId());
+            customerId = customer.id();
+            customerName = customer.name();
+        } else {
+            if (!isWalkInEnabled()) {
+                throw new FeatureNotEnabledException(Feature.WALK_IN_BOOKINGS);
+            }
+            guestName = trimToNull(cmd.guestName());
+            guestPhone = trimToNull(cmd.guestPhone());
+            if (guestName == null) {
+                throw new ValidationException("Customer or walk-in guest name is required.");
+            }
+        }
+
         if (cmd.partId() != null) {
             catalogReadPort.requirePartSummary(cmd.partId());
         }
@@ -238,7 +272,9 @@ public class AppointmentService {
 
         Appointment apt = new Appointment();
         apt.setReference(sequenceService.nextReference("APT"));
-        apt.setCustomerId(customer.id());
+        apt.setCustomerId(customerId);
+        apt.setGuestName(guestName);
+        apt.setGuestPhone(guestPhone);
         apt.setServiceTitle(cmd.serviceTitle().trim());
         apt.setPartId(cmd.partId());
         apt.setSalesOrderId(cmd.salesOrderId());
@@ -250,7 +286,7 @@ public class AppointmentService {
         apt.setNotes(trimToNull(cmd.notes()));
 
         Appointment saved = appointmentRepository.save(apt);
-        auditRecorder.record(FulfillmentAuditEntry.createAppointment(toSnapshot(saved, customer.name())));
+        auditRecorder.record(FulfillmentAuditEntry.createAppointment(toSnapshot(saved, customerName)));
         return hydrateSingle(saved);
     }
 
@@ -261,17 +297,34 @@ public class AppointmentService {
         if (currentStatus == Appointment.Status.COMPLETED || currentStatus == Appointment.Status.CANCELLED) {
             throw new InvalidStateTransitionException("Appointment " + apt.getReference(), currentStatus.name(), "EDIT");
         }
-        String oldCustomerName = partnerReadPort.getCompanySummaries(List.of(apt.getCustomerId()))
-                .get(apt.getCustomerId()) != null
-                ? partnerReadPort.getCompanySummaries(List.of(apt.getCustomerId())).get(apt.getCustomerId()).name()
-                : null;
+        String oldCustomerName = resolveCustomerName(apt.getCustomerId());
         AppointmentSnapshot before = toSnapshot(apt, oldCustomerName);
 
         String customerName = oldCustomerName;
-        if (cmd.customerId() != null && !cmd.customerId().equals(apt.getCustomerId())) {
+        if (cmd.clearCustomer()) {
+            if (!isWalkInEnabled()) {
+                throw new FeatureNotEnabledException(Feature.WALK_IN_BOOKINGS);
+            }
+            apt.setCustomerId(null);
+            customerName = null;
+        } else if (cmd.customerId() != null && !cmd.customerId().equals(apt.getCustomerId())) {
             PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(cmd.customerId());
             apt.setCustomerId(customer.id());
+            apt.setGuestName(null);
+            apt.setGuestPhone(null);
             customerName = customer.name();
+        }
+        if (cmd.guestName() != null && apt.getCustomerId() == null) {
+            if (!isWalkInEnabled()) {
+                throw new FeatureNotEnabledException(Feature.WALK_IN_BOOKINGS);
+            }
+            apt.setGuestName(trimToNull(cmd.guestName()));
+        }
+        if (cmd.guestPhone() != null && apt.getCustomerId() == null) {
+            apt.setGuestPhone(trimToNull(cmd.guestPhone()));
+        }
+        if (apt.getCustomerId() == null && (apt.getGuestName() == null || apt.getGuestName().isBlank())) {
+            throw new ValidationException("Customer or walk-in guest name is required.");
         }
         if (cmd.serviceTitle() != null) {
             String title = cmd.serviceTitle().trim();
@@ -393,7 +446,12 @@ public class AppointmentService {
         return hydrateSingle(saved);
     }
 
+    private boolean isWalkInEnabled() {
+        return entitlementFacade.getEffectiveForCurrentTenant().isEnabled(Feature.WALK_IN_BOOKINGS);
+    }
+
     private String resolveCustomerName(UUID customerId) {
+        if (customerId == null) return null;
         PartnerReadPort.CompanySummary summary = partnerReadPort.getCompanySummaries(List.of(customerId)).get(customerId);
         return summary != null ? summary.name() : null;
     }
@@ -412,15 +470,14 @@ public class AppointmentService {
     }
 
     private AppointmentView hydrateSingle(Appointment a) {
-        PartnerReadPort.CompanySummary customer = partnerReadPort.getCompanySummaries(List.of(a.getCustomerId()))
-                .get(a.getCustomerId());
+        String customerName = resolveCustomerName(a.getCustomerId());
         String partName = a.getPartId() != null
                 ? catalogReadPort.findPartSummary(a.getPartId()).map(CatalogReadPort.PartSummary::name).orElse(null)
                 : null;
         String soRef = a.getSalesOrderId() != null
                 ? salesOrderRepository.findById(a.getSalesOrderId()).map(so -> so.getReference()).orElse(null)
                 : null;
-        return toView(a, customer != null ? customer.name() : null, partName, soRef);
+        return toView(a, customerName, partName, soRef);
     }
 
     private Map<UUID, String> loadSalesOrderRefs(Set<UUID> soIds) {
@@ -461,6 +518,8 @@ public class AppointmentService {
                 a.getReference(),
                 a.getCustomerId(),
                 customerName,
+                a.getGuestName(),
+                a.getGuestPhone(),
                 a.getServiceTitle(),
                 a.getPartId(),
                 partName,
@@ -485,6 +544,8 @@ public class AppointmentService {
                 a.getReference(),
                 a.getCustomerId(),
                 customerName,
+                a.getGuestName(),
+                a.getGuestPhone(),
                 a.getServiceTitle(),
                 a.getPartId(),
                 a.getSalesOrderId(),

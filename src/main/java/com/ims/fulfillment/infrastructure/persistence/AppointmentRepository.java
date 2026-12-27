@@ -29,6 +29,8 @@ public interface AppointmentRepository extends JpaRepository<Appointment, UUID>,
             select a from Appointment a
             where lower(a.reference) like lower(concat('%', :q, '%'))
                or lower(a.serviceTitle) like lower(concat('%', :q, '%'))
+               or lower(coalesce(a.guestName, '')) like lower(concat('%', :q, '%'))
+               or lower(coalesce(a.guestPhone, '')) like lower(concat('%', :q, '%'))
                or lower(coalesce(a.assignedLead, '')) like lower(concat('%', :q, '%'))
                or lower(coalesce(a.location, '')) like lower(concat('%', :q, '%'))
             order by a.scheduledAt desc
