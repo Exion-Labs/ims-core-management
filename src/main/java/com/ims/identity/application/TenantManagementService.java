@@ -363,6 +363,7 @@ public class TenantManagementService {
         boolean buildEnabled = entitlements.isEnabled(Feature.MANUFACTURING);
         boolean orderEnabled = entitlements.isEnabled(Feature.PURCHASING)
                 || entitlements.isEnabled(Feature.SALES)
+                || entitlements.isEnabled(Feature.APPOINTMENTS)
                 || entitlements.isEnabled(Feature.RETURNS)
                 || entitlements.isEnabled(Feature.TRANSFERS);
 

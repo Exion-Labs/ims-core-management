@@ -1,0 +1,442 @@
+package com.ims.fulfillment.application;
+
+import com.ims.catalog.spi.CatalogReadPort;
+import com.ims.common.audit.AuditAction;
+import com.ims.common.audit.AuditRecorder;
+import com.ims.common.audit.FulfillmentAuditEntry;
+import com.ims.common.audit.snapshot.FulfillmentSnapshots.AppointmentSnapshot;
+import com.ims.common.sequence.ReferenceSequenceService;
+import com.ims.config.tenant.TenantContext;
+import com.ims.fulfillment.domain.model.Appointment;
+import com.ims.fulfillment.infrastructure.persistence.AppointmentRepository;
+import com.ims.fulfillment.infrastructure.persistence.SalesOrderRepository;
+import com.ims.identity.spi.TenantReadPort;
+import com.ims.partner.spi.PartnerReadPort;
+import com.ims.shared.exception.ResourceNotFoundException;
+import com.ims.shared.exception.ValidationException;
+import jakarta.persistence.criteria.Predicate;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+@Service
+public class AppointmentService {
+
+    public record AppointmentView(
+            UUID id,
+            String reference,
+            UUID customerId,
+            String customerName,
+            String serviceTitle,
+            UUID partId,
+            String partName,
+            UUID salesOrderId,
+            String salesOrderReference,
+            Instant scheduledAt,
+            int durationMins,
+            String assignedLead,
+            String location,
+            String status,
+            Instant arrivedAt,
+            Instant completedAt,
+            String notes,
+            Instant createdAt,
+            Instant updatedAt
+    ) {}
+
+    public record AppointmentCalendarDotsResponse(
+            List<String> dates,
+            int monthTotal
+    ) {}
+
+    public record CreateAppointmentCommand(
+            @NotNull UUID customerId,
+            @NotBlank @Size(max = 255) String serviceTitle,
+            UUID partId,
+            UUID salesOrderId,
+            @NotNull Instant scheduledAt,
+            @Min(5) @Max(1440) Integer durationMins,
+            @Size(max = 150) String assignedLead,
+            @Size(max = 150) String location,
+            @Size(max = 2000) String notes
+    ) {}
+
+    public record UpdateAppointmentCommand(
+            UUID customerId,
+            @Size(max = 255) String serviceTitle,
+            UUID partId,
+            boolean clearPartId,
+            UUID salesOrderId,
+            boolean clearSalesOrderId,
+            Instant scheduledAt,
+            @Min(5) @Max(1440) Integer durationMins,
+            @Size(max = 150) String assignedLead,
+            @Size(max = 150) String location,
+            @Size(max = 2000) String notes
+    ) {}
+
+    public record UpdateAppointmentStatusCommand(
+            @NotBlank String status,
+            @Size(max = 500) String reason
+    ) {}
+
+    private final AppointmentRepository appointmentRepository;
+    private final SalesOrderRepository salesOrderRepository;
+    private final PartnerReadPort partnerReadPort;
+    private final CatalogReadPort catalogReadPort;
+    private final TenantReadPort tenantReadPort;
+    private final ReferenceSequenceService sequenceService;
+    private final AuditRecorder auditRecorder;
+
+    public AppointmentService(
+            AppointmentRepository appointmentRepository,
+            SalesOrderRepository salesOrderRepository,
+            PartnerReadPort partnerReadPort,
+            CatalogReadPort catalogReadPort,
+            TenantReadPort tenantReadPort,
+            ReferenceSequenceService sequenceService,
+            AuditRecorder auditRecorder
+    ) {
+        this.appointmentRepository = appointmentRepository;
+        this.salesOrderRepository = salesOrderRepository;
+        this.partnerReadPort = partnerReadPort;
+        this.catalogReadPort = catalogReadPort;
+        this.tenantReadPort = tenantReadPort;
+        this.sequenceService = sequenceService;
+        this.auditRecorder = auditRecorder;
+    }
+
+    @Transactional(readOnly = true)
+    public Page<AppointmentView> searchAppointments(
+            String q,
+            String status,
+            UUID customerId,
+            Instant from,
+            Instant to,
+            boolean includeCancelled,
+            Pageable pageable
+    ) {
+        Specification<Appointment> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (q != null && !q.isBlank()) {
+                String pattern = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
+                predicates.add(cb.or(
+                        cb.like(cb.lower(root.get("reference")), pattern),
+                        cb.like(cb.lower(root.get("serviceTitle")), pattern),
+                        cb.like(cb.lower(cb.coalesce(root.get("assignedLead"), "")), pattern),
+                        cb.like(cb.lower(cb.coalesce(root.get("location"), "")), pattern),
+                        cb.like(cb.lower(cb.coalesce(root.get("notes"), "")), pattern)
+                ));
+            }
+            if (status != null && !status.isBlank()) {
+                String normalized = status.trim().toUpperCase(Locale.ROOT);
+                predicates.add(cb.equal(root.get("status"), normalized));
+            } else if (!includeCancelled) {
+                predicates.add(cb.notEqual(root.get("status"), Appointment.Status.CANCELLED.name()));
+            }
+            if (customerId != null) {
+                predicates.add(cb.equal(root.get("customerId"), customerId));
+            }
+            if (from != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("scheduledAt"), from));
+            }
+            if (to != null) {
+                predicates.add(cb.lessThan(root.get("scheduledAt"), to));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+
+        Page<Appointment> page = appointmentRepository.findAll(spec, pageable);
+        List<Appointment> content = page.getContent();
+        if (content.isEmpty()) {
+            return page.map(a -> toView(a, null, null, null));
+        }
+
+        Set<UUID> customerIds = new LinkedHashSet<>();
+        Set<UUID> partIds = new LinkedHashSet<>();
+        Set<UUID> soIds = new LinkedHashSet<>();
+        for (Appointment a : content) {
+            customerIds.add(a.getCustomerId());
+            if (a.getPartId() != null) partIds.add(a.getPartId());
+            if (a.getSalesOrderId() != null) soIds.add(a.getSalesOrderId());
+        }
+
+        Map<UUID, PartnerReadPort.CompanySummary> customers = partnerReadPort.getCompanySummaries(customerIds);
+        Map<UUID, CatalogReadPort.PartSummary> parts = partIds.isEmpty() ? Map.of() : catalogReadPort.getPartSummaries(partIds);
+        Map<UUID, String> soRefs = soIds.isEmpty() ? Map.of() : loadSalesOrderRefs(soIds);
+
+        return page.map(a -> {
+            PartnerReadPort.CompanySummary customer = customers.get(a.getCustomerId());
+            CatalogReadPort.PartSummary part = a.getPartId() != null ? parts.get(a.getPartId()) : null;
+            String soRef = a.getSalesOrderId() != null ? soRefs.get(a.getSalesOrderId()) : null;
+            return toView(a, customer != null ? customer.name() : null, part != null ? part.name() : null, soRef);
+        });
+    }
+
+    @Transactional(readOnly = true)
+    public AppointmentCalendarDotsResponse getCalendarDots(Instant from, Instant to, String tz) {
+        if (from == null || to == null || !to.isAfter(from)) {
+            throw new ValidationException("Valid 'from' and 'to' instants are required with 'to' after 'from'.");
+        }
+        ZoneId zoneId = resolveZone(tz);
+        List<Instant> instants = appointmentRepository.findActiveScheduledAtsInRange(from, to);
+        Set<String> dates = new LinkedHashSet<>();
+        for (Instant instant : instants) {
+            dates.add(ZonedDateTime.ofInstant(instant, zoneId).toLocalDate().toString());
+        }
+        return new AppointmentCalendarDotsResponse(new ArrayList<>(dates), instants.size());
+    }
+
+    @Transactional(readOnly = true)
+    public AppointmentView getAppointment(UUID id) {
+        Appointment apt = requireAppointment(id);
+        return hydrateSingle(apt);
+    }
+
+    @Transactional
+    public AppointmentView createAppointment(CreateAppointmentCommand cmd) {
+        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(cmd.customerId());
+        if (cmd.partId() != null) {
+            catalogReadPort.requirePartSummary(cmd.partId());
+        }
+        if (cmd.salesOrderId() != null) {
+            salesOrderRepository.findById(cmd.salesOrderId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Sales order not found: " + cmd.salesOrderId()));
+        }
+
+        Appointment apt = new Appointment();
+        apt.setReference(sequenceService.nextReference("APT"));
+        apt.setCustomerId(customer.id());
+        apt.setServiceTitle(cmd.serviceTitle().trim());
+        apt.setPartId(cmd.partId());
+        apt.setSalesOrderId(cmd.salesOrderId());
+        apt.setScheduledAt(cmd.scheduledAt());
+        apt.setDurationMins(cmd.durationMins() != null ? cmd.durationMins() : 60);
+        apt.setAssignedLead(trimToNull(cmd.assignedLead()));
+        apt.setLocation(trimToNull(cmd.location()));
+        apt.setStatus(Appointment.Status.SCHEDULED.name());
+        apt.setNotes(trimToNull(cmd.notes()));
+
+        Appointment saved = appointmentRepository.save(apt);
+        auditRecorder.record(FulfillmentAuditEntry.createAppointment(toSnapshot(saved, customer.name())));
+        return hydrateSingle(saved);
+    }
+
+    @Transactional
+    public AppointmentView updateAppointment(UUID id, UpdateAppointmentCommand cmd) {
+        Appointment apt = requireAppointment(id);
+        String oldCustomerName = partnerReadPort.getCompanySummaries(List.of(apt.getCustomerId()))
+                .get(apt.getCustomerId()) != null
+                ? partnerReadPort.getCompanySummaries(List.of(apt.getCustomerId())).get(apt.getCustomerId()).name()
+                : null;
+        AppointmentSnapshot before = toSnapshot(apt, oldCustomerName);
+
+        String customerName = oldCustomerName;
+        if (cmd.customerId() != null && !cmd.customerId().equals(apt.getCustomerId())) {
+            PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(cmd.customerId());
+            apt.setCustomerId(customer.id());
+            customerName = customer.name();
+        }
+        if (cmd.serviceTitle() != null) {
+            String title = cmd.serviceTitle().trim();
+            if (title.isEmpty()) {
+                throw new ValidationException("Service title cannot be blank.");
+            }
+            apt.setServiceTitle(title);
+        }
+        if (cmd.clearPartId()) {
+            apt.setPartId(null);
+        } else if (cmd.partId() != null) {
+            catalogReadPort.requirePartSummary(cmd.partId());
+            apt.setPartId(cmd.partId());
+        }
+        if (cmd.clearSalesOrderId()) {
+            apt.setSalesOrderId(null);
+        } else if (cmd.salesOrderId() != null) {
+            salesOrderRepository.findById(cmd.salesOrderId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Sales order not found: " + cmd.salesOrderId()));
+            apt.setSalesOrderId(cmd.salesOrderId());
+        }
+        if (cmd.scheduledAt() != null) {
+            apt.setScheduledAt(cmd.scheduledAt());
+        }
+        if (cmd.durationMins() != null) {
+            apt.setDurationMins(cmd.durationMins());
+        }
+        if (cmd.assignedLead() != null) {
+            apt.setAssignedLead(trimToNull(cmd.assignedLead()));
+        }
+        if (cmd.location() != null) {
+            apt.setLocation(trimToNull(cmd.location()));
+        }
+        if (cmd.notes() != null) {
+            apt.setNotes(trimToNull(cmd.notes()));
+        }
+
+        Appointment saved = appointmentRepository.save(apt);
+        auditRecorder.record(FulfillmentAuditEntry.editAppointment(before, toSnapshot(saved, customerName)));
+        return hydrateSingle(saved);
+    }
+
+    @Transactional
+    public AppointmentView updateStatus(UUID id, UpdateAppointmentStatusCommand cmd) {
+        Appointment apt = requireAppointment(id);
+        Appointment.Status nextStatus = parseStatus(cmd.status());
+
+        String customerName = partnerReadPort.getCompanySummaries(List.of(apt.getCustomerId()))
+                .get(apt.getCustomerId()) != null
+                ? partnerReadPort.getCompanySummaries(List.of(apt.getCustomerId())).get(apt.getCustomerId()).name()
+                : null;
+        AppointmentSnapshot before = toSnapshot(apt, customerName);
+
+        Instant now = Instant.now();
+        apt.setStatus(nextStatus.name());
+        switch (nextStatus) {
+            case SCHEDULED -> {
+                apt.setArrivedAt(null);
+                apt.setCompletedAt(null);
+            }
+            case ARRIVED -> {
+                if (apt.getArrivedAt() == null) {
+                    apt.setArrivedAt(now);
+                }
+                apt.setCompletedAt(null);
+            }
+            case COMPLETED -> {
+                if (apt.getArrivedAt() == null) {
+                    apt.setArrivedAt(now);
+                }
+                apt.setCompletedAt(now);
+            }
+            case CANCELLED -> {
+                // Keep timestamps if previously recorded for history
+            }
+        }
+
+        Appointment saved = appointmentRepository.save(apt);
+        AuditAction action = nextStatus == Appointment.Status.CANCELLED ? AuditAction.CANCEL : AuditAction.EDIT;
+        auditRecorder.record(FulfillmentAuditEntry.appointmentAction(
+                action, before, toSnapshot(saved, customerName), trimToNull(cmd.reason())
+        ));
+        return hydrateSingle(saved);
+    }
+
+    private Appointment requireAppointment(UUID id) {
+        return appointmentRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Appointment not found: " + id));
+    }
+
+    private Appointment.Status parseStatus(String raw) {
+        try {
+            return Appointment.Status.valueOf(raw.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException | NullPointerException ex) {
+            throw new ValidationException("Invalid appointment status: " + raw);
+        }
+    }
+
+    private AppointmentView hydrateSingle(Appointment a) {
+        PartnerReadPort.CompanySummary customer = partnerReadPort.getCompanySummaries(List.of(a.getCustomerId()))
+                .get(a.getCustomerId());
+        String partName = a.getPartId() != null
+                ? catalogReadPort.findPartSummary(a.getPartId()).map(CatalogReadPort.PartSummary::name).orElse(null)
+                : null;
+        String soRef = a.getSalesOrderId() != null
+                ? salesOrderRepository.findById(a.getSalesOrderId()).map(so -> so.getReference()).orElse(null)
+                : null;
+        return toView(a, customer != null ? customer.name() : null, partName, soRef);
+    }
+
+    private Map<UUID, String> loadSalesOrderRefs(Set<UUID> soIds) {
+        Map<UUID, String> refs = new java.util.HashMap<>();
+        salesOrderRepository.findAllById(soIds).forEach(so -> refs.put(so.getId(), so.getReference()));
+        return refs;
+    }
+
+    private ZoneId resolveZone(String tz) {
+        if (tz != null && !tz.isBlank()) {
+            try {
+                return ZoneId.of(tz.trim());
+            } catch (Exception ignored) {
+                // Fallback to tenant timezone
+            }
+        }
+        return tenantReadPort.findById(TenantContext.require())
+                .map(TenantReadPort.TenantSummary::timezone)
+                .map(zoneStr -> {
+                    try {
+                        return ZoneId.of(zoneStr);
+                    } catch (Exception ignored) {
+                        return ZoneId.of("UTC");
+                    }
+                })
+                .orElse(ZoneId.of("UTC"));
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static AppointmentView toView(Appointment a, String customerName, String partName, String soRef) {
+        return new AppointmentView(
+                a.getId(),
+                a.getReference(),
+                a.getCustomerId(),
+                customerName,
+                a.getServiceTitle(),
+                a.getPartId(),
+                partName,
+                a.getSalesOrderId(),
+                soRef,
+                a.getScheduledAt(),
+                a.getDurationMins(),
+                a.getAssignedLead(),
+                a.getLocation(),
+                a.getStatus(),
+                a.getArrivedAt(),
+                a.getCompletedAt(),
+                a.getNotes(),
+                a.getCreatedAt(),
+                a.getUpdatedAt()
+        );
+    }
+
+    private static AppointmentSnapshot toSnapshot(Appointment a, String customerName) {
+        return new AppointmentSnapshot(
+                a.getId(),
+                a.getReference(),
+                a.getCustomerId(),
+                customerName,
+                a.getServiceTitle(),
+                a.getPartId(),
+                a.getSalesOrderId(),
+                a.getScheduledAt(),
+                a.getDurationMins(),
+                a.getAssignedLead(),
+                a.getLocation(),
+                a.getStatus(),
+                a.getArrivedAt(),
+                a.getCompletedAt(),
+                a.getNotes()
+        );
+    }
+}

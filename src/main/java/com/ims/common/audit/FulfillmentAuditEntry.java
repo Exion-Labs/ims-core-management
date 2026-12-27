@@ -1,5 +1,6 @@
 package com.ims.common.audit;
 
+import com.ims.common.audit.snapshot.FulfillmentSnapshots.AppointmentSnapshot;
 import com.ims.common.audit.snapshot.FulfillmentSnapshots.CustomerReceiptSnapshot;
 import com.ims.common.audit.snapshot.FulfillmentSnapshots.ReturnOrderSnapshot;
 import com.ims.common.audit.snapshot.FulfillmentSnapshots.SalesOrderSnapshot;
@@ -99,6 +100,27 @@ public final class FulfillmentAuditEntry {
         return new AuditEntry(
                 AuditCategory.FULFILLMENT, AuditEntityType.TRANSFER_ORDER, after.id(), after.reference(),
                 action, AuditOutcome.SUCCESS, null, null, null, before, after, Map.of()
+        );
+    }
+
+    public static AuditEntry createAppointment(AppointmentSnapshot after) {
+        return new AuditEntry(
+                AuditCategory.FULFILLMENT, AuditEntityType.APPOINTMENT, after.id(), after.reference(),
+                AuditAction.CREATE, AuditOutcome.SUCCESS, null, null, null, null, after, Map.of()
+        );
+    }
+
+    public static AuditEntry editAppointment(AppointmentSnapshot before, AppointmentSnapshot after) {
+        return new AuditEntry(
+                AuditCategory.FULFILLMENT, AuditEntityType.APPOINTMENT, after.id(), after.reference(),
+                AuditAction.EDIT, AuditOutcome.SUCCESS, null, null, null, before, after, Map.of()
+        );
+    }
+
+    public static AuditEntry appointmentAction(AuditAction action, AppointmentSnapshot before, AppointmentSnapshot after, String reason) {
+        return new AuditEntry(
+                AuditCategory.FULFILLMENT, AuditEntityType.APPOINTMENT, after.id(), after.reference(),
+                action, AuditOutcome.SUCCESS, reason, null, null, before, after, Map.of()
         );
     }
 }
