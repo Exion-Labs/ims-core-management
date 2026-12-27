@@ -51,7 +51,9 @@ public class TenantSettingsController {
             @Size(max = 200) String name,
             @Size(min = 3, max = 3) String baseCurrency,
             @Size(max = 64) String timezone,
-            @Size(max = 500) String logoUrl
+            @Size(max = 500) String logoUrl,
+            @Size(max = 32) String businessVertical,
+            Boolean applyDashboardPreset
     ) {}
     public record UserInviteDto(@NotBlank @Email @Size(max = 255) String email, @NotBlank @Size(max = 200) String fullName, List<UUID> roleIds) {}
     public record UserRoleUpdateDto(@NotNull List<UUID> roleIds) {}
@@ -79,7 +81,14 @@ public class TenantSettingsController {
     @PatchMapping("/settings/organization")
     @PreAuthorize("hasAuthority('ADMIN:UPDATE')")
     public Tenant updateOrg(@Valid @RequestBody OrgProfileUpdateDto dto) {
-        return managementService.updateOrganization(dto.name(), dto.baseCurrency(), dto.timezone(), dto.logoUrl());
+        return managementService.updateOrganization(
+                dto.name(),
+                dto.baseCurrency(),
+                dto.timezone(),
+                dto.logoUrl(),
+                dto.businessVertical(),
+                Boolean.TRUE.equals(dto.applyDashboardPreset())
+        );
     }
 
     @GetMapping("/settings/users")

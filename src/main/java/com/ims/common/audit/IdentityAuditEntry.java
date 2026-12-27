@@ -1,6 +1,7 @@
 package com.ims.common.audit;
 
 import com.ims.common.audit.snapshot.IdentitySnapshots.ApiTokenSnapshot;
+import com.ims.common.audit.snapshot.IdentitySnapshots.DashboardBlueprintSnapshot;
 import com.ims.common.audit.snapshot.IdentitySnapshots.OrganizationSnapshot;
 import com.ims.common.audit.snapshot.IdentitySnapshots.ReferenceSequenceSnapshot;
 import com.ims.common.audit.snapshot.IdentitySnapshots.RoleSnapshot;
@@ -152,6 +153,22 @@ public final class IdentityAuditEntry {
                 session.platformActorEmail() + " -> " + session.targetTenantSlug(),
                 AuditAction.START_SUPPORT_SESSION, AuditOutcome.SUCCESS, session.reason(),
                 session.sessionId().toString(), null, null, session, Map.of()
+        );
+    }
+
+    public static AuditEntry saveDashboardBlueprint(DashboardBlueprintSnapshot before, DashboardBlueprintSnapshot after) {
+        AuditAction action = before == null ? AuditAction.CREATE : AuditAction.EDIT;
+        return new AuditEntry(
+                AuditCategory.IDENTITY_ACCESS, AuditEntityType.DASHBOARD_BLUEPRINT, after.id(), after.title(),
+                action, AuditOutcome.SUCCESS, null, null, null, before, after, Map.of()
+        );
+    }
+
+    public static AuditEntry resetDashboardBlueprint(DashboardBlueprintSnapshot before, DashboardBlueprintSnapshot after) {
+        return new AuditEntry(
+                AuditCategory.IDENTITY_ACCESS, AuditEntityType.DASHBOARD_BLUEPRINT, after != null ? after.id() : before.id(),
+                after != null ? after.title() : before.title(),
+                AuditAction.EDIT, AuditOutcome.SUCCESS, "Reset dashboard blueprint", null, null, before, after, Map.of()
         );
     }
 }

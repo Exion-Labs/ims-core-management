@@ -43,6 +43,9 @@ public class Tenant {
     @Column(name = "logo_url", length = 500)
     private String logoUrl;
 
+    @Column(name = "business_vertical", nullable = false, length = 32)
+    private String businessVertical = BusinessVertical.TRADE_SPAREPARTS.name();
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 
@@ -103,6 +106,14 @@ public class Tenant {
 
     public void setLogoUrl(String logoUrl) {
         this.logoUrl = logoUrl;
+    }
+
+    public String getBusinessVertical() {
+        return businessVertical;
+    }
+
+    public void setBusinessVertical(String businessVertical) {
+        this.businessVertical = BusinessVertical.fromString(businessVertical).name();
     }
 
     public Instant getCreatedAt() {

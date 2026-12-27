@@ -92,9 +92,10 @@ public class DevDataSeeder implements CommandLineRunner {
                     "Password123!",
                     "LKR",
                     "America/New_York",
-                    "PRO"
+                    "PRO",
+                    "TRADE_SPAREPARTS"
             ), true);
-            log.info("Seeded Demo Tenant B (PRO): admin@acme-robotics.dev / Password123!");
+            log.info("Seeded Demo Tenant B (TRADE_SPAREPARTS): admin@acme-robotics.dev / Password123!");
 
             seedAcmeCatalog(acme.tenantId());
             seedSampleAppointments(acme.tenantId());
@@ -103,6 +104,24 @@ public class DevDataSeeder implements CommandLineRunner {
                 ensureBusinessSampleItems(t.id());
                 seedSampleAppointments(t.id());
             });
+        }
+
+        if (!tenantReadPort.existsBySlug("luxe-salon")) {
+            TenantProvisioningPort.AuthTokensResponse salon = tenantProvisioningPort.registerTenant(new TenantProvisioningPort.ProvisionTenantCommand(
+                    "Luxe Hair & Beauty Salon",
+                    "luxe-salon",
+                    "admin@luxe-salon.dev",
+                    "Maya Perera",
+                    "Password123!",
+                    "LKR",
+                    "Asia/Colombo",
+                    "PRO",
+                    "SALON"
+            ), true);
+            log.info("Seeded Sample Salon Tenant (SALON): admin@luxe-salon.dev / Password123!");
+            seedSampleSalonAppointments(salon.tenantId());
+        } else {
+            tenantReadPort.findBySlug("luxe-salon").ifPresent(t -> seedSampleSalonAppointments(t.id()));
         }
 
         if (!tenantReadPort.existsBySlug("nordic-labs")) {
@@ -114,9 +133,10 @@ public class DevDataSeeder implements CommandLineRunner {
                     "Password123!",
                     "LKR",
                     "Europe/Stockholm",
-                    "STARTER"
+                    "STARTER",
+                    "TRADE_SPAREPARTS"
             ), true);
-            log.info("Seeded Demo Tenant A (STARTER): admin@nordic-labs.dev / Password123!");
+            log.info("Seeded Demo Tenant A (TRADE_SPAREPARTS): admin@nordic-labs.dev / Password123!");
             ensureBusinessSampleItems(nordic.tenantId());
         } else {
             tenantReadPort.findBySlug("nordic-labs").ifPresent(t -> ensureBusinessSampleItems(t.id()));
@@ -124,7 +144,7 @@ public class DevDataSeeder implements CommandLineRunner {
 
         // Also seed sample appointments on any other existing tenant that has APPOINTMENTS enabled
         for (TenantReadPort.TenantSummary t : tenantReadPort.findAll()) {
-            if (!"acme-robotics".equals(t.slug()) && !"nordic-labs".equals(t.slug())) {
+            if (!"acme-robotics".equals(t.slug()) && !"nordic-labs".equals(t.slug()) && !"luxe-salon".equals(t.slug())) {
                 seedSampleAppointments(t.id());
             }
         }
@@ -289,6 +309,97 @@ public class DevDataSeeder implements CommandLineRunner {
             }
 
             log.info("Seeded 30 sample appointments for tenant {}", tenantId);
+        });
+    }
+
+    private void seedSampleSalonAppointments(UUID tenantId) {
+        TenantContext.runAs(tenantId, () -> {
+            if (!entitlementFacade.getEffectiveForTenant(tenantId).isEnabled(Feature.APPOINTMENTS)) {
+                return;
+            }
+            long existingCount = appointmentService.searchAppointments(
+                    null, null, null, null, null, true, PageRequest.of(0, 1)
+            ).getTotalElements();
+            if (existingCount > 0) {
+                return;
+            }
+
+            String baseCurrency = tenantReadPort.getCurrentTenantBaseCurrency();
+            String[][] salonClients = {
+                    {"Nadeesha Silva", "CLI-NS"},
+                    {"Dilini Fernando", "CLI-DF"},
+                    {"Kavindi Jayawardena", "CLI-KJ"},
+                    {"Tharushi Perera", "CLI-TP"}
+            };
+            List<CompanyService.CompanyView> clients = new ArrayList<>();
+            for (String[] sc : salonClients) {
+                var existing = companyService.searchCompanies(sc[0], null, null, null, null, PageRequest.of(0, 5))
+                        .getContent().stream().filter(c -> c.name().equalsIgnoreCase(sc[0])).findFirst();
+                if (existing.isPresent()) {
+                    clients.add(existing.get());
+                } else {
+                    clients.add(companyService.createCompany(new CompanyService.CreateCompanyCommand(
+                            sc[0], sc[1], "Registered salon client", null, null, null, null,
+                            baseCurrency, false, false, true, false, true,
+                            "DUE_ON_RECEIPT", null, false, null, false
+                    )));
+                }
+            }
+
+            boolean walkInEnabled = entitlementFacade.getEffectiveForTenant(tenantId).isEnabled(Feature.WALK_IN_BOOKINGS);
+            Instant now = Instant.now().truncatedTo(ChronoUnit.MINUTES);
+            String[] services = {
+                    "Precision Haircut & Blowdry",
+                    "Keratin Smoothing Treatment",
+                    "Balayage Color Refresh",
+                    "Bridal Makeup Trial",
+                    "Hydrating Facial Session",
+                    "Manicure & Gel Polish"
+            };
+            String[] stylists = {"Maya Perera", "Amaya Silva", "Ruwani Dias", "Nethmi Jaya"};
+            String[] chairs = {"Chair 1", "Chair 2", "Color Bar", "Suite A", "Spa Room 1", "Nail Bar"};
+            int[] hourOffsets = {1, 2, 3, -1, 5, 24, 26, 48};
+            String[][] walkIns = {
+                    {"Sanduni Wijesinghe", "077-555-0142"},
+                    {"Kasun Bandara", "071-555-0198"},
+                    {"Ishara Gunasekara", "076-555-0117"}
+            };
+
+            for (int i = 0; i < hourOffsets.length; i++) {
+                boolean useWalkIn = walkInEnabled && (i == 1 || i == 4 || i == 6);
+                UUID customerId = useWalkIn ? null : clients.get(i % clients.size()).id();
+                String guestName = useWalkIn ? walkIns[i % walkIns.length][0] : null;
+                String guestPhone = useWalkIn ? walkIns[i % walkIns.length][1] : null;
+                String service = services[i % services.length];
+
+                var created = appointmentService.createAppointment(new AppointmentService.CreateAppointmentCommand(
+                        customerId,
+                        guestName,
+                        guestPhone,
+                        service,
+                        null,
+                        null,
+                        now.plus(hourOffsets[i], ChronoUnit.HOURS),
+                        (i % 2 == 0) ? 60 : 90,
+                        stylists[i % stylists.length],
+                        chairs[i % chairs.length],
+                        "Salon booking: " + service
+                ));
+
+                if (i == 3) {
+                    appointmentService.updateStatus(
+                            created.id(),
+                            new AppointmentService.UpdateAppointmentStatusCommand("COMPLETED", "Service finished")
+                    );
+                } else if (i == 0) {
+                    appointmentService.updateStatus(
+                            created.id(),
+                            new AppointmentService.UpdateAppointmentStatusCommand("ARRIVED", "Client checked in at reception")
+                    );
+                }
+            }
+
+            log.info("Seeded {} sample salon appointments for tenant {}", hourOffsets.length, tenantId);
         });
     }
 

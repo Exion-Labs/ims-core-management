@@ -7,6 +7,7 @@ public enum AuditEntityType {
     ROLE,
     API_TOKEN,
     TENANT_SETTING,
+    DASHBOARD_BLUEPRINT,
     REFERENCE_SEQUENCE,
     SUPPORT_SESSION,
     PART,

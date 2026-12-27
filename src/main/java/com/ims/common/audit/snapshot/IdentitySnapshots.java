@@ -68,4 +68,12 @@ public final class IdentitySnapshots {
             Instant expiresAt,
             String reason
     ) {}
+
+    public record DashboardBlueprintSnapshot(
+            UUID id,
+            UUID userId,
+            String presetCode,
+            String title,
+            int widgetCount
+    ) {}
 }

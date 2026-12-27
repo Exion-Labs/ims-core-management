@@ -12,12 +12,14 @@ import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.config.tenant.TenantContext;
 import com.ims.entitlement.spi.EntitlementAdminPort;
+import com.ims.identity.domain.model.BusinessVertical;
 import com.ims.identity.domain.model.Permission;
 import com.ims.identity.domain.model.Role;
 import com.ims.identity.domain.model.Tenant;
 import com.ims.identity.domain.model.TenantSetting;
 import com.ims.identity.domain.model.UserAccount;
 import com.ims.identity.domain.model.UserRoleAssignment;
+import com.ims.identity.domain.service.DashboardWidgetCatalog;
 import com.ims.identity.infrastructure.persistence.RoleRepository;
 import com.ims.identity.infrastructure.persistence.TenantRepository;
 import com.ims.identity.infrastructure.persistence.TenantSettingRepository;
@@ -48,6 +50,7 @@ public class TenantProvisioningService implements TenantProvisioningPort {
     private final TenantSettingRepository tenantSettingRepository;
     private final ReferenceSequenceService referenceSequenceService;
     private final EntitlementAdminPort entitlementAdminPort;
+    private final DashboardService dashboardService;
     private final AuthenticationService authenticationService;
     private final OutboxWriter outboxWriter;
     private final PasswordEncoder passwordEncoder;
@@ -64,6 +67,7 @@ public class TenantProvisioningService implements TenantProvisioningPort {
             TenantSettingRepository tenantSettingRepository,
             ReferenceSequenceService referenceSequenceService,
             EntitlementAdminPort entitlementAdminPort,
+            DashboardService dashboardService,
             AuthenticationService authenticationService,
             OutboxWriter outboxWriter,
             PasswordEncoder passwordEncoder,
@@ -79,6 +83,7 @@ public class TenantProvisioningService implements TenantProvisioningPort {
         this.tenantSettingRepository = tenantSettingRepository;
         this.referenceSequenceService = referenceSequenceService;
         this.entitlementAdminPort = entitlementAdminPort;
+        this.dashboardService = dashboardService;
         this.authenticationService = authenticationService;
         this.outboxWriter = outboxWriter;
         this.passwordEncoder = passwordEncoder;
@@ -98,12 +103,14 @@ public class TenantProvisioningService implements TenantProvisioningPort {
         String normalizedEmail = cmd.adminEmail().trim().toLowerCase(Locale.ROOT);
         String encodedPassword = passwordEncoder.encode(cmd.adminPassword());
 
+        BusinessVertical vertical = BusinessVertical.fromString(cmd.businessVertical());
         Tenant tenant = new Tenant();
         tenant.setName(cmd.tenantName().trim());
         tenant.setSlug(normalizedSlug);
         tenant.setStatus(Tenant.Status.ACTIVE.name());
         tenant.setBaseCurrency(cmd.baseCurrency() != null && !cmd.baseCurrency().isBlank() ? cmd.baseCurrency().trim().toUpperCase(Locale.ROOT) : "LKR");
         tenant.setTimezone(cmd.timezone() != null && !cmd.timezone().isBlank() ? cmd.timezone().trim() : "UTC");
+        tenant.setBusinessVertical(vertical.name());
 
         UserAccount admin = new UserAccount();
         admin.setTenantId(tenant.getId());
@@ -126,6 +133,15 @@ public class TenantProvisioningService implements TenantProvisioningPort {
 
                     Tenant savedTenant = tenantRepository.saveAndFlush(tenant);
                     String assignedPlanCode = entitlementAdminPort.assignInitialPlan(savedTenant.getId(), cmd.planCode());
+                    DashboardWidgetCatalog.defaultFeatureOverridesFor(vertical).forEach((feature, enabled) ->
+                            entitlementAdminPort.setFeatureOverride(
+                                    savedTenant.getId(),
+                                    feature.name(),
+                                    enabled,
+                                    null,
+                                    "Vertical default for " + vertical.name()
+                            )
+                    );
                     UserAccount savedAdmin = userAccountRepository.saveAndFlush(admin);
 
                     AuditContext.Snapshot adminAudit = new AuditContext.Snapshot(
@@ -167,6 +183,7 @@ public class TenantProvisioningService implements TenantProvisioningPort {
 
                         referenceSequenceService.seedDefaultsIfEmpty();
                         seedDefaultTenantSettings(savedTenant);
+                        dashboardService.seedTenantDefaultBlueprint(vertical);
 
                         for (TenantBootstrapContributor contributor : bootstrapContributors) {
                             contributor.seedDefaults(savedTenant.getId(), savedTenant.getName(), savedTenant.getBaseCurrency(), savedTenant.getTimezone());

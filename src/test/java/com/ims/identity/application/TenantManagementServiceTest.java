@@ -60,6 +60,7 @@ class TenantManagementServiceTest {
     @Mock private TenantSettingRepository tenantSettingRepository;
     @Mock private ReferenceSequenceService referenceSequenceService;
     @Mock private EntitlementFacade entitlementFacade;
+    @Mock private DashboardService dashboardService;
     @Mock private AuditRecorder auditRecorder;
     @Mock private AuditEventRepository auditEventRepository;
     @Mock private TabularExportPort tabularExportPort;
@@ -70,7 +71,7 @@ class TenantManagementServiceTest {
         TenantManagementService service = new TenantManagementService(
                 tenantRepository, userAccountRepository, roleRepository, userRoleAssignmentRepository,
                 apiTokenRepository, tenantSettingRepository, referenceSequenceService, entitlementFacade,
-                auditRecorder, auditEventRepository, tabularExportPort, passwordEncoder, List.of()
+                dashboardService, auditRecorder, auditEventRepository, tabularExportPort, passwordEncoder, List.of()
         );
 
         UUID tenantId = UUID.randomUUID();
@@ -128,7 +129,7 @@ class TenantManagementServiceTest {
         TenantManagementService service = new TenantManagementService(
                 tenantRepository, userAccountRepository, roleRepository, userRoleAssignmentRepository,
                 apiTokenRepository, tenantSettingRepository, referenceSequenceService, entitlementFacade,
-                auditRecorder, auditEventRepository, tabularExportPort, passwordEncoder, List.of()
+                dashboardService, auditRecorder, auditEventRepository, tabularExportPort, passwordEncoder, List.of()
         );
 
         UUID tenantId = UUID.randomUUID();
