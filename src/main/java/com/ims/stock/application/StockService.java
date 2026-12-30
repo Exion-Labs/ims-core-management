@@ -488,6 +488,9 @@ public class StockService {
             throw new ValidationException("partId is required");
         }
         CatalogReadPort.PartSummary part = catalogReadPort.requirePartSummary(cmd.partId());
+        if (part.isService()) {
+            throw new BusinessRuleException("SERVICE_CANNOT_HOLD_STOCK: '" + part.ipn() + "' is a service and cannot hold stock");
+        }
 
         if (cmd.quantity() == null || cmd.quantity().compareTo(BigDecimal.ZERO) <= 0) {
             throw new ValidationException("Stock quantity must be positive");

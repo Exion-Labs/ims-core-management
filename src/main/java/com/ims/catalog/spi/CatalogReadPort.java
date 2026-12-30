@@ -27,7 +27,16 @@ public interface CatalogReadPort {
             boolean purchaseable,
             boolean salable,
             boolean virtual
-    ) {}
+    ) {
+        /** Services are never stocked, purchased, allocated, or shipped. */
+        public boolean isService() {
+            return virtual;
+        }
+
+        public String itemType() {
+            return virtual ? "SERVICE" : "GOODS";
+        }
+    }
 
     record BomItemSummary(
             UUID id,
@@ -67,6 +76,24 @@ public interface CatalogReadPort {
             BigDecimal catalogCostPrice,
             BigDecimal catalogSellingPrice
     ) {}
+
+    /**
+     * Booking details of a catalog item. {@code sellingPrice} is null when the catalog has no valid price.
+     * {@code currency} is null when the price is in the tenant's base currency.
+     */
+    record ServiceBookingInfo(
+            UUID id,
+            String name,
+            boolean service,
+            boolean active,
+            boolean salable,
+            Integer durationMins,
+            int bufferMins,
+            BigDecimal sellingPrice,
+            String currency
+    ) {}
+
+    Map<UUID, ServiceBookingInfo> getServiceBookingInfos(Collection<UUID> partIds);
 
     default Optional<PartQuickCatalogInfo> findPartQuickCatalogInfo(UUID partId) {
         return Optional.empty();

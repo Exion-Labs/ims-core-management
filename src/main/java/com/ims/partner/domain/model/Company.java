@@ -65,6 +65,18 @@ public class Company extends VersionedTenantEntity {
     @Column(name = "credit_hold_reason", length = 250)
     private String creditHoldReason;
 
+    /** Marks the one shared record that holds the bills of unregistered guests. */
+    @Column(name = "walk_in", nullable = false)
+    private boolean walkIn = false;
+
+    public boolean isWalkIn() {
+        return walkIn;
+    }
+
+    public void setWalkIn(boolean walkIn) {
+        this.walkIn = walkIn;
+    }
+
     public String getName() {
         return name;
     }

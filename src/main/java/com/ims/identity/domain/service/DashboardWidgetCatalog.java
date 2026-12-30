@@ -196,7 +196,7 @@ public final class DashboardWidgetCatalog {
                 map.put(Feature.IMPORT_EXPORT, true);
                 map.put(Feature.APPOINTMENTS, true);
                 map.put(Feature.WALK_IN_BOOKINGS, true);
-                map.put(Feature.RETURNS, false);
+                map.put(Feature.RETURNS, true);
                 map.put(Feature.TRANSFERS, false);
                 map.put(Feature.BARCODES, false);
                 map.put(Feature.SERIAL_TRACKING, false);

@@ -119,7 +119,8 @@ public class SalesOrderService {
             BigDecimal lineTotal,
             BigDecimal effectiveUnitPrice,
             String reference,
-            List<SalesOrderAllocationView> allocations
+            List<SalesOrderAllocationView> allocations,
+            String itemType
     ) {}
 
     public record SalesOrderShipmentView(
@@ -406,6 +407,12 @@ public class SalesOrderService {
             LocalDate shipmentDate
     ) {}
 
+    public record UndoServiceDeliveryCommand(
+            @NotBlank(message = "A reason is required to undo service delivery")
+            @Size(max = 500)
+            String reason
+    ) {}
+
     public record RecordSalesOrderPaymentCommand(
             @NotNull(message = "amount is required")
             @Positive(message = "amount must be > 0")
@@ -645,6 +652,16 @@ public class SalesOrderService {
 
     @Transactional
     public SalesOrderView addLineItem(UUID salesOrderId, AddSalesOrderLineCommand cmd) {
+        return addLine(salesOrderId, cmd, true);
+    }
+
+    /** Adds a service performed at an appointment. It is billable even if it was taken off sale after booking. */
+    @Transactional
+    public SalesOrderView addBookedServiceLine(UUID salesOrderId, AddSalesOrderLineCommand cmd) {
+        return addLine(salesOrderId, cmd, false);
+    }
+
+    private SalesOrderView addLine(UUID salesOrderId, AddSalesOrderLineCommand cmd, boolean requireSalable) {
         SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         if (!"PENDING".equals(so.getStatus()) && !"IN_PROGRESS".equals(so.getStatus())) {
             throw new BusinessRuleException("Cannot add lines to order in status " + so.getStatus());
@@ -653,7 +670,7 @@ public class SalesOrderService {
             throw new ValidationException("quantity must be > 0");
         }
         CatalogReadPort.PartSummary part = catalogReadPort.requirePartSummary(cmd.partId());
-        if (!part.salable()) {
+        if (requireSalable && !part.salable()) {
             throw new BusinessRuleException("Part is not marked as salable");
         }
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
@@ -874,6 +891,9 @@ public class SalesOrderService {
         SalesOrderLineItem line = lineItemRepository.findById(cmd.lineItemId())
                 .filter(l -> l.getSalesOrderId().equals(so.getId()))
                 .orElseThrow(() -> new ResourceNotFoundException("Sales order line not found"));
+        if (catalogReadPort.findPartSummary(line.getPartId()).filter(CatalogReadPort.PartSummary::isService).isPresent()) {
+            throw new BusinessRuleException("SERVICE_NOT_ALLOCATABLE: Services are delivered, not allocated from stock");
+        }
 
         if (cmd.shipmentId() != null) {
             shipmentRepository.findById(cmd.shipmentId())
@@ -965,12 +985,7 @@ public class SalesOrderService {
         }
         shipmentRepository.saveAndFlush(shipment);
 
-        List<SalesOrderLineItem> allLines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
-        boolean allShipped = !allLines.isEmpty() && allLines.stream().allMatch(l -> l.getShipped().compareTo(l.getQuantity()) >= 0);
-        if (allShipped) {
-            so.setStatus("SHIPPED");
-            so.setShipmentDate(shipment.getShipmentDate());
-        } else if ("PENDING".equals(so.getStatus())) {
+        if (!markShippedIfFulfilled(so, shipment.getShipmentDate()) && "PENDING".equals(so.getStatus())) {
             so.setStatus("IN_PROGRESS");
         }
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
@@ -985,6 +1000,97 @@ public class SalesOrderService {
                 "shipmentReference", shipment.getReference()
         ));
         return view;
+    }
+
+    /** Marks every outstanding service line as delivered. No stock movement or shipment is created. */
+    @Transactional
+    public SalesOrderView deliverServices(UUID salesOrderId) {
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
+        if (!"IN_PROGRESS".equals(so.getStatus())) {
+            throw new BusinessRuleException("Services can be delivered only on an issued order; current status is " + so.getStatus());
+        }
+        List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        List<SalesOrderLineItem> outstanding = serviceLines(lines).stream()
+                .filter(l -> l.getShipped().compareTo(l.getQuantity()) < 0)
+                .toList();
+        if (outstanding.isEmpty()) {
+            throw new BusinessRuleException("Order has no outstanding services to deliver");
+        }
+        enforceCreditHoldIfUnpaid(so, lines, "delivering services");
+
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
+        for (SalesOrderLineItem line : outstanding) {
+            line.setShipped(line.getQuantity());
+        }
+        lineItemRepository.saveAllAndFlush(outstanding);
+        markShippedIfFulfilled(so, LocalDate.now());
+        SalesOrder saved = salesOrderRepository.saveAndFlush(so);
+
+        SalesOrderView view = toView(saved, true);
+        auditRecorder.record(FulfillmentAuditEntry.soAction(
+                AuditAction.DELIVER_SERVICES, before, toSoSnapshot(view), null, null,
+                Map.of("lineCount", outstanding.size())
+        ));
+        outboxWriter.enqueue("sales_order.services_delivered", "SalesOrder", saved.getId(), Map.of(
+                "reference", saved.getReference(),
+                "status", saved.getStatus()
+        ));
+        return view;
+    }
+
+    @Transactional
+    public SalesOrderView undoServiceDelivery(UUID salesOrderId, UndoServiceDeliveryCommand cmd) {
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
+        if (!"IN_PROGRESS".equals(so.getStatus()) && !"SHIPPED".equals(so.getStatus())) {
+            throw new BusinessRuleException("Cannot undo service delivery on order in status " + so.getStatus());
+        }
+        List<SalesOrderLineItem> delivered = serviceLines(
+                lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId())).stream()
+                .filter(l -> l.getShipped().signum() > 0)
+                .toList();
+        if (delivered.isEmpty()) {
+            throw new BusinessRuleException("Order has no delivered services to undo");
+        }
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
+        for (SalesOrderLineItem line : delivered) {
+            line.setShipped(BigDecimal.ZERO);
+        }
+        lineItemRepository.saveAllAndFlush(delivered);
+        so.setStatus("IN_PROGRESS");
+        so.setShipmentDate(null);
+        SalesOrder saved = salesOrderRepository.saveAndFlush(so);
+
+        SalesOrderView view = toView(saved, true);
+        auditRecorder.record(FulfillmentAuditEntry.soAction(
+                AuditAction.UNDO_SERVICE_DELIVERY, before, toSoSnapshot(view), cmd.reason().trim(), null,
+                Map.of("lineCount", delivered.size())
+        ));
+        return view;
+    }
+
+    private List<SalesOrderLineItem> serviceLines(List<SalesOrderLineItem> lines) {
+        Set<UUID> partIds = new HashSet<>();
+        for (SalesOrderLineItem line : lines) {
+            partIds.add(line.getPartId());
+        }
+        Map<UUID, CatalogReadPort.PartSummary> partsById = catalogReadPort.getPartSummaries(partIds);
+        return lines.stream()
+                .filter(l -> {
+                    CatalogReadPort.PartSummary part = partsById.get(l.getPartId());
+                    return part != null && part.isService();
+                })
+                .toList();
+    }
+
+    /** Goods count as fulfilled when shipped, services when delivered; both are recorded in line.shipped. */
+    private boolean markShippedIfFulfilled(SalesOrder so, LocalDate fulfilledOn) {
+        List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        boolean fulfilled = !lines.isEmpty() && lines.stream().allMatch(l -> l.getShipped().compareTo(l.getQuantity()) >= 0);
+        if (fulfilled) {
+            so.setStatus("SHIPPED");
+            so.setShipmentDate(fulfilledOn);
+        }
+        return fulfilled;
     }
 
     @Transactional
@@ -2491,7 +2597,8 @@ public class SalesOrderService {
                         lb.lineTotal(),
                         lb.effectiveUnitPrice(),
                         line.getReference(),
-                        allocViews
+                        allocViews,
+                        part != null ? part.itemType() : "GOODS"
                 );
             }).toList();
             shipmentViews = shipmentRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId()).stream()

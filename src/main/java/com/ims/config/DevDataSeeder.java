@@ -9,6 +9,7 @@ import com.ims.identity.spi.TenantProvisioningPort;
 import com.ims.identity.spi.TenantReadPort;
 import com.ims.catalog.application.PartCategoryService;
 import com.ims.catalog.application.PartService;
+import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditContext;
 import com.ims.partner.application.CompanyService;
 import com.ims.stock.application.StockLocationService;
@@ -29,6 +30,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -50,6 +52,7 @@ public class DevDataSeeder implements CommandLineRunner {
     private final StockService stockService;
     private final CompanyService companyService;
     private final AppointmentService appointmentService;
+    private final CatalogReadPort catalogReadPort;
 
     public DevDataSeeder(
             TenantProvisioningPort tenantProvisioningPort,
@@ -61,7 +64,8 @@ public class DevDataSeeder implements CommandLineRunner {
             StockLocationService stockLocationService,
             StockService stockService,
             CompanyService companyService,
-            AppointmentService appointmentService
+            AppointmentService appointmentService,
+            CatalogReadPort catalogReadPort
     ) {
         this.tenantProvisioningPort = tenantProvisioningPort;
         this.tenantReadPort = tenantReadPort;
@@ -73,6 +77,7 @@ public class DevDataSeeder implements CommandLineRunner {
         this.stockService = stockService;
         this.companyService = companyService;
         this.appointmentService = appointmentService;
+        this.catalogReadPort = catalogReadPort;
     }
 
     @Override
@@ -119,9 +124,13 @@ public class DevDataSeeder implements CommandLineRunner {
                     "SALON"
             ), true);
             log.info("Seeded Sample Salon Tenant (SALON): admin@luxe-salon.dev / Password123!");
+            seedSalonCatalog(salon.tenantId());
             seedSampleSalonAppointments(salon.tenantId());
         } else {
-            tenantReadPort.findBySlug("luxe-salon").ifPresent(t -> seedSampleSalonAppointments(t.id()));
+            tenantReadPort.findBySlug("luxe-salon").ifPresent(t -> {
+                seedSalonCatalog(t.id());
+                seedSampleSalonAppointments(t.id());
+            });
         }
 
         if (!tenantReadPort.existsBySlug("nordic-labs")) {
@@ -287,7 +296,8 @@ public class DevDataSeeder implements CommandLineRunner {
                         (i % 3 == 0) ? 90 : ((i % 2 == 0) ? 60 : 45),
                         lead,
                         location,
-                        "Scheduled " + service.toLowerCase() + " for " + customer.name() + ". Verify checklist and sign-off logs."
+                        "Scheduled " + service.toLowerCase() + " for " + customer.name() + ". Verify checklist and sign-off logs.",
+                        null
                 ));
 
                 if (i == 8 || i == 12 || i == 17) {
@@ -309,6 +319,63 @@ public class DevDataSeeder implements CommandLineRunner {
             }
 
             log.info("Seeded 30 sample appointments for tenant {}", tenantId);
+        });
+    }
+
+    /** Service SKU, name, duration, buffer and price for the sample salon. */
+    private record SalonService(String sku, String name, int durationMins, int bufferMins, String price) {}
+
+    private static final List<SalonService> SALON_SERVICES = List.of(
+            new SalonService("SVC-001", "Precision Haircut & Blowdry", 45, 10, "3500"),
+            new SalonService("SVC-002", "Keratin Smoothing Treatment", 120, 15, "18500"),
+            new SalonService("SVC-003", "Balayage Color Refresh", 150, 15, "16000"),
+            new SalonService("SVC-004", "Bridal Makeup Trial", 90, 15, "12000"),
+            new SalonService("SVC-005", "Hydrating Facial Session", 60, 10, "6000"),
+            new SalonService("SVC-006", "Manicure & Gel Polish", 45, 5, "4000")
+    );
+
+    private void seedSalonCatalog(UUID tenantId) {
+        TenantContext.runAs(tenantId, () -> {
+            if (catalogReadPort.countParts() > 0) {
+                return;
+            }
+            var servicesCat = categoryService.createCategory(new PartCategoryService.CreateCategoryCommand(
+                    "Salon Services", "Bookable hair, beauty, and nail services", null, false, null, "scissors"
+            ));
+            for (SalonService s : SALON_SERVICES) {
+                partService.createPart(new PartService.CreatePartCommand(
+                        s.sku(), s.name(), null, servicesCat.id(),
+                        "A", null, null, "service", null,
+                        true, false, false, false, false, false, true, true,
+                        Map.of("sellingPrice", new BigDecimal(s.price())), List.of(),
+                        "SERVICE", s.durationMins(), s.bufferMins()
+                ));
+            }
+
+            var shelf = stockLocationService.createLocation(new StockLocationService.CreateLocationCommand(
+                    "Retail Shelf", "Products for sale to clients", null, "SHELF", false, false, "LOC-SALON-01"
+            ));
+            var retailCat = categoryService.createCategory(new PartCategoryService.CreateCategoryCommand(
+                    "Retail Products", "Shampoo, serum, and styling products", null, false, shelf.id(), "package"
+            ));
+            String[][] products = {
+                    {"RTL-001", "Moisture Shampoo 300ml", "2200", "1400", "24"},
+                    {"RTL-002", "Argan Hair Serum 100ml", "3800", "2500", "12"}
+            };
+            for (String[] p : products) {
+                var product = partService.createPart(new PartService.CreatePartCommand(
+                        p[0], p[1], null, retailCat.id(),
+                        "A", null, null, "pcs", new BigDecimal("5"),
+                        true, false, false, false, false, true, true, false,
+                        Map.of("sellingPrice", new BigDecimal(p[2]), "costPrice", new BigDecimal(p[3])), List.of()
+                ));
+                stockService.createStock(new StockService.CreateStockCommand(
+                        product.id(), shelf.id(), new BigDecimal(p[4]),
+                        null, null, "OK", null, new BigDecimal(p[3]), tenantReadPort.getCurrentTenantBaseCurrency(),
+                        null, false, null, "Initial stock seed"
+                ));
+            }
+            log.info("Seeded sample salon services and products for tenant {}", tenantId);
         });
     }
 
@@ -348,14 +415,15 @@ public class DevDataSeeder implements CommandLineRunner {
 
             boolean walkInEnabled = entitlementFacade.getEffectiveForTenant(tenantId).isEnabled(Feature.WALK_IN_BOOKINGS);
             Instant now = Instant.now().truncatedTo(ChronoUnit.MINUTES);
-            String[] services = {
-                    "Precision Haircut & Blowdry",
-                    "Keratin Smoothing Treatment",
-                    "Balayage Color Refresh",
-                    "Bridal Makeup Trial",
-                    "Hydrating Facial Session",
-                    "Manicure & Gel Polish"
-            };
+            List<UUID> serviceIds = SALON_SERVICES.stream()
+                    .map(s -> catalogReadPort.findFirstPartByIpn(s.sku()))
+                    .flatMap(Optional::stream)
+                    .filter(p -> p.isService() && p.active() && p.salable())
+                    .map(CatalogReadPort.PartSummary::id)
+                    .toList();
+            if (serviceIds.isEmpty()) {
+                return;
+            }
             String[] stylists = {"Maya Perera", "Amaya Silva", "Ruwani Dias", "Nethmi Jaya"};
             String[] chairs = {"Chair 1", "Chair 2", "Color Bar", "Suite A", "Spa Room 1", "Nail Bar"};
             int[] hourOffsets = {1, 2, 3, -1, 5, 24, 26, 48};
@@ -370,20 +438,27 @@ public class DevDataSeeder implements CommandLineRunner {
                 UUID customerId = useWalkIn ? null : clients.get(i % clients.size()).id();
                 String guestName = useWalkIn ? walkIns[i % walkIns.length][0] : null;
                 String guestPhone = useWalkIn ? walkIns[i % walkIns.length][1] : null;
-                String service = services[i % services.length];
+                List<AppointmentService.AppointmentServiceInput> booked = new ArrayList<>();
+                booked.add(new AppointmentService.AppointmentServiceInput(
+                        serviceIds.get(i % serviceIds.size()), null, null, null));
+                if (i % 3 == 0) {
+                    booked.add(new AppointmentService.AppointmentServiceInput(
+                            serviceIds.get((i + 4) % serviceIds.size()), null, null, null));
+                }
 
                 var created = appointmentService.createAppointment(new AppointmentService.CreateAppointmentCommand(
                         customerId,
                         guestName,
                         guestPhone,
-                        service,
+                        null,
                         null,
                         null,
                         now.plus(hourOffsets[i], ChronoUnit.HOURS),
-                        (i % 2 == 0) ? 60 : 90,
+                        null,
                         stylists[i % stylists.length],
                         chairs[i % chairs.length],
-                        "Salon booking: " + service
+                        null,
+                        booked
                 ));
 
                 if (i == 3) {

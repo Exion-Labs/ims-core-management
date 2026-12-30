@@ -55,6 +55,8 @@ class PartServiceTest {
     @Mock private ApplicationEventPublisher eventPublisher;
     @Mock private TabularExportPort tabularExportPort;
     @Mock private AuditRecorder auditRecorder;
+    @Mock private com.ims.catalog.infrastructure.persistence.BomItemRepository bomItemRepository;
+    @Mock private com.ims.stock.spi.StockReadPort stockReadPort;
 
     private PartService service;
 
@@ -63,7 +65,8 @@ class PartServiceTest {
         service = new PartService(
                 partRepository, categoryRepository, categoryService, templateRepository,
                 parameterRepository, parameterValidator, entitlementFacade, outboxWriter,
-                eventPublisher, tabularExportPort, auditRecorder
+                eventPublisher, tabularExportPort, auditRecorder,
+                bomItemRepository, stockReadPort
         );
     }
 

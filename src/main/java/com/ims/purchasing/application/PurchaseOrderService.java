@@ -572,6 +572,9 @@ public class PurchaseOrderService {
         if (!sp.supplierId().equals(po.getSupplierId())) {
             throw new BusinessRuleException("SupplierPart belongs to a different supplier");
         }
+        if (catalogReadPort.findPartSummary(sp.partId()).filter(CatalogReadPort.PartSummary::isService).isPresent()) {
+            throw new BusinessRuleException("SERVICE_NOT_PURCHASEABLE: Services cannot be added to a purchase order");
+        }
 
         if (cmd.destinationLocationId() != null) {
             StockReadPort.LocationView loc = stockReadPort.requireLocation(cmd.destinationLocationId());

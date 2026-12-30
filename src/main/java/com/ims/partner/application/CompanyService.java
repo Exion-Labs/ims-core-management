@@ -785,6 +785,9 @@ public class CompanyService {
             throw new ValidationException("partId, supplierId, and sku are required");
         }
         CatalogReadPort.PartSummary part = catalogReadPort.requirePartSummary(cmd.partId());
+        if (part.isService()) {
+            throw new BusinessRuleException("SERVICE_NOT_PURCHASEABLE: '" + part.ipn() + "' is a service and cannot have suppliers");
+        }
         Company supplier = requireCompany(cmd.supplierId());
         if (!supplier.isSupplier()) {
             throw new BusinessRuleException("COMPANY_NOT_A_SUPPLIER: Company '" + supplier.getName() + "' does not have the supplier role flag enabled"

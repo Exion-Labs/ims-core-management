@@ -2,6 +2,7 @@ package com.ims.fulfillment.api;
 
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
+import com.ims.fulfillment.application.AppointmentCheckoutService;
 import com.ims.fulfillment.application.AppointmentService;
 import com.ims.shared.PaginationUtils;
 import jakarta.validation.Valid;
@@ -31,9 +32,11 @@ import java.util.UUID;
 public class AppointmentController {
 
     private final AppointmentService appointmentService;
+    private final AppointmentCheckoutService checkoutService;
 
-    public AppointmentController(AppointmentService appointmentService) {
+    public AppointmentController(AppointmentService appointmentService, AppointmentCheckoutService checkoutService) {
         this.appointmentService = appointmentService;
+        this.checkoutService = checkoutService;
     }
 
     @GetMapping
@@ -121,6 +124,16 @@ public class AppointmentController {
             @Valid @RequestBody AppointmentService.UpdateAppointmentStatusCommand cmd
     ) {
         return appointmentService.updateStatus(id, cmd);
+    }
+
+    @PostMapping("/{id}/checkout")
+    @PreAuthorize("hasAuthority('ORDER:CREATE') and hasAuthority('ORDER:UPDATE')"
+            + " and (!#cmd.saveAsClient() or hasAuthority('COMPANY:CREATE'))")
+    public AppointmentCheckoutService.CheckoutResult checkout(
+            @PathVariable UUID id,
+            @Valid @RequestBody AppointmentCheckoutService.CheckoutCommand cmd
+    ) {
+        return checkoutService.checkout(id, cmd);
     }
 
     @PostMapping("/{id}/reopen")

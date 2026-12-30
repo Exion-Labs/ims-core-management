@@ -26,6 +26,7 @@ import com.ims.fulfillment.infrastructure.persistence.SalesOrderLineItemReposito
 import com.ims.fulfillment.infrastructure.persistence.SalesOrderPaymentRepository;
 import com.ims.fulfillment.infrastructure.persistence.SalesOrderRepository;
 import com.ims.partner.spi.CurrencyConversionPort;
+import com.ims.partner.spi.CustomerProvisioningPort;
 import com.ims.partner.spi.PartnerReadPort;
 import com.ims.purchasing.spi.PurchaseReturnReadPort;
 import com.ims.shared.HtmlDocumentBuilder;
@@ -225,6 +226,7 @@ public class ReturnOrderService {
     private final SalesOrderPaymentRepository salesOrderPaymentRepository;
     private final SalesOrderService salesOrderService;
     private final PartnerReadPort partnerReadPort;
+    private final CustomerProvisioningPort customerProvisioningPort;
     private final CurrencyConversionPort currencyConversionPort;
     private final CatalogReadPort catalogReadPort;
     private final StockReadPort stockReadPort;
@@ -244,6 +246,7 @@ public class ReturnOrderService {
             SalesOrderPaymentRepository salesOrderPaymentRepository,
             SalesOrderService salesOrderService,
             PartnerReadPort partnerReadPort,
+            CustomerProvisioningPort customerProvisioningPort,
             CurrencyConversionPort currencyConversionPort,
             CatalogReadPort catalogReadPort,
             StockReadPort stockReadPort,
@@ -262,6 +265,7 @@ public class ReturnOrderService {
         this.salesOrderPaymentRepository = salesOrderPaymentRepository;
         this.salesOrderService = salesOrderService;
         this.partnerReadPort = partnerReadPort;
+        this.customerProvisioningPort = customerProvisioningPort;
         this.currencyConversionPort = currencyConversionPort;
         this.catalogReadPort = catalogReadPort;
         this.stockReadPort = stockReadPort;
@@ -422,6 +426,9 @@ public class ReturnOrderService {
             }
         } else {
             CatalogReadPort.PartSummary part = catalogReadPort.requirePartSummary(cmd.partId());
+            if (part.isService()) {
+                throw new BusinessRuleException("SERVICE_CANNOT_BE_RETURNED: '" + part.ipn() + "' is a service and cannot be returned to stock");
+            }
             resolvedPartId = part.id();
             qty = cmd.quantity() != null ? cmd.quantity() : BigDecimal.ONE;
             if (qty.compareTo(BigDecimal.ZERO) <= 0) {
@@ -670,6 +677,10 @@ public class ReturnOrderService {
             throw new ValidationException("settlementType must be CUSTOMER_REFUND, CUSTOMER_PAYMENT, STORE_CREDIT, or INVOICE_BALANCE_OFFSET");
         }
         String method = normalizePaymentMethod(cmd.paymentMethod(), settlementType);
+        if ("STORE_CREDIT".equals(settlementType) && customerProvisioningPort.isWalkInCustomer(ro.getCustomerId())) {
+            throw new BusinessRuleException("WALK_IN_STORE_CREDIT",
+                    "Store credit cannot be kept for a walk-in guest because the record is shared. Refund the guest instead.");
+        }
 
         SalesOrder linkedSo = null;
         if ("INVOICE_BALANCE_OFFSET".equals(settlementType)) {

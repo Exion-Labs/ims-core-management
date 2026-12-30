@@ -156,6 +156,14 @@ public final class FulfillmentSnapshots {
             List<TransferLineSnapshot> lines
     ) {}
 
+    public record AppointmentServiceSnapshot(
+            UUID partId,
+            String serviceName,
+            int durationMins,
+            int bufferMins,
+            BigDecimal unitPrice
+    ) {}
+
     public record AppointmentSnapshot(
             UUID id,
             String reference,
@@ -173,6 +181,7 @@ public final class FulfillmentSnapshots {
             String status,
             Instant arrivedAt,
             Instant completedAt,
-            String notes
+            String notes,
+            List<AppointmentServiceSnapshot> services
     ) {}
 }

@@ -68,6 +68,19 @@ public class StockPortAdapter implements StockReadPort, StockOperationsPort {
 
     @Override
     @Transactional(readOnly = true)
+    public boolean hasOpenStockActivity(UUID partId) {
+        if (stockItemRepository.existsByPartIdAndCustomerIdIsNullAndQuantityGreaterThan(partId, BigDecimal.ZERO)) {
+            return true;
+        }
+        StockService.StockSummaryView summary = stockService.getStockSummariesForParts(List.of(partId)).get(partId);
+        return summary != null && (summary.allocatedToBuilds().signum() != 0
+                || summary.allocatedToSales().signum() != 0
+                || summary.onOrder().signum() != 0
+                || summary.inProduction().signum() != 0);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public LocationView requireLocation(UUID locationId) {
         return toLocationView(locationService.getLocation(locationId));
     }

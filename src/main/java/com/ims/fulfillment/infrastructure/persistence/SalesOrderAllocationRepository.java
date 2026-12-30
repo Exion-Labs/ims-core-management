@@ -12,4 +12,5 @@ public interface SalesOrderAllocationRepository extends JpaRepository<SalesOrder
     List<SalesOrderAllocation> findByLineItemIdIn(List<UUID> lineItemIds);
     List<SalesOrderAllocation> findByShipmentId(UUID shipmentId);
     List<SalesOrderAllocation> findByStockItemIdInAndShippedTrue(Collection<UUID> stockItemIds);
+    List<SalesOrderAllocation> findByStockItemIdInAndShippedFalse(Collection<UUID> stockItemIds);
 }

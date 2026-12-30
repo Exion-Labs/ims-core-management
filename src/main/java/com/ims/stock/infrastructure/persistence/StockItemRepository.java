@@ -34,6 +34,8 @@ public interface StockItemRepository extends JpaRepository<StockItem, UUID>, Jpa
     @Query("select s.locationId, count(s) from StockItem s where s.locationId is not null group by s.locationId")
     List<Object[]> countItemsGroupedByLocation();
 
+    boolean existsByPartIdAndCustomerIdIsNullAndQuantityGreaterThan(UUID partId, BigDecimal quantity);
+
     boolean existsByLocationId(UUID locationId);
 
     long countByLocationId(UUID locationId);

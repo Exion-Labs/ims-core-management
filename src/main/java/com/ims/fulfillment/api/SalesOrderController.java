@@ -165,6 +165,21 @@ public class SalesOrderController {
         return salesOrderService.completeShipment(id, shipmentId, cmd);
     }
 
+    @PostMapping("/{id}/deliver-services")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public SalesOrderService.SalesOrderView deliverServices(@PathVariable UUID id) {
+        return salesOrderService.deliverServices(id);
+    }
+
+    @PostMapping("/{id}/undo-service-delivery")
+    @PreAuthorize("hasAuthority('ADMIN:UPDATE')")
+    public SalesOrderService.SalesOrderView undoServiceDelivery(
+            @PathVariable UUID id,
+            @Valid @RequestBody SalesOrderService.UndoServiceDeliveryCommand cmd
+    ) {
+        return salesOrderService.undoServiceDelivery(id, cmd);
+    }
+
     @PostMapping("/{id}/cancel")
     @PreAuthorize("hasAuthority('ORDER:UPDATE')")
     public SalesOrderService.SalesOrderView cancel(@PathVariable UUID id) {
