@@ -20,6 +20,9 @@ public interface CustomerPaymentReceiptRepository extends JpaRepository<Customer
     @Query("select r from CustomerPaymentReceipt r where r.id = :id")
     Optional<CustomerPaymentReceipt> findByIdForUpdate(@Param("id") UUID id);
 
+    @Query("select coalesce(sum(r.amount), 0) from CustomerPaymentReceipt r where r.creditNoteOrderId = :salesOrderId and r.voided = false")
+    BigDecimal sumCreditNotes(@Param("salesOrderId") UUID salesOrderId);
+
     List<CustomerPaymentReceipt> findByCustomerIdOrderByReceivedAtDesc(UUID customerId);
 
     Page<CustomerPaymentReceipt> findByCustomerId(UUID customerId, Pageable pageable);

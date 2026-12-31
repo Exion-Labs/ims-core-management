@@ -130,11 +130,11 @@ public class StockPortAdapter implements StockReadPort, StockOperationsPort {
     @Override
     @Transactional
     public StockItemView createStock(CreateStockSpec spec) {
-        StockService.StockItemView v = stockService.createStock(new StockService.CreateStockCommand(
+        StockService.StockItemView v = stockService.createStockForDocument(new StockService.CreateStockCommand(
                 spec.partId(), spec.locationId(), spec.quantity(), spec.serialNumber(),
                 spec.batchCode(), spec.status(), spec.expiryDate(), spec.purchasePrice(),
                 spec.currency(), spec.packaging(), spec.building(), spec.customBarcode(), spec.notes()
-        ));
+        ), spec.bookValue());
         return new StockItemView(
                 v.id(), v.partId(), v.partIpn(), v.partName(), v.partUnit(), v.partTrackable(),
                 v.locationId(), v.locationName(), v.locationPathString(), v.parentItemId(),
@@ -224,23 +224,14 @@ public class StockPortAdapter implements StockReadPort, StockOperationsPort {
     private StockItemSnapshot toSnapshot(StockItem s) {
         return new StockItemSnapshot(
                 s.getId(), s.getPartId(), s.getLocationId(), s.getParentItemId(), s.getQuantity(),
-                s.getSerialNumber(), s.getBatchCode(), s.getStatus(), s.getPurchasePrice(), s.getCurrency(),
+                s.getSerialNumber(), s.getBatchCode(), s.getStatus(), s.getPurchasePrice(), s.getBookValue(), s.getCurrency(),
                 s.isBuilding(), s.getCustomerId(), s.getInstalledInId(),
                 s.countsTowardInStock()
         );
     }
 
     private StockItemSnapshot toSnapshot(StockService.StockItemView v) {
-        boolean countsTowardInStock = !v.building()
-                && v.customerId() == null
-                && v.installedInId() == null
-                && (StockItem.Status.OK.name().equals(v.status()) || StockItem.Status.ATTENTION.name().equals(v.status()));
-        return new StockItemSnapshot(
-                v.id(), v.partId(), v.locationId(), v.parentItemId(), v.quantity(),
-                v.serialNumber(), v.batchCode(), v.status(), v.purchasePrice(), v.currency(),
-                v.building(), v.customerId(), v.installedInId(),
-                countsTowardInStock
-        );
+        return toSnapshot(stockService.requireStockItem(v.id()));
     }
 
     private LocationView toLocationView(StockLocationService.LocationView v) {

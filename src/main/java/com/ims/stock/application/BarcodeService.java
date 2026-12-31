@@ -170,7 +170,8 @@ public class BarcodeService {
         }
     }
 
-    private ScanResolutionResult toStockItemResult(String code, StockService.StockItemView item) {
+    private ScanResolutionResult toStockItemResult(String code, StockService.StockItemView lot) {
+        StockService.StockItemView item = StockCostAccess.forCurrentUser(lot);
         String subtitle = (item.serialNumber() != null ? "SN " + item.serialNumber() : "Qty " + item.quantity() + " " + item.partUnit())
                 + (item.locationPathString() != null ? " ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· " + item.locationPathString() : "");
         return new ScanResolutionResult(

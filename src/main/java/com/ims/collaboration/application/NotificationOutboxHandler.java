@@ -20,7 +20,9 @@ public class NotificationOutboxHandler implements OutboxEventHandler {
     public static final String EVENT_STOCK_LOW = "stock.low_threshold";
     public static final String EVENT_STOCK_OUT = "stock.out_of_stock";
 
-    private static final Set<String> SUPPORTED_EVENTS = Set.of(EVENT_STOCK_LOW, EVENT_STOCK_OUT);
+    public static final String EVENT_LEDGER_DIFFERENCE = "finance.ledger_difference";
+
+    private static final Set<String> SUPPORTED_EVENTS = Set.of(EVENT_STOCK_LOW, EVENT_STOCK_OUT, EVENT_LEDGER_DIFFERENCE);
     private static final List<String> STOCK_RECIPIENT_PERMISSIONS = List.of("STOCK:VIEW", "ORDER:VIEW");
 
     private final NotificationService notificationService;
@@ -47,6 +49,13 @@ public class NotificationOutboxHandler implements OutboxEventHandler {
         }
 
         UUID tenantId = event.getTenantId();
+        if (EVENT_LEDGER_DIFFERENCE.equals(event.getEventType())) {
+            notificationService.notifyUsers(tenantId, tenantReadPort.findActiveUserIdsWithAnyPermission(tenantId, List.of("FINANCE:VIEW")),
+                    "LEDGER_DIFFERENCE", Notification.Severity.CRITICAL, "The ledger does not match the records",
+                    "The nightly check found a difference in: " + str(payload.get("summary"), "the ledger") + ".",
+                    "LEDGER", tenantId, "/finance/reports", "LEDGER_DIFFERENCE");
+            return;
+        }
         List<UUID> recipients = tenantReadPort.findActiveUserIdsWithAnyPermission(tenantId, STOCK_RECIPIENT_PERMISSIONS);
         if (recipients.isEmpty()) {
             log.warn("No active recipients with {} found for tenant {} on event {}",

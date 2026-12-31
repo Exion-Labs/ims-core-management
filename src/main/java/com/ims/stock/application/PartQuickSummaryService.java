@@ -166,6 +166,7 @@ public class PartQuickSummaryService {
         boolean canViewStock = authorities.contains("STOCK:VIEW");
         boolean canViewSuppliers = authorities.contains("COMPANY:VIEW") || authorities.contains("ORDER:VIEW");
         boolean canViewCost = authorities.contains("PART:UPDATE") || canViewSuppliers;
+        boolean canViewLotCost = StockCostAccess.canView();
         boolean canViewPurchasing = authorities.contains("ORDER:VIEW")
                 && entitlementFacade.getEffectiveForCurrentTenant().isEnabled(Feature.PURCHASING);
 
@@ -220,8 +221,8 @@ public class PartQuickSummaryService {
                             item.batchCode(),
                             item.status(),
                             item.expiryDate(),
-                            canViewCost ? item.purchasePrice() : null,
-                            canViewCost ? item.currency() : null,
+                            canViewLotCost ? item.purchasePrice() : null,
+                            canViewLotCost ? item.currency() : null,
                             item.packaging()
                     );
                 }

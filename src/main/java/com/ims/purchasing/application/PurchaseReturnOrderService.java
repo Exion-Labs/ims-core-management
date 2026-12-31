@@ -1,5 +1,7 @@
 package com.ims.purchasing.application;
 
+import com.ims.accounting.spi.MoneyAccountPort;
+import com.ims.accounting.spi.PurchasePostingPort;
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditAction;
 import com.ims.common.audit.AuditRecorder;
@@ -9,6 +11,7 @@ import com.ims.common.audit.snapshot.PurchasingSnapshots.RtvLineSnapshot;
 import com.ims.common.audit.snapshot.PurchasingSnapshots.RtvSettlementSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
+import com.ims.common.time.BusinessDateService;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.partner.spi.CurrencyConversionPort;
@@ -29,7 +32,9 @@ import com.ims.purchasing.infrastructure.persistence.PurchaseReturnOrderReposito
 import com.ims.purchasing.infrastructure.persistence.PurchaseReturnSettlementRepository;
 import com.ims.purchasing.spi.PurchaseReturnReadPort;
 import com.ims.shared.HtmlDocumentBuilder;
+import com.ims.shared.Money;
 import com.ims.shared.OrderDiscountCalculator;
+import com.ims.shared.Money;
 import com.ims.shared.OrderDiscountCalculator;
 import com.ims.shared.PaymentTermsUtils;
 import com.ims.shared.exception.BusinessRuleException;
@@ -221,11 +226,12 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             @NotBlank(message = "settlementType is required") @Size(max = 32) String settlementType,
             @NotNull(message = "amount is required")
             @Positive(message = "amount must be > 0")
-            @Digits(integer = 15, fraction = 4)
+            @Digits(integer = 15, fraction = 2)
             BigDecimal amount,
             @Size(max = 32) String paymentMethod,
             @Size(max = 128) String reference,
-            @Size(max = 500) String notes
+            @Size(max = 500) String notes,
+            UUID moneyAccountId
     ) {}
 
     private final PurchaseReturnOrderRepository rtvRepository;
@@ -242,7 +248,10 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
     private final StockOperationsPort stockOperationsPort;
     private final ReferenceSequenceService sequenceService;
     private final AuditRecorder auditRecorder;
+    private final BusinessDateService businessDates;
     private final OutboxWriter outboxWriter;
+    private final MoneyAccountPort moneyAccounts;
+    private final PurchasePostingPort ledger;
 
     public PurchaseReturnOrderService(
             PurchaseReturnOrderRepository rtvRepository,
@@ -259,7 +268,10 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             StockOperationsPort stockOperationsPort,
             ReferenceSequenceService sequenceService,
             AuditRecorder auditRecorder,
-            OutboxWriter outboxWriter
+            BusinessDateService businessDates,
+            OutboxWriter outboxWriter,
+            MoneyAccountPort moneyAccounts,
+            PurchasePostingPort ledger
     ) {
         this.rtvRepository = rtvRepository;
         this.lineRepository = lineRepository;
@@ -275,7 +287,10 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         this.stockOperationsPort = stockOperationsPort;
         this.sequenceService = sequenceService;
         this.auditRecorder = auditRecorder;
+        this.businessDates = businessDates;
         this.outboxWriter = outboxWriter;
+        this.moneyAccounts = moneyAccounts;
+        this.ledger = ledger;
     }
 
     @Override
@@ -487,6 +502,24 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         return view;
     }
 
+    /** Enters the price of a line that was saved at zero because the price was missing, even after shipment. */
+    @Transactional
+    public PurchaseReturnOrderView enterMissingLinePrice(UUID rtvId, UUID lineId, BigDecimal unitDebitPrice, String reason) {
+        PurchaseReturnOrder rtv = requireRtvForUpdate(rtvId);
+        PurchaseReturnLineItem line = lineRepository.findByIdAndPurchaseReturnOrderIdForUpdate(lineId, rtv.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Supplier return line not found: " + lineId));
+        if ("CANCELLED".equals(rtv.getStatus()) || line.getUnitDebitPrice().signum() != 0) {
+            throw new ConflictException("A price has already been entered, or the return is cancelled");
+        }
+        PurchaseReturnSnapshot before = toRtvSnapshot(toView(rtv, true));
+        line.setUnitDebitPrice(unitDebitPrice);
+        lineRepository.saveAndFlush(line);
+        PurchaseReturnOrderView view = toView(rtv, true);
+        auditRecorder.record(PurchasingAuditEntry.rtvAction(
+                AuditAction.ENTER_MISSING_PRICE, before, toRtvSnapshot(view), reason, Map.of("lineId", lineId.toString())));
+        return view;
+    }
+
     @Transactional
     public PurchaseReturnOrderView deleteLineItem(UUID rtvId, UUID lineId) {
         PurchaseReturnOrder rtv = requireRtvForUpdate(rtvId);
@@ -519,6 +552,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 .sorted()
                 .forEach(stockOperationsPort::lockStockItemForUpdate);
 
+        BigDecimal debit = Money.ZERO;
+        BigDecimal cost = Money.ZERO;
         for (PurchaseReturnLineItem line : lines) {
             StockReadPort.StockItemSnapshot returned = stockOperationsPort.returnStockToSupplier(
                     line.getStockItemId(),
@@ -530,6 +565,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 line.setStockItemId(returned.id());
                 lineRepository.saveAndFlush(line);
             }
+            debit = debit.add(Money.amount(line.getQuantity(), line.getUnitDebitPrice()));
+            cost = cost.add(Money.round(returned.bookValue()));
         }
 
         if (cmd != null) {
@@ -537,13 +574,12 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             if (cmd.carrier() != null) rtv.setCarrier(cmd.carrier());
             if (cmd.debitNoteReference() != null) rtv.setDebitNoteReference(cmd.debitNoteReference());
             if (cmd.notes() != null) rtv.setNotes(cmd.notes());
-            rtv.setShippedDate(cmd.shippedDate() != null ? cmd.shippedDate() : LocalDate.now());
-        } else {
-            rtv.setShippedDate(LocalDate.now());
         }
+        rtv.setShippedDate(businessDates.resolveDate(cmd != null ? cmd.shippedDate() : null, "shippedDate"));
 
         rtv.setStatus(PurchaseReturnOrder.Status.SHIPPED.name());
         PurchaseReturnOrder saved = rtvRepository.saveAndFlush(rtv);
+        ledger.returnSent(ledgerReturn(rtv), rtv.getShippedDate(), debit, cost);
         saved = refreshCompletionStatus(saved, lines, settlementRepository.findByPurchaseReturnOrderIdOrderBySettledAtAsc(saved.getId()));
 
         PurchaseReturnOrderView view = toView(saved, true);
@@ -565,6 +601,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         }
         PurchaseReturnSnapshot before = toRtvSnapshot(toView(rtv, true));
 
+        BigDecimal stockValue = Money.ZERO;
         for (ReceiveReplacementLineRequest req : requests) {
             PurchaseReturnLineItem line = lineRepository.findByIdAndPurchaseReturnOrderIdForUpdate(req.lineItemId(), rtv.getId())
                     .orElseThrow(() -> new ResourceNotFoundException("Supplier return line not found: " + req.lineItemId()));
@@ -572,23 +609,30 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             if (req.quantity().compareTo(remaining) > 0) {
                 throw new BusinessRuleException("Cannot receive " + req.quantity() + " replacement units; only " + remaining + " expected");
             }
+            // The running value is rounded, so that several receipts add up to the value of the line.
+            BigDecimal value = Money.amount(line.getReplacementReceivedQty().add(req.quantity()), line.getUnitDebitPrice())
+                    .subtract(Money.amount(line.getReplacementReceivedQty(), line.getUnitDebitPrice()));
+            stockValue = stockValue.add(value);
 
             if (req.serialNumbers() != null && !req.serialNumbers().isEmpty()) {
                 if (BigDecimal.valueOf(req.serialNumbers().size()).compareTo(req.quantity()) != 0) {
                     throw new BusinessRuleException("Serial number count must match received replacement quantity");
                 }
-                for (String sn : req.serialNumbers()) {
+                BigDecimal assigned = Money.ZERO;
+                for (int i = 0; i < req.serialNumbers().size(); i++) {
+                    BigDecimal upToHere = value.multiply(BigDecimal.valueOf(i + 1L)).divide(req.quantity(), Money.SCALE, Money.ROUNDING);
                     stockOperationsPort.createStock(new StockOperationsPort.CreateStockSpec(
-                            line.getPartId(), req.locationId(), BigDecimal.ONE, sn, req.batchCode(), "OK",
+                            line.getPartId(), req.locationId(), BigDecimal.ONE, req.serialNumbers().get(i), req.batchCode(), "OK",
                             null, line.getUnitDebitPrice(), rtv.getCurrency(), null, false, null,
-                            req.notes() != null ? req.notes() : "Replacement for " + rtv.getReference()
+                            req.notes() != null ? req.notes() : "Replacement for " + rtv.getReference(), upToHere.subtract(assigned)
                     ));
+                    assigned = upToHere;
                 }
             } else {
                 stockOperationsPort.createStock(new StockOperationsPort.CreateStockSpec(
                         line.getPartId(), req.locationId(), req.quantity(), null, req.batchCode(), "OK",
                         null, line.getUnitDebitPrice(), rtv.getCurrency(), null, false, null,
-                        req.notes() != null ? req.notes() : "Replacement for " + rtv.getReference()
+                        req.notes() != null ? req.notes() : "Replacement for " + rtv.getReference(), value
                 ));
             }
 
@@ -599,6 +643,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         List<PurchaseReturnLineItem> allLines = lineRepository.findByPurchaseReturnOrderIdOrderByCreatedAtAsc(rtv.getId());
         List<PurchaseReturnSettlement> settlements = settlementRepository.findByPurchaseReturnOrderIdOrderBySettledAtAsc(rtv.getId());
         rtv.setStatus(PurchaseReturnOrder.Status.IN_PROGRESS.name());
+        ledger.replacementReceived(ledgerReturn(rtv), businessDates.today(), stockValue);
         PurchaseReturnOrder saved = refreshCompletionStatus(rtvRepository.saveAndFlush(rtv), allLines, settlements);
 
         PurchaseReturnOrderView view = toView(saved, true);
@@ -626,19 +671,19 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         }
         List<PurchaseReturnLineItem> allLines = lineRepository.findByPurchaseReturnOrderIdOrderByCreatedAtAsc(rtv.getId());
         List<PurchaseReturnSettlement> settlements = settlementRepository.findByPurchaseReturnOrderIdOrderBySettledAtAsc(rtv.getId());
-        BigDecimal totalReturnValue = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
-        BigDecimal newExpectedReplacementValue = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal totalReturnValue = Money.ZERO;
+        BigDecimal newExpectedReplacementValue = Money.ZERO;
         for (PurchaseReturnLineItem l : allLines) {
             BigDecimal replQty = l.getId().equals(line.getId()) ? cmd.expectedReplacementQty() : l.getExpectedReplacementQty();
-            totalReturnValue = totalReturnValue.add(l.getQuantity().multiply(l.getUnitDebitPrice()).setScale(4, RoundingMode.HALF_UP));
-            newExpectedReplacementValue = newExpectedReplacementValue.add(replQty.multiply(l.getUnitDebitPrice()).setScale(4, RoundingMode.HALF_UP));
+            totalReturnValue = totalReturnValue.add(l.getQuantity().multiply(l.getUnitDebitPrice()).setScale(Money.SCALE, Money.ROUNDING));
+            newExpectedReplacementValue = newExpectedReplacementValue.add(replQty.multiply(l.getUnitDebitPrice()).setScale(Money.SCALE, Money.ROUNDING));
         }
-        BigDecimal newExpectedDebit = totalReturnValue.subtract(newExpectedReplacementValue).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal newExpectedDebit = totalReturnValue.subtract(newExpectedReplacementValue).max(BigDecimal.ZERO).setScale(Money.SCALE, Money.ROUNDING);
         BigDecimal settledTotal = settlements.stream()
                 .filter(s -> !s.isVoided())
                 .map(PurchaseReturnSettlement::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(4, RoundingMode.HALF_UP);
+                .setScale(Money.SCALE, Money.ROUNDING);
         if (newExpectedDebit.compareTo(settledTotal) < 0) {
             throw new BusinessRuleException(
                     "Cannot increase expectedReplacementQty because resulting return debit (" + newExpectedDebit
@@ -671,6 +716,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             throw new ValidationException("settlementType must be SUPPLIER_REFUND, SUPPLIER_CREDIT_NOTE, or PO_BALANCE_OFFSET");
         }
         String method = normalizePaymentMethod(cmd.paymentMethod(), settlementType);
+        moneyAccounts.check(cmd.moneyAccountId(), "SUPPLIER_REFUND".equals(settlementType));
 
         List<PurchaseReturnLineItem> lines = lineRepository.findByPurchaseReturnOrderIdOrderByCreatedAtAsc(rtv.getId());
         List<PurchaseReturnSettlement> existing = settlementRepository.findByPurchaseReturnOrderIdOrderBySettledAtAsc(rtv.getId());
@@ -679,7 +725,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         if (remainingDebit.compareTo(BigDecimal.ZERO) <= 0) {
             throw new BusinessRuleException("Supplier debit balance is already fully settled");
         }
-        BigDecimal amount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
+        BigDecimal amount = cmd.amount().setScale(Money.SCALE, Money.ROUNDING);
         if (amount.compareTo(remainingDebit) > 0) {
             throw new BusinessRuleException("Settlement amount (" + amount + ") exceeds remaining supplier debit balance (" + remainingDebit + ")");
         }
@@ -725,6 +771,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             pop.setPaidAt(settlement.getSettledAt());
             pop.setNotes(cmd.notes());
             poPaymentRepository.saveAndFlush(pop);
+            ledger.paymentRecorded(PurchaseOrderService.ledgerOrder(linkedPo), PurchaseOrderService.ledgerPayment(pop),
+                    businessDates.toDate(pop.getPaidAt()));
 
             syncPurchaseOrderPaymentStatus(linkedPo);
 
@@ -784,7 +832,11 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 "SUPPLIER_CREDIT_NOTE".equals(settlementType) ? amount : null,
                 cmd.notes()
         );
+        settlement.setMoneyAccountId(cmd.moneyAccountId());
         settlementRepository.saveAndFlush(settlement);
+        if ("SUPPLIER_REFUND".equals(settlementType)) {
+            ledger.refundReceived(ledgerReturn(rtv), settlement.getId(), amount, cmd.moneyAccountId(), businessDates.toDate(settlement.getSettledAt()));
+        }
 
         List<PurchaseReturnSettlement> updatedSettlements = new ArrayList<>(existing);
         updatedSettlements.add(settlement);
@@ -818,6 +870,9 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         if (preSettlement.isVoided()) {
             throw new ConflictException("Settlement is already voided");
         }
+
+        UUID returnedThrough = cmd != null ? cmd.moneyAccountId() : null;
+        moneyAccounts.checkVoid(preSettlement.getMoneyAccountId(), returnedThrough, "SUPPLIER_REFUND".equals(preSettlement.getSettlementType()));
 
         // Lock in order: PurchaseOrder -> PurchaseOrderPayment -> PurchaseReturnOrder -> PurchaseReturnSettlement
         // to match PurchaseOrderService.voidPayment and avoid lock cycles.
@@ -868,6 +923,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 popToVoid.setVoidReason(reason);
                 poPaymentRepository.saveAndFlush(popToVoid);
                 if (poToSync != null) {
+                    ledger.paymentVoided(PurchaseOrderService.ledgerOrder(poToSync), PurchaseOrderService.ledgerPayment(popToVoid), null,
+                            businessDates.toDate(now));
                     syncPurchaseOrderPaymentStatus(poToSync);
                 }
             }
@@ -877,6 +934,10 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         settlement.setVoidedAt(now);
         settlement.setVoidReason(reason);
         settlementRepository.saveAndFlush(settlement);
+        if ("SUPPLIER_REFUND".equals(settlement.getSettlementType())) {
+            ledger.refundVoided(ledgerReturn(rtv), settlement.getId(), Money.round(settlement.getAmount()), settlement.getMoneyAccountId(),
+                    returnedThrough, businessDates.toDate(now));
+        }
 
         if (PurchaseReturnOrder.Status.COMPLETE.name().equals(rtv.getStatus())) {
             rtv.setStatus(PurchaseReturnOrder.Status.IN_PROGRESS.name());
@@ -992,6 +1053,10 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         UUID poLineId = cmd.purchaseOrderLineItemId();
         if (unitDebit == null) {
             unitDebit = resolveDefaultUnitDebitPrice(rtv, item, poLineId);
+            if (unitDebit == null) {
+                throw new ValidationException("unitDebitPrice is required because no purchase price is available "
+                        + "(enter 0 if no debit is due)");
+            }
         }
 
         BigDecimal expectedRepl = cmd.expectedReplacementQty();
@@ -1058,7 +1123,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 List<PurchaseOrderLineItem> poLines = poLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId());
                 var breakdown = OrderDiscountCalculator.compute(
                         poLines.stream()
-                                .map(l -> new OrderDiscountCalculator.LineInput<>(l.getId(), l.getQuantity(), l.getUnitPrice(), l.getDiscountPercent()))
+                                .map(l -> new OrderDiscountCalculator.LineInput<>(l.getId(), l.getQuantity(), l.getUnitPrice(), l.getDiscountPercent(),
+                                        l.getOrderDiscountPerUnit(), l.getOrderDiscountUnits()))
                                 .toList(),
                         po.getDiscountType(),
                         po.getDiscountValue()
@@ -1080,7 +1146,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 }
             }
         }
-        return BigDecimal.ZERO;
+        // A saved cost of zero means the goods were free. No cost at all means the user must enter the price.
+        return item.purchasePrice();
     }
 
     private PurchaseReturnOrder refreshCompletionStatus(
@@ -1094,7 +1161,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         if (allReplacementsDone && remainingDebit.compareTo(BigDecimal.ZERO) <= 0) {
             rtv.setStatus(PurchaseReturnOrder.Status.COMPLETE.name());
             if (rtv.getCompletionDate() == null) {
-                rtv.setCompletionDate(LocalDate.now());
+                rtv.setCompletionDate(businessDates.today());
             }
             return rtvRepository.saveAndFlush(rtv);
         }
@@ -1102,18 +1169,18 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
     }
 
     private BigDecimal computeRemainingDebit(List<PurchaseReturnLineItem> lines, List<PurchaseReturnSettlement> settlements) {
-        BigDecimal totalReturn = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
-        BigDecimal expectedReplVal = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal totalReturn = Money.ZERO;
+        BigDecimal expectedReplVal = Money.ZERO;
         for (PurchaseReturnLineItem l : lines) {
-            totalReturn = totalReturn.add(l.getQuantity().multiply(l.getUnitDebitPrice()).setScale(4, RoundingMode.HALF_UP));
-            expectedReplVal = expectedReplVal.add(l.getExpectedReplacementQty().multiply(l.getUnitDebitPrice()).setScale(4, RoundingMode.HALF_UP));
+            totalReturn = totalReturn.add(l.getQuantity().multiply(l.getUnitDebitPrice()).setScale(Money.SCALE, Money.ROUNDING));
+            expectedReplVal = expectedReplVal.add(l.getExpectedReplacementQty().multiply(l.getUnitDebitPrice()).setScale(Money.SCALE, Money.ROUNDING));
         }
-        BigDecimal expectedDebit = totalReturn.subtract(expectedReplVal).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal expectedDebit = totalReturn.subtract(expectedReplVal).max(BigDecimal.ZERO).setScale(Money.SCALE, Money.ROUNDING);
         BigDecimal settled = settlements.stream()
                 .filter(s -> !s.isVoided())
                 .map(PurchaseReturnSettlement::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(4, RoundingMode.HALF_UP);
+                .setScale(Money.SCALE, Money.ROUNDING);
         return HtmlDocumentBuilder.scaleMoney(expectedDebit.subtract(settled).max(BigDecimal.ZERO));
     }
 
@@ -1122,22 +1189,27 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         List<PurchaseOrderExtraLine> poExtras = poExtraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId());
         var bd = OrderDiscountCalculator.compute(
                 poLines.stream()
-                        .map(l -> new OrderDiscountCalculator.LineInput<>(l.getId(), l.getQuantity(), l.getUnitPrice(), l.getDiscountPercent()))
+                        .map(l -> new OrderDiscountCalculator.LineInput<>(l.getId(), l.getQuantity(), l.getUnitPrice(), l.getDiscountPercent(),
+                                        l.getOrderDiscountPerUnit(), l.getOrderDiscountUnits()))
                         .toList(),
                 po.getDiscountType(),
                 po.getDiscountValue()
         );
         BigDecimal extraTotal = poExtras.stream()
-                .map(ex -> ex.getQuantity().multiply(ex.getUnitPrice()).setScale(4, RoundingMode.HALF_UP))
+                .map(ex -> ex.getQuantity().multiply(ex.getUnitPrice()).setScale(Money.SCALE, Money.ROUNDING))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal total = bd.netMerchandiseTotal().add(extraTotal).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal total = bd.netMerchandiseTotal().add(extraTotal).setScale(Money.SCALE, Money.ROUNDING);
         BigDecimal settled = poPaymentRepository.findByPurchaseOrderIdOrderByPaidAtAsc(po.getId()).stream()
                 .filter(p -> !p.isVoided())
                 .map(PurchaseOrderPayment::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(4, RoundingMode.HALF_UP);
+                .setScale(Money.SCALE, Money.ROUNDING);
         po.setPaymentStatus(PaymentTermsUtils.computePaymentStatus(po.getStatus(), !poLines.isEmpty() || !poExtras.isEmpty(), total, settled));
         poRepository.saveAndFlush(po);
+    }
+
+    private static PurchasePostingPort.Return ledgerReturn(PurchaseReturnOrder rtv) {
+        return new PurchasePostingPort.Return(rtv.getId(), rtv.getReference(), rtv.getSupplierId());
     }
 
     private PurchaseReturnOrder requireRtv(UUID id) {
@@ -1174,11 +1246,11 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
     }
 
     private BigDecimal convertAmount(BigDecimal amount, String fromCurrency, String toCurrency) {
-        if (amount == null) return BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        if (amount == null) return Money.ZERO;
         if (fromCurrency == null || toCurrency == null || fromCurrency.equalsIgnoreCase(toCurrency)) {
-            return amount.setScale(4, RoundingMode.HALF_UP);
+            return amount.setScale(Money.SCALE, Money.ROUNDING);
         }
-        return currencyConversionPort.convert(amount, fromCurrency, toCurrency).setScale(4, RoundingMode.HALF_UP);
+        return currencyConversionPort.convert(amount, fromCurrency, toCurrency).setScale(Money.SCALE, Money.ROUNDING);
     }
 
     private PurchaseReturnOrderView toView(PurchaseReturnOrder rtv, boolean includeDetails) {
@@ -1214,18 +1286,18 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 ? preloadedSettlements.getOrDefault(rtv.getId(), List.of())
                 : settlementRepository.findByPurchaseReturnOrderIdOrderBySettledAtAsc(rtv.getId());
 
-        BigDecimal totalReturnValue = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
-        BigDecimal expectedReplacementValue = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal totalReturnValue = Money.ZERO;
+        BigDecimal expectedReplacementValue = Money.ZERO;
         for (PurchaseReturnLineItem l : lines) {
-            totalReturnValue = totalReturnValue.add(l.getQuantity().multiply(l.getUnitDebitPrice()).setScale(4, RoundingMode.HALF_UP));
-            expectedReplacementValue = expectedReplacementValue.add(l.getExpectedReplacementQty().multiply(l.getUnitDebitPrice()).setScale(4, RoundingMode.HALF_UP));
+            totalReturnValue = totalReturnValue.add(l.getQuantity().multiply(l.getUnitDebitPrice()).setScale(Money.SCALE, Money.ROUNDING));
+            expectedReplacementValue = expectedReplacementValue.add(l.getExpectedReplacementQty().multiply(l.getUnitDebitPrice()).setScale(Money.SCALE, Money.ROUNDING));
         }
-        BigDecimal expectedFinancialDebitTotal = totalReturnValue.subtract(expectedReplacementValue).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal expectedFinancialDebitTotal = totalReturnValue.subtract(expectedReplacementValue).max(BigDecimal.ZERO).setScale(Money.SCALE, Money.ROUNDING);
         BigDecimal settledFinancialTotal = settlements.stream()
                 .filter(s -> !s.isVoided())
                 .map(PurchaseReturnSettlement::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(4, RoundingMode.HALF_UP);
+                .setScale(Money.SCALE, Money.ROUNDING);
         BigDecimal remainingDebitBalance = HtmlDocumentBuilder.scaleMoney(expectedFinancialDebitTotal.subtract(settledFinancialTotal).max(BigDecimal.ZERO));
 
         String settlementStatus;
@@ -1240,14 +1312,14 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         BigDecimal origPoTotal = null;
         BigDecimal origPoPaid = null;
         BigDecimal origPoBalanceDue = null;
-        BigDecimal maxPoOffset = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal maxPoOffset = Money.ZERO;
         BigDecimal maxCreditNote = remainingDebitBalance;
         BigDecimal maxCashRefund = remainingDebitBalance;
 
         if (po != null && !po.getCurrency().equalsIgnoreCase(rtv.getCurrency())) {
-            maxPoOffset = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
-            maxCreditNote = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
-            maxCashRefund = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+            maxPoOffset = Money.ZERO;
+            maxCreditNote = Money.ZERO;
+            maxCashRefund = Money.ZERO;
         } else if (po != null) {
             List<PurchaseOrderLineItem> poLines = preloadedPoLines != null
                     ? preloadedPoLines.getOrDefault(po.getId(), List.of())
@@ -1257,15 +1329,16 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                     : poExtraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId());
             var poBd = OrderDiscountCalculator.compute(
                     poLines.stream()
-                            .map(l -> new OrderDiscountCalculator.LineInput<>(l.getId(), l.getQuantity(), l.getUnitPrice(), l.getDiscountPercent()))
+                            .map(l -> new OrderDiscountCalculator.LineInput<>(l.getId(), l.getQuantity(), l.getUnitPrice(), l.getDiscountPercent(),
+                                        l.getOrderDiscountPerUnit(), l.getOrderDiscountUnits()))
                             .toList(),
                     po.getDiscountType(),
                     po.getDiscountValue()
             );
             BigDecimal poExtrasTotal = poExtras.stream()
-                    .map(ex -> ex.getQuantity().multiply(ex.getUnitPrice()).setScale(4, RoundingMode.HALF_UP))
+                    .map(ex -> ex.getQuantity().multiply(ex.getUnitPrice()).setScale(Money.SCALE, Money.ROUNDING))
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
-            origPoTotal = poBd.netMerchandiseTotal().add(poExtrasTotal).setScale(4, RoundingMode.HALF_UP);
+            origPoTotal = poBd.netMerchandiseTotal().add(poExtrasTotal).setScale(Money.SCALE, Money.ROUNDING);
             List<PurchaseOrderPayment> poPayments = preloadedPoPayments != null
                     ? preloadedPoPayments.getOrDefault(po.getId(), List.of())
                     : poPaymentRepository.findByPurchaseOrderIdOrderByPaidAtAsc(po.getId());
@@ -1273,25 +1346,25 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                     .filter(p -> !p.isVoided() && !"RTV_OFFSET".equals(p.getPaymentMethod()))
                     .map(PurchaseOrderPayment::getAmount)
                     .reduce(BigDecimal.ZERO, BigDecimal::add)
-                    .setScale(4, RoundingMode.HALF_UP);
+                    .setScale(Money.SCALE, Money.ROUNDING);
             BigDecimal origPoDirectPaid = poPayments.stream()
                     .filter(p -> !p.isVoided()
                             && !"RTV_OFFSET".equals(p.getPaymentMethod())
                             && !"SUPPLIER_CREDIT_NOTE".equals(p.getPaymentMethod()))
                     .map(PurchaseOrderPayment::getAmount)
                     .reduce(BigDecimal.ZERO, BigDecimal::add)
-                    .setScale(4, RoundingMode.HALF_UP);
+                    .setScale(Money.SCALE, Money.ROUNDING);
             BigDecimal origRtvOffset = poPayments.stream()
                     .filter(p -> !p.isVoided() && "RTV_OFFSET".equals(p.getPaymentMethod()))
                     .map(PurchaseOrderPayment::getAmount)
                     .reduce(BigDecimal.ZERO, BigDecimal::add)
-                    .setScale(4, RoundingMode.HALF_UP);
-            origPoBalanceDue = origPoTotal.subtract(origPoPaid).subtract(origRtvOffset).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                    .setScale(Money.SCALE, Money.ROUNDING);
+            origPoBalanceDue = origPoTotal.subtract(origPoPaid).subtract(origRtvOffset).max(BigDecimal.ZERO).setScale(Money.SCALE, Money.ROUNDING);
 
             maxPoOffset = PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())
-                    ? BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP)
-                    : remainingDebitBalance.min(origPoBalanceDue).setScale(4, RoundingMode.HALF_UP);
-            maxCreditNote = remainingDebitBalance.subtract(origPoBalanceDue).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                    ? Money.ZERO
+                    : remainingDebitBalance.min(origPoBalanceDue).setScale(Money.SCALE, Money.ROUNDING);
+            maxCreditNote = remainingDebitBalance.subtract(origPoBalanceDue).max(BigDecimal.ZERO).setScale(Money.SCALE, Money.ROUNDING);
             List<PurchaseReturnSettlement> activeLinkedSettlements = preloadedActiveSettlementsByPo != null
                     ? preloadedActiveSettlementsByPo.getOrDefault(po.getId(), List.of())
                     : settlementRepository.findActiveByLinkedPurchaseOrderId(po.getId());
@@ -1300,7 +1373,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                     .map(s -> convertAmount(s.getAmount(), s.getCurrency(), po.getCurrency()))
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
             BigDecimal paidCap = origPoDirectPaid.subtract(priorCashRefunds).max(BigDecimal.ZERO);
-            maxCashRefund = maxCreditNote.min(paidCap).setScale(4, RoundingMode.HALF_UP);
+            maxCashRefund = maxCreditNote.min(paidCap).setScale(Money.SCALE, Money.ROUNDING);
         }
 
         List<PurchaseReturnLineView> lineViews = List.of();
@@ -1318,7 +1391,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             lineViews = lines.stream().map(l -> {
                 CatalogReadPort.PartSummary p = partsById.get(l.getPartId());
                 StockReadPort.StockItemSnapshot s = stockById.get(l.getStockItemId());
-                BigDecimal lineTotal = l.getQuantity().multiply(l.getUnitDebitPrice()).setScale(4, RoundingMode.HALF_UP);
+                BigDecimal lineTotal = l.getQuantity().multiply(l.getUnitDebitPrice()).setScale(Money.SCALE, Money.ROUNDING);
                 return new PurchaseReturnLineView(
                         l.getId(),
                         l.getPurchaseReturnOrderId(),

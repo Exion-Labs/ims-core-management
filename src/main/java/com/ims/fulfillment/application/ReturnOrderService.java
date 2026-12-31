@@ -1,5 +1,7 @@
 package com.ims.fulfillment.application;
 
+import com.ims.accounting.spi.MoneyAccountPort;
+import com.ims.accounting.spi.SalesPostingPort;
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditAction;
 import com.ims.common.audit.AuditRecorder;
@@ -9,6 +11,7 @@ import com.ims.common.audit.snapshot.FulfillmentSnapshots.RmaLineSnapshot;
 import com.ims.common.audit.snapshot.FulfillmentSnapshots.RmaSettlementSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
+import com.ims.common.time.BusinessDateService;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.fulfillment.domain.model.ReturnOrder;
@@ -30,6 +33,7 @@ import com.ims.partner.spi.CustomerProvisioningPort;
 import com.ims.partner.spi.PartnerReadPort;
 import com.ims.purchasing.spi.PurchaseReturnReadPort;
 import com.ims.shared.HtmlDocumentBuilder;
+import com.ims.shared.Money;
 import com.ims.shared.OrderDiscountCalculator;
 import com.ims.shared.PaymentTermsUtils;
 import com.ims.shared.exception.BusinessRuleException;
@@ -56,6 +60,7 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -116,6 +121,8 @@ public class ReturnOrderService {
             UUID replacementSalesOrderId,
             String replacementSalesOrderReference,
             BigDecimal replacementOrderTotal,
+            BigDecimal replacementOrderPaid,
+            BigDecimal replacementCreditApplied,
             String status,
             String resolutionType,
             String currency,
@@ -150,7 +157,7 @@ public class ReturnOrderService {
             @Size(max = 24) String resolutionType,
             @Size(min = 3, max = 3) String currency,
             @PositiveOrZero(message = "restockingFee must be >= 0")
-            @Digits(integer = 15, fraction = 4)
+            @Digits(integer = 15, fraction = 2)
             BigDecimal restockingFee,
             @Size(max = 500) String description,
             LocalDate targetDate,
@@ -160,7 +167,7 @@ public class ReturnOrderService {
     public record UpdateReturnOrderCommand(
             @Size(max = 24) String resolutionType,
             @PositiveOrZero(message = "restockingFee must be >= 0")
-            @Digits(integer = 15, fraction = 4)
+            @Digits(integer = 15, fraction = 2)
             BigDecimal restockingFee,
             @Size(max = 500) String description,
             LocalDate targetDate,
@@ -195,7 +202,10 @@ public class ReturnOrderService {
     public record ReceiveReturnLineCommand(
             UUID quarantineLocationId,
             @Size(max = 32) String outcome,
-            String notes
+            String notes,
+            @PositiveOrZero(message = "unitCost must be >= 0")
+            @Digits(integer = 13, fraction = 6)
+            BigDecimal unitCost
     ) {}
 
     public record CreateOrLinkReplacementOrderCommand(
@@ -210,11 +220,12 @@ public class ReturnOrderService {
             @NotBlank(message = "settlementType is required") @Size(max = 32) String settlementType,
             @NotNull(message = "amount is required")
             @Positive(message = "amount must be > 0")
-            @Digits(integer = 15, fraction = 4)
+            @Digits(integer = 15, fraction = 2)
             BigDecimal amount,
             @Size(max = 32) String paymentMethod,
             @Size(max = 128) String reference,
-            @Size(max = 500) String notes
+            @Size(max = 500) String notes,
+            UUID moneyAccountId
     ) {}
 
     private final ReturnOrderRepository returnOrderRepository;
@@ -234,7 +245,10 @@ public class ReturnOrderService {
     private final PurchaseReturnReadPort purchaseReturnReadPort;
     private final ReferenceSequenceService sequenceService;
     private final AuditRecorder auditRecorder;
+    private final BusinessDateService businessDates;
     private final OutboxWriter outboxWriter;
+    private final MoneyAccountPort moneyAccounts;
+    private final SalesPostingPort ledger;
 
     public ReturnOrderService(
             ReturnOrderRepository returnOrderRepository,
@@ -254,7 +268,10 @@ public class ReturnOrderService {
             PurchaseReturnReadPort purchaseReturnReadPort,
             ReferenceSequenceService sequenceService,
             AuditRecorder auditRecorder,
-            OutboxWriter outboxWriter
+            BusinessDateService businessDates,
+            OutboxWriter outboxWriter,
+            MoneyAccountPort moneyAccounts,
+            SalesPostingPort ledger
     ) {
         this.returnOrderRepository = returnOrderRepository;
         this.lineItemRepository = lineItemRepository;
@@ -273,7 +290,10 @@ public class ReturnOrderService {
         this.purchaseReturnReadPort = purchaseReturnReadPort;
         this.sequenceService = sequenceService;
         this.auditRecorder = auditRecorder;
+        this.businessDates = businessDates;
         this.outboxWriter = outboxWriter;
+        this.moneyAccounts = moneyAccounts;
+        this.ledger = ledger;
     }
 
     @Transactional(readOnly = true)
@@ -356,7 +376,7 @@ public class ReturnOrderService {
         ro.setStatus("PENDING");
         ro.setCurrency(currency);
         ro.setResolutionType(normalizeResolution(cmd.resolutionType()));
-        ro.setRestockingFee(cmd.restockingFee() != null ? cmd.restockingFee().setScale(4, RoundingMode.HALF_UP) : BigDecimal.ZERO);
+        ro.setRestockingFee(cmd.restockingFee() != null ? cmd.restockingFee().setScale(Money.SCALE, Money.ROUNDING) : BigDecimal.ZERO);
         ro.setDescription(cmd.description());
         ro.setTargetDate(cmd.targetDate());
         ro.setNotes(cmd.notes());
@@ -374,19 +394,33 @@ public class ReturnOrderService {
             throw new ConflictException("Cannot update a cancelled return order");
         }
         ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
-        if (cmd.resolutionType() != null) {
-            ro.setResolutionType(normalizeResolution(cmd.resolutionType()));
+        String resolutionType = cmd.resolutionType() != null ? normalizeResolution(cmd.resolutionType()) : ro.getResolutionType();
+        BigDecimal restockingFee = cmd.restockingFee() != null
+                ? cmd.restockingFee().setScale(Money.SCALE, Money.ROUNDING) : ro.getRestockingFee();
+        if (!resolutionType.equals(ro.getResolutionType()) || restockingFee.compareTo(ro.getRestockingFee()) != 0) {
+            assertCreditTermsEditable(ro);
         }
-        if (cmd.restockingFee() != null) {
-            ro.setRestockingFee(cmd.restockingFee().setScale(4, RoundingMode.HALF_UP));
-        }
+        ro.setResolutionType(resolutionType);
+        ro.setRestockingFee(restockingFee);
         if (cmd.description() != null) ro.setDescription(cmd.description());
         if (cmd.targetDate() != null) ro.setTargetDate(cmd.targetDate());
         if (cmd.notes() != null) ro.setNotes(cmd.notes());
         ReturnOrder saved = returnOrderRepository.saveAndFlush(ro);
+        refreshExchangeCredit(ro);
         ReturnOrderView view = toView(saved, true);
         auditRecorder.record(FulfillmentAuditEntry.editRma(before, toRmaSnapshot(view)));
         return view;
+    }
+
+    private void assertCreditTermsEditable(ReturnOrder ro) {
+        if ("COMPLETE".equals(ro.getStatus())) {
+            throw new ConflictException("Cannot change the restocking fee or resolution after the return is complete");
+        }
+        boolean settled = settlementRepository.findByReturnOrderIdOrderBySettledAtAsc(ro.getId()).stream()
+                .anyMatch(ReturnOrderService::isManualSettlement);
+        if (settled) {
+            throw new ConflictException("Cannot change the restocking fee or resolution while the return has an active settlement; void it first");
+        }
     }
 
     @Transactional
@@ -444,7 +478,11 @@ public class ReturnOrderService {
         } else if (matchedSoLine != null) {
             unitCredit = computeEffectiveUnitPriceFromSoLine(matchedSoLine, ro.getCurrency());
         } else {
-            unitCredit = BigDecimal.ZERO.setScale(6, RoundingMode.HALF_UP);
+            unitCredit = null;
+        }
+        if (unitCredit == null) {
+            throw new ValidationException("unitCreditPrice is required because no sales order price is available "
+                    + "(enter 0 if no credit is due)");
         }
 
         ReturnOrderLineItem line = new ReturnOrderLineItem();
@@ -503,6 +541,28 @@ public class ReturnOrderService {
         return view;
     }
 
+    /** Enters the credit price of a line that was saved at zero because the price was missing, even after receipt. */
+    @Transactional
+    public ReturnOrderView enterMissingLinePrice(UUID returnOrderId, UUID lineId, BigDecimal unitCreditPrice, String reason) {
+        ReturnOrder ro = requireReturnOrderForUpdate(returnOrderId);
+        ReturnOrderLineItem line = lineItemRepository.findById(lineId)
+                .filter(l -> l.getReturnOrderId().equals(ro.getId()))
+                .orElseThrow(() -> new ResourceNotFoundException("Return order line not found"));
+        if ("CANCELLED".equals(ro.getStatus()) || line.getUnitCreditPrice().signum() != 0) {
+            throw new ConflictException("A price has already been entered, or the return is cancelled");
+        }
+        ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
+        line.setUnitCreditPrice(unitCreditPrice);
+        line.setPriceOverridden(true);
+        line.setCreditAmount(null);
+        lineItemRepository.saveAndFlush(line);
+        refreshExchangeCredit(ro);
+        ReturnOrderView view = toView(ro, true);
+        auditRecorder.record(FulfillmentAuditEntry.rmaAction(
+                AuditAction.ENTER_MISSING_PRICE, before, toRmaSnapshot(view), reason, Map.of("lineId", lineId.toString())));
+        return view;
+    }
+
     @Transactional
     public ReturnOrderView deleteLineItem(UUID returnOrderId, UUID lineId) {
         ReturnOrder ro = requireReturnOrderForUpdate(returnOrderId);
@@ -535,7 +595,8 @@ public class ReturnOrderService {
         if (!"PENDING".equals(line.getOutcome())) {
             throw new ConflictException("Return line has already been dispositioned (" + line.getOutcome() + ")");
         }
-        ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
+        ReturnOrderView current = toView(ro, true);
+        ReturnOrderSnapshot before = toRmaSnapshot(current);
 
         String outcome = cmd.outcome() != null ? cmd.outcome().trim().toUpperCase(Locale.ROOT) : "QUARANTINED";
         String targetStatus = switch (outcome) {
@@ -545,6 +606,12 @@ public class ReturnOrderService {
             default -> "QUARANTINED";
         };
         String trackingNote = "RMA " + ro.getReference() + " (" + outcome + ")" + (cmd.notes() != null ? ": " + cmd.notes() : "");
+
+        boolean soldOnOrder = line.getStockItemId() != null || line.getSalesOrderLineItemId() != null;
+        if (soldOnOrder && cmd.unitCost() != null) {
+            throw new BusinessRuleException("The cost of goods sold on an order comes from the original shipment; "
+                    + "use Correct cost on the stock item if that cost is wrong");
+        }
 
         if (line.getStockItemId() != null) {
             StockReadPort.StockItemSnapshot returned = stockOperationsPort.returnStockItemFromCustomer(
@@ -567,7 +634,7 @@ public class ReturnOrderService {
                     null,
                     targetStatus,
                     null,
-                    null,
+                    soldOnOrder ? originalUnitCost(line) : cmd.unitCost(),
                     ro.getCurrency(),
                     null,
                     false,
@@ -577,26 +644,116 @@ public class ReturnOrderService {
             line.setStockItemId(created.id());
         }
 
+        BigDecimal credit = "REJECTED".equals(outcome) ? Money.ZERO : current.lines().stream()
+                .filter(l -> l.id().equals(line.getId())).findFirst().orElseThrow().lineCreditTotal();
+        line.setCreditAmount(credit);
         line.setReceivedLocationId(cmd.quarantineLocationId());
         line.setOutcome(outcome);
         if (cmd.notes() != null) line.setNotes(cmd.notes());
         lineItemRepository.saveAndFlush(line);
+        UUID soldOnOrderId = line.getSalesOrderLineItemId() == null ? ro.getSalesOrderId()
+                : salesOrderLineRepository.findById(line.getSalesOrderLineItemId()).orElseThrow().getSalesOrderId();
+        if (soldOnOrderId != null) {
+            salesOrderService.assertCreditsWithinDelivered(soldOnOrderId);
+        }
 
         List<ReturnOrderLineItem> allLines = lineItemRepository.findByReturnOrderIdOrderByCreatedAtAsc(ro.getId());
         boolean allProcessed = !allLines.isEmpty() && allLines.stream().noneMatch(l -> "PENDING".equals(l.getOutcome()));
         if (allProcessed) {
             ro.setStatus("COMPLETE");
-            ro.setCompletionDate(LocalDate.now());
+            ro.setCompletionDate(businessDates.today());
         } else {
             ro.setStatus("IN_PROGRESS");
         }
         ReturnOrder saved = returnOrderRepository.saveAndFlush(ro);
+        ledger.returnReceived(ledgerReturn(ro), line.getId(), line.getPartId(), businessDates.today(), credit,
+                Money.round(stockReadPort.requireStockItemSnapshot(line.getStockItemId()).bookValue()));
+        refreshExchangeCredit(ro);
         ReturnOrderView view = toView(saved, true);
+        recordRestockingFee(ro, view);
         auditRecorder.record(FulfillmentAuditEntry.rmaAction(
                 AuditAction.RECEIVE, before, toRmaSnapshot(view), null,
                 Map.of("outcome", line.getOutcome(), "lineId", line.getId().toString())
         ));
         return view;
+    }
+
+    /**
+     * Records the credit and the fee of goods returned to an earlier version, and applies exchange credit that was left
+     * on the return. Called when the books start.
+     */
+    @Transactional
+    public void recordMissingAmounts() {
+        for (UUID id : returnOrderRepository.findWithMissingAmounts()) {
+            ReturnOrder ro = requireReturnOrderForUpdate(id);
+            ReturnOrderView view = toView(ro, true);
+            List<ReturnOrderLineItem> lines = lineItemRepository.findByReturnOrderIdOrderByCreatedAtAsc(id);
+            for (ReturnOrderLineItem line : lines) {
+                if (!"PENDING".equals(line.getOutcome()) && line.getCreditAmount() == null) {
+                    line.setCreditAmount(view.lines().stream().filter(l -> l.id().equals(line.getId())).findFirst().orElseThrow()
+                            .lineCreditTotal());
+                }
+            }
+            lineItemRepository.saveAllAndFlush(lines);
+            if (ro.getRecognizedFee() == null) {
+                recordRestockingFee(ro, view);
+            }
+        }
+        returnOrderRepository.findReplacementOrderIds().forEach(salesOrderService::refreshExchangeCredit);
+    }
+
+    /** The fee is income once the return is complete or has a settlement. It is taken back if that no longer applies. */
+    private void recordRestockingFee(ReturnOrder ro, ReturnOrderView view) {
+        boolean due = "COMPLETE".equals(ro.getStatus()) || view.settlements().stream()
+                .anyMatch(s -> !s.voided() && !ReturnOrderSettlement.REPLACEMENT_ORDER_CREDIT.equals(s.settlementType()));
+        BigDecimal fee = due ? view.restockingFee().min(view.creditSubtotal()) : Money.ZERO;
+        BigDecimal change = ro.getRecognizedFee() != null ? fee.subtract(ro.getRecognizedFee()) : Money.ZERO;
+        ro.setRecognizedFee(fee);
+        returnOrderRepository.saveAndFlush(ro);
+        if (change.signum() != 0) {
+            ledger.restockingFeeChanged(ledgerReturn(ro), businessDates.today(), change);
+        }
+    }
+
+    private static SalesPostingPort.Return ledgerReturn(ReturnOrder ro) {
+        return new SalesPostingPort.Return(ro.getId(), ro.getReference(), ro.getCustomerId());
+    }
+
+    /** The amount is what the customer pays, so a refund is negative. */
+    private static SalesPostingPort.Settlement ledgerSettlement(ReturnOrderSettlement settlement) {
+        BigDecimal amount = Money.round(settlement.getAmount());
+        return new SalesPostingPort.Settlement(settlement.getId(),
+                "CUSTOMER_REFUND".equals(settlement.getSettlementType()) ? amount.negate() : amount, settlement.getMoneyAccountId());
+    }
+
+    private static boolean movesMoney(String settlementType) {
+        return "CUSTOMER_REFUND".equals(settlementType) || "CUSTOMER_PAYMENT".equals(settlementType);
+    }
+
+    /**
+     * The cost of the lots shipped for the order line. The result is null (unknown) when any of those costs is unknown,
+     * or when the lots had different costs and the serial number does not show which one came back.
+     */
+    private BigDecimal originalUnitCost(ReturnOrderLineItem line) {
+        List<UUID> shippedIds = allocationRepository.findByLineItemIdOrderByCreatedAtAsc(line.getSalesOrderLineItemId()).stream()
+                .filter(SalesOrderAllocation::isShipped)
+                .map(SalesOrderAllocation::getStockItemId)
+                .distinct()
+                .toList();
+        Collection<StockReadPort.StockItemSnapshot> lots = stockReadPort.getStockItemSnapshots(shippedIds).values();
+        if (line.getSerialNumber() != null) {
+            Optional<StockReadPort.StockItemSnapshot> sameSerial = lots.stream()
+                    .filter(l -> line.getSerialNumber().equalsIgnoreCase(l.serialNumber()))
+                    .findFirst();
+            if (sameSerial.isPresent()) {
+                return sameSerial.get().purchasePrice();
+            }
+        }
+        if (lots.isEmpty() || lots.stream().anyMatch(l -> l.purchasePrice() == null)) {
+            return null;
+        }
+        BigDecimal cost = lots.iterator().next().purchasePrice();
+        return lots.stream().allMatch(l -> l.purchasePrice().compareTo(cost) == 0) ? cost : null;
     }
 
     @Transactional
@@ -611,6 +768,9 @@ public class ReturnOrderService {
         ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
 
         UUID replacementSoId;
+        if (cmd != null && cmd.existingSalesOrderId() != null && cmd.existingSalesOrderId().equals(ro.getSalesOrderId())) {
+            throw new BusinessRuleException("The original sales order cannot be its own replacement");
+        }
         if (cmd != null && cmd.existingSalesOrderId() != null) {
             SalesOrder existing = salesOrderRepository.findById(cmd.existingSalesOrderId())
                     .orElseThrow(() -> new ResourceNotFoundException("Sales order not found: " + cmd.existingSalesOrderId()));
@@ -656,6 +816,7 @@ public class ReturnOrderService {
             ro.setResolutionType(ReturnOrder.ResolutionType.EXCHANGE.name());
         }
         ReturnOrder saved = returnOrderRepository.saveAndFlush(ro);
+        refreshExchangeCredit(ro);
         ReturnOrderView view = toView(saved, true);
         auditRecorder.record(FulfillmentAuditEntry.rmaAction(
                 AuditAction.LINK_REPLACEMENT, before, toRmaSnapshot(view), null,
@@ -677,6 +838,7 @@ public class ReturnOrderService {
             throw new ValidationException("settlementType must be CUSTOMER_REFUND, CUSTOMER_PAYMENT, STORE_CREDIT, or INVOICE_BALANCE_OFFSET");
         }
         String method = normalizePaymentMethod(cmd.paymentMethod(), settlementType);
+        moneyAccounts.check(cmd.moneyAccountId(), movesMoney(settlementType));
         if ("STORE_CREDIT".equals(settlementType) && customerProvisioningPort.isWalkInCustomer(ro.getCustomerId())) {
             throw new BusinessRuleException("WALK_IN_STORE_CREDIT",
                     "Store credit cannot be kept for a walk-in guest because the record is shared. Refund the guest instead.");
@@ -702,7 +864,7 @@ public class ReturnOrderService {
 
         ReturnOrderView current = toView(ro, true);
         BigDecimal remaining = current.remainingBalance();
-        BigDecimal amount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
+        BigDecimal amount = cmd.amount().setScale(Money.SCALE, Money.ROUNDING);
 
         if ("CUSTOMER_PAYMENT".equals(settlementType)) {
             if (remaining.compareTo(BigDecimal.ZERO) <= 0) {
@@ -743,10 +905,14 @@ public class ReturnOrderService {
             sop.setPaidAt(settlement.getSettledAt());
             sop.setNotes(cmd.notes());
             salesOrderPaymentRepository.saveAndFlush(sop);
+            ledger.paymentRecorded(SalesOrderService.ledgerOrder(linkedSo), SalesOrderService.ledgerPayment(sop),
+                    businessDates.toDate(sop.getPaidAt()));
 
             syncSalesOrderPaymentStatus(linkedSo);
+            refreshExchangeCredit(ro);
 
             ReturnOrderView view = toView(ro, true);
+            recordRestockingFee(ro, view);
             auditRecorder.record(FulfillmentAuditEntry.rmaAction(
                     AuditAction.RECORD_SETTLEMENT, before, toRmaSnapshot(view), null,
                     Map.of("type", settlementType, "amount", amount.toPlainString(), "salesOrderId", linkedSo.getId().toString())
@@ -781,9 +947,15 @@ public class ReturnOrderService {
                 "STORE_CREDIT".equals(settlementType) ? amount : null,
                 cmd.notes()
         );
+        settlement.setMoneyAccountId(cmd.moneyAccountId());
         settlementRepository.saveAndFlush(settlement);
+        if (movesMoney(settlementType)) {
+            ledger.returnSettled(ledgerReturn(ro), ledgerSettlement(settlement), businessDates.toDate(settlement.getSettledAt()));
+        }
+        refreshExchangeCredit(ro);
 
         ReturnOrderView view = toView(ro, true);
+        recordRestockingFee(ro, view);
         auditRecorder.record(FulfillmentAuditEntry.rmaAction(
                 AuditAction.RECORD_SETTLEMENT, before, toRmaSnapshot(view), null,
                 Map.of("type", settlementType, "amount", amount.toPlainString())
@@ -805,6 +977,12 @@ public class ReturnOrderService {
         if (preCheck.isVoided()) {
             throw new ConflictException("Settlement is already voided");
         }
+        if (ReturnOrderSettlement.REPLACEMENT_ORDER_CREDIT.equals(preCheck.getSettlementType())) {
+            throw new BusinessRuleException("The credit of an exchange is applied automatically; change the return or the replacement order instead");
+        }
+
+        UUID returnedThrough = cmd != null ? cmd.moneyAccountId() : null;
+        moneyAccounts.checkVoid(preCheck.getMoneyAccountId(), returnedThrough, movesMoney(preCheck.getSettlementType()));
 
         // Lock linked SalesOrder before ReturnOrderSettlement to match SalesOrderService.voidPayment lock order
         SalesOrder linkedSo = null;
@@ -847,6 +1025,8 @@ public class ReturnOrderService {
                         sop.setVoidReason(reason);
                         salesOrderPaymentRepository.saveAndFlush(sop);
                         if (soToSync != null) {
+                            ledger.paymentVoided(SalesOrderService.ledgerOrder(soToSync), SalesOrderService.ledgerPayment(sop), null,
+                                    businessDates.toDate(now));
                             syncSalesOrderPaymentStatus(soToSync);
                         }
                     });
@@ -856,8 +1036,13 @@ public class ReturnOrderService {
         settlement.setVoidedAt(now);
         settlement.setVoidReason(reason);
         settlementRepository.saveAndFlush(settlement);
+        if (movesMoney(settlement.getSettlementType())) {
+            ledger.returnSettlementVoided(ledgerReturn(ro), ledgerSettlement(settlement), returnedThrough, businessDates.toDate(now));
+        }
+        refreshExchangeCredit(ro);
 
         ReturnOrderView view = toView(ro, true);
+        recordRestockingFee(ro, view);
         auditRecorder.record(FulfillmentAuditEntry.rmaAction(
                 AuditAction.VOID_SETTLEMENT, before, toRmaSnapshot(view), reason,
                 Map.of("settlementId", settlement.getId().toString(), "amount", settlement.getAmount().toPlainString())
@@ -923,10 +1108,12 @@ public class ReturnOrderService {
         String totalsHtml = """
                 <div>Return Credit Total: <strong>%s %s</strong></div>
                 <div>Replacement Order Total: %s %s</div>
+                <div>Paid on Replacement Order: %s %s</div>
                 <div style="font-size:16px;margin-top:6px">Remaining Balance: <strong>%s %s</strong> (%s)</div>
                 """.formatted(
                 HtmlDocumentBuilder.formatMoney(ro.returnCreditTotal()), escCurrency,
                 HtmlDocumentBuilder.formatMoney(ro.replacementOrderTotal()), escCurrency,
+                HtmlDocumentBuilder.formatMoney(ro.replacementOrderPaid()), escCurrency,
                 HtmlDocumentBuilder.formatMoney(ro.remainingBalance()), escCurrency, HtmlDocumentBuilder.escape(ro.settlementStatus())
         );
         return HtmlDocumentBuilder.renderDocument(new HtmlDocumentBuilder.DocumentSpec(
@@ -998,11 +1185,12 @@ public class ReturnOrderService {
 
     private BigDecimal computeEffectiveUnitPriceFromSoLine(SalesOrderLineItem soLine, String targetCurrency) {
         SalesOrder so = salesOrderRepository.findById(soLine.getSalesOrderId()).orElse(null);
-        if (so == null) return BigDecimal.ZERO.setScale(6, RoundingMode.HALF_UP);
+        if (so == null) return null;
         List<SalesOrderLineItem> soLines = salesOrderLineRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
         var breakdown = computeSalesOrderBreakdown(so, soLines);
         var lb = breakdown.linesByKey().get(soLine.getId());
-        BigDecimal unit = lb != null && lb.effectiveUnitPrice() != null ? lb.effectiveUnitPrice() : BigDecimal.ZERO;
+        BigDecimal unit = lb != null ? lb.effectiveUnitPrice() : null;
+        if (unit == null) return null;
         if (!so.getCurrency().equalsIgnoreCase(targetCurrency)) {
             return currencyConversionPort.convert(unit, so.getCurrency(), targetCurrency).setScale(6, RoundingMode.HALF_UP);
         }
@@ -1017,7 +1205,8 @@ public class ReturnOrderService {
                     && !line.getSalePriceCurrency().equalsIgnoreCase(so.getCurrency())) {
                 normalizedPrice = currencyConversionPort.convert(normalizedPrice, line.getSalePriceCurrency(), so.getCurrency());
             }
-            return new OrderDiscountCalculator.LineInput<>(line.getId(), line.getQuantity(), normalizedPrice, line.getDiscountPercent());
+            return new OrderDiscountCalculator.LineInput<>(line.getId(), line.getQuantity(), normalizedPrice,
+                    line.getDiscountPercent(), line.getOrderDiscountPerUnit(), line.getOrderDiscountUnits());
         }).toList();
         return OrderDiscountCalculator.compute(inputs, so.getDiscountType(), so.getDiscountValue());
     }
@@ -1027,9 +1216,24 @@ public class ReturnOrderService {
                 .orElseThrow(() -> new ResourceNotFoundException("Return order not found"));
     }
 
+    /** Locks the replacement order too, because a change to the return can change the credit applied to it. */
     private ReturnOrder requireReturnOrderForUpdate(UUID id) {
-        return returnOrderRepository.findByIdForUpdate(id)
+        ReturnOrder ro = returnOrderRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Return order not found"));
+        if (ro.getReplacementSalesOrderId() != null) {
+            salesOrderRepository.findByIdForUpdate(ro.getReplacementSalesOrderId());
+        }
+        return ro;
+    }
+
+    private void refreshExchangeCredit(ReturnOrder ro) {
+        if (ro.getReplacementSalesOrderId() != null) {
+            salesOrderService.refreshExchangeCredit(ro.getReplacementSalesOrderId());
+        }
+    }
+
+    private static boolean isManualSettlement(ReturnOrderSettlement s) {
+        return !s.isVoided() && !ReturnOrderSettlement.REPLACEMENT_ORDER_CREDIT.equals(s.getSettlementType());
     }
 
     private String normalizeResolution(String raw) {
@@ -1051,12 +1255,12 @@ public class ReturnOrderService {
 
     private void syncSalesOrderPaymentStatus(SalesOrder so) {
         List<SalesOrderLineItem> soLines = salesOrderLineRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
-        BigDecimal total = computeSalesOrderBreakdown(so, soLines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+        BigDecimal total = computeSalesOrderBreakdown(so, soLines).netMerchandiseTotal().setScale(Money.SCALE, Money.ROUNDING);
         BigDecimal settled = salesOrderPaymentRepository.findBySalesOrderIdOrderByPaidAtAsc(so.getId()).stream()
                 .filter(p -> !p.isVoided())
                 .map(SalesOrderPayment::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(4, RoundingMode.HALF_UP);
+                .setScale(Money.SCALE, Money.ROUNDING);
         so.setPaymentStatus(PaymentTermsUtils.computePaymentStatus(so.getStatus(), !soLines.isEmpty(), total, settled));
         salesOrderRepository.saveAndFlush(so);
     }
@@ -1119,12 +1323,14 @@ public class ReturnOrderService {
             }
         }
 
-        BigDecimal creditSubtotal = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal creditSubtotal = Money.ZERO;
         Map<UUID, BigDecimal> lineTotals = new HashMap<>();
         for (ReturnOrderLineItem l : lines) {
             BigDecimal lineTotal;
             if ("REJECTED".equals(l.getOutcome())) {
-                lineTotal = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+                lineTotal = Money.ZERO;
+            } else if (l.getCreditAmount() != null) {
+                lineTotal = l.getCreditAmount();
             } else if (!l.isPriceOverridden() && l.getSalesOrderLineItemId() != null) {
                 SalesOrderLineItem sol = soLinesById.get(l.getSalesOrderLineItemId());
                 SalesOrder so = sol != null ? sosById.get(sol.getSalesOrderId()) : null;
@@ -1133,48 +1339,60 @@ public class ReturnOrderService {
                 if (sol != null && so != null && lb != null
                         && l.getQuantity().compareTo(sol.getQuantity()) == 0
                         && so.getCurrency().equalsIgnoreCase(ro.getCurrency())) {
-                    lineTotal = lb.effectiveLineTotal().setScale(4, RoundingMode.HALF_UP);
+                    lineTotal = lb.effectiveLineTotal().setScale(Money.SCALE, Money.ROUNDING);
                 } else {
-                    lineTotal = l.getQuantity().multiply(l.getUnitCreditPrice()).setScale(4, RoundingMode.HALF_UP);
+                    lineTotal = l.getQuantity().multiply(l.getUnitCreditPrice()).setScale(Money.SCALE, Money.ROUNDING);
                 }
             } else {
-                lineTotal = l.getQuantity().multiply(l.getUnitCreditPrice()).setScale(4, RoundingMode.HALF_UP);
+                lineTotal = l.getQuantity().multiply(l.getUnitCreditPrice()).setScale(Money.SCALE, Money.ROUNDING);
             }
             lineTotals.put(l.getId(), lineTotal);
             creditSubtotal = creditSubtotal.add(lineTotal);
         }
 
-        BigDecimal restockingFee = (ro.getRestockingFee() != null ? ro.getRestockingFee() : BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
-        BigDecimal returnCreditTotal = creditSubtotal.subtract(restockingFee).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal restockingFee = (ro.getRestockingFee() != null ? ro.getRestockingFee() : BigDecimal.ZERO).setScale(Money.SCALE, Money.ROUNDING);
+        BigDecimal returnCreditTotal = creditSubtotal.subtract(restockingFee).max(BigDecimal.ZERO).setScale(Money.SCALE, Money.ROUNDING);
 
-        BigDecimal replacementOrderTotal = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal replacementOrderTotal = Money.ZERO;
         if (replSo != null && !"CANCELLED".equals(replSo.getStatus())) {
             List<SalesOrderLineItem> replLines = salesOrderLineRepository.findBySalesOrderIdOrderByCreatedAtAsc(replSo.getId());
             BigDecimal replInSoCurrency = computeSalesOrderBreakdown(replSo, replLines).netMerchandiseTotal();
             replacementOrderTotal = replSo.getCurrency().equalsIgnoreCase(ro.getCurrency())
-                    ? replInSoCurrency.setScale(4, RoundingMode.HALF_UP)
-                    : currencyConversionPort.convert(replInSoCurrency, replSo.getCurrency(), ro.getCurrency()).setScale(4, RoundingMode.HALF_UP);
+                    ? replInSoCurrency.setScale(Money.SCALE, Money.ROUNDING)
+                    : currencyConversionPort.convert(replInSoCurrency, replSo.getCurrency(), ro.getCurrency()).setScale(Money.SCALE, Money.ROUNDING);
         }
 
-        BigDecimal netDelta = replacementOrderTotal.subtract(returnCreditTotal).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal replacementCreditApplied = Money.round(settlements.stream()
+                .filter(s -> !s.isVoided() && ReturnOrderSettlement.REPLACEMENT_ORDER_CREDIT.equals(s.getSettlementType()))
+                .map(ReturnOrderSettlement::getAmount)
+                .reduce(Money.ZERO, BigDecimal::add));
+        BigDecimal replacementOrderPaid = replSo == null ? Money.ZERO
+                : Money.round(salesOrderPaymentRepository.findBySalesOrderIdOrderByPaidAtAsc(replSo.getId()).stream()
+                .filter(p -> !p.isVoided())
+                .map(SalesOrderPayment::getAmount)
+                .reduce(Money.ZERO, BigDecimal::add)
+                .subtract(replacementCreditApplied));
+
+        BigDecimal netDelta = replacementOrderTotal.subtract(returnCreditTotal).setScale(Money.SCALE, Money.ROUNDING);
         BigDecimal collectedTopUp = settlements.stream()
                 .filter(s -> !s.isVoided() && "CUSTOMER_PAYMENT".equals(s.getSettlementType()))
                 .map(ReturnOrderSettlement::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(4, RoundingMode.HALF_UP);
+                .setScale(Money.SCALE, Money.ROUNDING);
         BigDecimal refundedOrCredited = settlements.stream()
                 .filter(s -> !s.isVoided() && ("CUSTOMER_REFUND".equals(s.getSettlementType())
                         || "STORE_CREDIT".equals(s.getSettlementType())
                         || "INVOICE_BALANCE_OFFSET".equals(s.getSettlementType())))
                 .map(ReturnOrderSettlement::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(4, RoundingMode.HALF_UP);
-        BigDecimal remainingBalance = HtmlDocumentBuilder.scaleMoney(netDelta.subtract(collectedTopUp).add(refundedOrCredited));
+                .setScale(Money.SCALE, Money.ROUNDING);
+        BigDecimal remainingBalance = HtmlDocumentBuilder.scaleMoney(
+                netDelta.subtract(replacementOrderPaid).subtract(collectedTopUp).add(refundedOrCredited));
 
         String settlementStatus;
         if (remainingBalance.compareTo(BigDecimal.ZERO) == 0) {
             settlementStatus = "SETTLED";
-        } else if (collectedTopUp.compareTo(BigDecimal.ZERO) > 0 || refundedOrCredited.compareTo(BigDecimal.ZERO) > 0) {
+        } else if (collectedTopUp.compareTo(BigDecimal.ZERO) > 0 || replacementOrderPaid.signum() > 0 || refundedOrCredited.compareTo(BigDecimal.ZERO) > 0) {
             settlementStatus = "PARTIALLY_SETTLED";
         } else {
             settlementStatus = "UNSETTLED";
@@ -1183,38 +1401,38 @@ public class ReturnOrderService {
         BigDecimal origSoTotal = null;
         BigDecimal origSoPaid = null;
         BigDecimal origSoBalanceDue = null;
-        BigDecimal maxInvoiceOffset = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal maxInvoiceOffset = Money.ZERO;
         BigDecimal maxRefundOrCredit = remainingBalance.compareTo(BigDecimal.ZERO) < 0
-                ? remainingBalance.abs().setScale(4, RoundingMode.HALF_UP)
-                : BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+                ? remainingBalance.abs().setScale(Money.SCALE, Money.ROUNDING)
+                : Money.ZERO;
         BigDecimal customerOpenArBase = null;
 
         if (origSo != null && origSo.getCurrency().equalsIgnoreCase(ro.getCurrency())) {
             List<SalesOrderLineItem> origLines = salesOrderLineRepository.findBySalesOrderIdOrderByCreatedAtAsc(origSo.getId());
-            origSoTotal = computeSalesOrderBreakdown(origSo, origLines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+            origSoTotal = computeSalesOrderBreakdown(origSo, origLines).netMerchandiseTotal().setScale(Money.SCALE, Money.ROUNDING);
             List<SalesOrderPayment> origPayments = salesOrderPaymentRepository.findBySalesOrderIdOrderByPaidAtAsc(origSo.getId());
             origSoPaid = origPayments.stream()
                     .filter(p -> !p.isVoided() && !"RMA_OFFSET".equals(p.getPaymentMethod()))
                     .map(SalesOrderPayment::getAmount)
                     .reduce(BigDecimal.ZERO, BigDecimal::add)
-                    .setScale(4, RoundingMode.HALF_UP);
+                    .setScale(Money.SCALE, Money.ROUNDING);
             BigDecimal origRmaOffset = origPayments.stream()
                     .filter(p -> !p.isVoided() && "RMA_OFFSET".equals(p.getPaymentMethod()))
                     .map(SalesOrderPayment::getAmount)
                     .reduce(BigDecimal.ZERO, BigDecimal::add)
-                    .setScale(4, RoundingMode.HALF_UP);
-            origSoBalanceDue = origSoTotal.subtract(origSoPaid).subtract(origRmaOffset).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                    .setScale(Money.SCALE, Money.ROUNDING);
+            origSoBalanceDue = origSoTotal.subtract(origSoPaid).subtract(origRmaOffset).max(BigDecimal.ZERO).setScale(Money.SCALE, Money.ROUNDING);
 
             if (remainingBalance.compareTo(BigDecimal.ZERO) < 0) {
                 BigDecimal creditDue = remainingBalance.abs();
-                maxInvoiceOffset = creditDue.min(origSoBalanceDue).setScale(4, RoundingMode.HALF_UP);
+                maxInvoiceOffset = creditDue.min(origSoBalanceDue).setScale(Money.SCALE, Money.ROUNDING);
                 BigDecimal priorPayouts = settlementRepository.findActiveByLinkedSalesOrderId(origSo.getId()).stream()
                         .filter(s -> "CUSTOMER_REFUND".equals(s.getSettlementType()) || "STORE_CREDIT".equals(s.getSettlementType()))
                         .map(ReturnOrderSettlement::getAmount)
                         .reduce(BigDecimal.ZERO, BigDecimal::add);
                 BigDecimal afterOffset = creditDue.subtract(origSoBalanceDue).max(BigDecimal.ZERO);
                 BigDecimal paidCap = origSoPaid.subtract(priorPayouts).max(BigDecimal.ZERO);
-                maxRefundOrCredit = creditDue.min(afterOffset).min(paidCap).setScale(4, RoundingMode.HALF_UP);
+                maxRefundOrCredit = creditDue.min(afterOffset).min(paidCap).setScale(Money.SCALE, Money.ROUNDING);
             }
         }
         if (includeLines && ro.getCustomerId() != null) {
@@ -1288,6 +1506,8 @@ public class ReturnOrderService {
                 ro.getReplacementSalesOrderId(),
                 replSo != null ? replSo.getReference() : null,
                 replacementOrderTotal,
+                replacementOrderPaid,
+                replacementCreditApplied,
                 ro.getStatus(),
                 ro.getResolutionType(),
                 ro.getCurrency(),

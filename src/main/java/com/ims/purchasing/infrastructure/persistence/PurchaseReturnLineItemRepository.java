@@ -26,9 +26,17 @@ public interface PurchaseReturnLineItemRepository extends JpaRepository<Purchase
             @Param("rtvId") UUID rtvId
     );
 
+    @Query("select l from PurchaseReturnLineItem l, PurchaseReturnOrder r " +
+            "where r.id = l.purchaseReturnOrderId and r.status not in ('PENDING', 'CANCELLED')")
+    List<PurchaseReturnLineItem> findSent();
+
     List<PurchaseReturnLineItem> findBySourceReturnOrderLineIdIn(Collection<UUID> sourceReturnOrderLineIds);
 
     @Query("select coalesce(sum(l.quantity), 0) from PurchaseReturnLineItem l, PurchaseReturnOrder r " +
             "where l.purchaseReturnOrderId = r.id and l.stockItemId = :stockItemId and r.status = 'PENDING'")
     BigDecimal sumPendingQuantityByStockItemId(@Param("stockItemId") UUID stockItemId);
+
+    @Query("select count(l) from PurchaseReturnLineItem l, PurchaseReturnOrder r " +
+            "where l.purchaseReturnOrderId = r.id and l.stockItemId in :stockItemIds and r.status = 'PENDING'")
+    long countPendingByStockItemIds(@Param("stockItemIds") Collection<UUID> stockItemIds);
 }

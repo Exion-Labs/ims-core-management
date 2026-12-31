@@ -66,13 +66,25 @@ public class TenantPredicateInspector implements StatementInspector, HibernatePr
             "transfer_orders",
             "transfer_order_line_items",
             "report_templates",
-            "webhook_subscriptions"
+            "webhook_subscriptions",
+            "accounting_settings",
+            "gl_accounts",
+            "gl_journals",
+            "gl_journal_lines",
+            "money_accounts",
+            "money_account_defaults",
+            "money_movements",
+            "expense_categories",
+            "expenses",
+            "customer_receipt_refunds",
+            "seasons"
     );
 
     private static final Pattern TABLE_WORD_PATTERN = Pattern.compile("\\b([a-z_][a-z0-9_]*)\\b");
 
     private final List<String> recordedStatements = new CopyOnWriteArrayList<>();
-    private volatile boolean recordStatements = false;
+    /** Only this thread is recorded, so background jobs do not add their statements. */
+    private volatile Thread recordingThread;
 
     @Override
     public String inspect(String sql) {
@@ -111,7 +123,7 @@ public class TenantPredicateInspector implements StatementInspector, HibernatePr
                 }
             }
         }
-        if (recordStatements) {
+        if (Thread.currentThread() == recordingThread) {
             recordedStatements.add(finalSql);
         }
         return finalSql;
@@ -119,11 +131,11 @@ public class TenantPredicateInspector implements StatementInspector, HibernatePr
 
     public void startRecording() {
         recordedStatements.clear();
-        recordStatements = true;
+        recordingThread = Thread.currentThread();
     }
 
     public List<String> stopRecording() {
-        recordStatements = false;
+        recordingThread = null;
         return List.copyOf(recordedStatements);
     }
 

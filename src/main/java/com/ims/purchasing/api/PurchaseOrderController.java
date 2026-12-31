@@ -147,6 +147,12 @@ public class PurchaseOrderController {
         return purchaseOrderService.holdOrder(id);
     }
 
+    @PostMapping("/{id}/close-remaining")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public PurchaseOrderService.PurchaseOrderView closeRemaining(@PathVariable UUID id) {
+        return purchaseOrderService.closeRemaining(id);
+    }
+
     @PostMapping("/{id}/cancel")
     @PreAuthorize("hasAuthority('ORDER:UPDATE')")
     public PurchaseOrderService.PurchaseOrderView cancelOrder(@PathVariable UUID id) {

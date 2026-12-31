@@ -8,6 +8,7 @@ import com.ims.common.audit.snapshot.FulfillmentSnapshots.TransferLineSnapshot;
 import com.ims.common.audit.snapshot.FulfillmentSnapshots.TransferOrderSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
+import com.ims.common.time.BusinessDateService;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.fulfillment.domain.model.TransferOrder;
@@ -100,6 +101,7 @@ public class TransferOrderService {
     private final CatalogReadPort catalogReadPort;
     private final ReferenceSequenceService sequenceService;
     private final AuditRecorder auditRecorder;
+    private final BusinessDateService businessDates;
     private final OutboxWriter outboxWriter;
 
     public TransferOrderService(
@@ -110,6 +112,7 @@ public class TransferOrderService {
             CatalogReadPort catalogReadPort,
             ReferenceSequenceService sequenceService,
             AuditRecorder auditRecorder,
+            BusinessDateService businessDates,
             OutboxWriter outboxWriter
     ) {
         this.transferOrderRepository = transferOrderRepository;
@@ -119,6 +122,7 @@ public class TransferOrderService {
         this.catalogReadPort = catalogReadPort;
         this.sequenceService = sequenceService;
         this.auditRecorder = auditRecorder;
+        this.businessDates = businessDates;
         this.outboxWriter = outboxWriter;
     }
 
@@ -245,7 +249,7 @@ public class TransferOrderService {
             lineItemRepository.saveAndFlush(line);
         }
         to.setStatus("COMPLETE");
-        to.setCompletionDate(LocalDate.now());
+        to.setCompletionDate(businessDates.today());
         TransferOrder saved = transferOrderRepository.saveAndFlush(to);
         auditRecorder.record(FulfillmentAuditEntry.transferAction(AuditAction.RECEIVE, before, toTransferSnapshot(saved)));
         outboxWriter.enqueue("transfer_order.completed", "TransferOrder", saved.getId(), Map.of("reference", saved.getReference()));

@@ -23,13 +23,23 @@ public interface StockOperationsPort {
             String packaging,
             Boolean building,
             String customBarcode,
-            String notes
-    ) {}
+            String notes,
+            BigDecimal bookValue
+    ) {
+        /** Without a book value, the lot is valued at quantity multiplied by purchase price. */
+        public CreateStockSpec(UUID partId, UUID locationId, BigDecimal quantity, String serialNumber, String batchCode,
+                               String status, LocalDate expiryDate, BigDecimal purchasePrice, String currency, String packaging,
+                               Boolean building, String customBarcode, String notes) {
+            this(partId, locationId, quantity, serialNumber, batchCode, status, expiryDate, purchasePrice, currency, packaging,
+                    building, customBarcode, notes, null);
+        }
+    }
 
     StockReadPort.StockItemSnapshot lockStockItemForUpdate(UUID stockItemId);
 
     List<StockReadPort.StockItemSnapshot> lockAvailableFifoForUpdate(UUID partId);
 
+    /** The caller posts the value of the new lot to the ledger, because it belongs to a receipt or a return. */
     StockReadPort.StockItemView createStock(CreateStockSpec spec);
 
     void removeStock(UUID stockItemId, BigDecimal quantity, String notes);

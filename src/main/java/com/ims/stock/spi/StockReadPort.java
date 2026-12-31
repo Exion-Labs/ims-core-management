@@ -78,6 +78,7 @@ public interface StockReadPort {
             String batchCode,
             String status,
             BigDecimal purchasePrice,
+            BigDecimal bookValue,
             String currency,
             boolean building,
             UUID customerId,

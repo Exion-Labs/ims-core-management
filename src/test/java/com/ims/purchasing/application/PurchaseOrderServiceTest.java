@@ -4,6 +4,7 @@ import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditRecorder;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
+import com.ims.common.time.BusinessDateService;
 import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.partner.spi.CurrencyConversionPort;
 import com.ims.partner.spi.PartnerReadPort;
@@ -29,6 +30,7 @@ import org.mockito.quality.Strictness;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -58,6 +60,7 @@ class PurchaseOrderServiceTest {
     @Mock private ReferenceSequenceService sequenceService;
     @Mock private EntitlementFacade entitlementFacade;
     @Mock private AuditRecorder auditRecorder;
+    @Mock private BusinessDateService businessDates;
     @Mock private OutboxWriter outboxWriter;
 
     @InjectMocks
@@ -65,6 +68,7 @@ class PurchaseOrderServiceTest {
 
     @Test
     void createPurchaseOrderValidatesSupplierAndPersistsPendingOrder() {
+        when(businessDates.today()).thenReturn(LocalDate.of(2026, 12, 31));
         assertThatThrownBy(() -> service.createPurchaseOrder(
                 new PurchaseOrderService.CreatePurchaseOrderCommand(null, null, null, null, null, null, null, null, null, null, null)))
                 .isInstanceOf(ValidationException.class);

@@ -33,6 +33,10 @@ public class ReturnOrderLineItem extends BaseTenantEntity {
     @Column(name = "unit_credit_price", nullable = false, precision = 19, scale = 6)
     private BigDecimal unitCreditPrice = BigDecimal.ZERO;
 
+    /** Total credit, fixed when the goods are received. Null before that and on lines received by earlier versions. */
+    @Column(name = "credit_amount", precision = 19, scale = 2)
+    private BigDecimal creditAmount;
+
     @Column(name = "price_overridden", nullable = false)
     private boolean priceOverridden = false;
 
@@ -67,4 +71,7 @@ public class ReturnOrderLineItem extends BaseTenantEntity {
     public void setOutcome(String outcome) { this.outcome = outcome; }
     public String getNotes() { return notes; }
     public void setNotes(String notes) { this.notes = notes; }
+
+    public BigDecimal getCreditAmount() { return creditAmount; }
+    public void setCreditAmount(BigDecimal creditAmount) { this.creditAmount = creditAmount; }
 }

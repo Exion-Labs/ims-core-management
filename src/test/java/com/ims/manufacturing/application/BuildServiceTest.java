@@ -1,5 +1,6 @@
 package com.ims.manufacturing.application;
 
+import com.ims.accounting.spi.BooksPort;
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditRecorder;
 import com.ims.common.outbox.OutboxWriter;
@@ -45,6 +46,7 @@ class BuildServiceTest {
     @Mock private ReferenceSequenceService sequenceService;
     @Mock private AuditRecorder auditRecorder;
     @Mock private OutboxWriter outboxWriter;
+    @Mock private BooksPort books;
 
     @InjectMocks
     private BuildService service;
@@ -132,7 +134,7 @@ class BuildServiceTest {
 
         when(buildLineRepository.findByIdAndBuildOrderIdForUpdate(lineId, buildId)).thenReturn(java.util.Optional.of(line));
         when(stockOperationsPort.lockStockItemForUpdate(stockItemId)).thenReturn(
-                new StockReadPort.StockItemSnapshot(stockItemId, subPartId, null, null, new BigDecimal("20"), null, null, null, BigDecimal.ZERO, "OK", true, null, null, true)
+                new StockReadPort.StockItemSnapshot(stockItemId, subPartId, null, null, new BigDecimal("20"), null, null, null, BigDecimal.ZERO, BigDecimal.ZERO, "OK", true, null, null, true)
         );
         when(allocationRepository.sumUnconsumedAllocatedQuantity(stockItemId)).thenReturn(new BigDecimal("5"));
         when(allocationRepository.saveAndFlush(any(BuildAllocation.class))).thenAnswer(inv -> {

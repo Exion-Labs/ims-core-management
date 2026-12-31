@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -46,19 +47,22 @@ public class StockController {
     private final PartQuickSummaryService quickSummaryService;
     private final BarcodeService barcodeService;
     private final StockReconciliationJob reconciliationJob;
+    private final StockValuationService valuationService;
 
     public StockController(
             StockLocationService locationService,
             StockService stockService,
             PartQuickSummaryService quickSummaryService,
             BarcodeService barcodeService,
-            StockReconciliationJob reconciliationJob
+            StockReconciliationJob reconciliationJob,
+            StockValuationService valuationService
     ) {
         this.locationService = locationService;
         this.stockService = stockService;
         this.quickSummaryService = quickSummaryService;
         this.barcodeService = barcodeService;
         this.reconciliationJob = reconciliationJob;
+        this.valuationService = valuationService;
     }
 
     // =========================================================================
@@ -132,7 +136,7 @@ public class StockController {
     // =========================================================================
 
     @GetMapping("/stock-items")
-    @PreAuthorize("hasAuthority('STOCK:VIEW')")
+    @PreAuthorize("hasAuthority('STOCK:VIEW') and (!#costMissing or hasAnyAuthority('STOCK:COST', 'FINANCE:VIEW'))")
     public Page<StockService.StockItemView> searchStockItems(
             @RequestParam(required = false) UUID partId,
             @RequestParam(required = false) UUID locationId,
@@ -144,52 +148,53 @@ public class StockController {
             @RequestParam(defaultValue = "false") boolean inWarehouseOnly,
             @RequestParam(required = false) Boolean building,
             @RequestParam(required = false) Boolean shippedOnly,
+            @RequestParam(defaultValue = "false") boolean costMissing,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "25") int size,
             @RequestParam(required = false) String sort
     ) {
         StockService.StockSearchFilter filter = new StockService.StockSearchFilter(
-                partId, locationId, includeSublocations, status, batchCode, serialNumber, q, inWarehouseOnly, building, shippedOnly
+                partId, locationId, includeSublocations, status, batchCode, serialNumber, q, inWarehouseOnly, building, shippedOnly, costMissing
         );
         return stockService.searchStockItems(
                 filter,
                 PaginationUtils.pageable(page, size, 200, sort,
                         Map.of("quantity", "quantity", "status", "status", "serialNumber", "serialNumber", "batchCode", "batchCode", "expiryDate", "expiryDate", "createdAt", "createdAt"),
                         Sort.by(Sort.Direction.DESC, "createdAt"))
-        );
+        ).map(StockCostAccess::forCurrentUser);
     }
 
     @GetMapping("/stock-items/{id}")
     @PreAuthorize("hasAuthority('STOCK:VIEW')")
     public StockService.StockItemView getStockItem(@PathVariable UUID id) {
-        return stockService.getStockItem(id);
+        return StockCostAccess.forCurrentUser(stockService.getStockItem(id));
     }
 
     @PostMapping("/stock-items")
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAuthority('STOCK:CREATE')")
+    @PreAuthorize("hasAuthority('STOCK:CREATE') and (#command.purchasePrice() == null or hasAuthority('STOCK:COST'))")
     public StockService.StockItemView createStock(
             @Valid @RequestBody StockService.CreateStockCommand command
     ) {
-        return stockService.createStock(command);
+        return StockCostAccess.forCurrentUser(stockService.createStock(command));
     }
 
     @PostMapping("/stock-items/{id}/count")
-    @PreAuthorize("hasAuthority('STOCK:UPDATE')")
+    @PreAuthorize("hasAuthority('STOCK:UPDATE') and (#command.unitCost() == null or hasAuthority('STOCK:COST'))")
     public StockService.StockItemView countStock(
             @PathVariable UUID id,
             @Valid @RequestBody StockService.StockQuantityOperationCommand command
     ) {
-        return stockService.countStock(id, command);
+        return StockCostAccess.forCurrentUser(stockService.countStock(id, command));
     }
 
     @PostMapping("/stock-items/{id}/add")
-    @PreAuthorize("hasAuthority('STOCK:UPDATE')")
+    @PreAuthorize("hasAuthority('STOCK:UPDATE') and (#command.unitCost() == null or hasAuthority('STOCK:COST'))")
     public StockService.StockItemView addStock(
             @PathVariable UUID id,
             @Valid @RequestBody StockService.StockQuantityOperationCommand command
     ) {
-        return stockService.addStock(id, command);
+        return StockCostAccess.forCurrentUser(stockService.addStock(id, command));
     }
 
     @PostMapping("/stock-items/{id}/remove")
@@ -198,7 +203,7 @@ public class StockController {
             @PathVariable UUID id,
             @Valid @RequestBody StockService.StockQuantityOperationCommand command
     ) {
-        return stockService.removeStock(id, command);
+        return StockCostAccess.forCurrentUser(stockService.removeStock(id, command));
     }
 
     @PostMapping("/stock-items/{id}/transfer")
@@ -207,7 +212,7 @@ public class StockController {
             @PathVariable UUID id,
             @Valid @RequestBody StockService.TransferStockCommand command
     ) {
-        return stockService.transferStock(id, command);
+        return StockCostAccess.forCurrentUser(stockService.transferStock(id, command));
     }
 
     @PostMapping("/stock-items/{id}/split")
@@ -216,7 +221,7 @@ public class StockController {
             @PathVariable UUID id,
             @Valid @RequestBody StockService.SplitStockCommand command
     ) {
-        return stockService.splitStock(id, command);
+        return StockCostAccess.forCurrentUser(stockService.splitStock(id, command));
     }
 
     @PostMapping("/stock-items/merge")
@@ -224,7 +229,25 @@ public class StockController {
     public StockService.StockItemView mergeStock(
             @Valid @RequestBody StockService.MergeStockCommand command
     ) {
-        return stockService.mergeStock(command);
+        return StockCostAccess.forCurrentUser(stockService.mergeStock(command));
+    }
+
+    @PostMapping("/stock-items/{id}/correct-cost")
+    @PreAuthorize("hasAuthority('STOCK:COST')")
+    public StockService.StockItemView correctCost(
+            @PathVariable UUID id,
+            @Valid @RequestBody StockService.ChangeStockCostCommand command
+    ) {
+        return stockService.correctCost(id, command);
+    }
+
+    @PostMapping("/stock-items/{id}/write-down")
+    @PreAuthorize("hasAuthority('STOCK:COST')")
+    public StockService.StockItemView writeDown(
+            @PathVariable UUID id,
+            @Valid @RequestBody StockService.ChangeStockCostCommand command
+    ) {
+        return stockService.writeDown(id, command);
     }
 
     @PostMapping("/stock-items/{id}/serialize")
@@ -234,7 +257,7 @@ public class StockController {
             @PathVariable UUID id,
             @Valid @RequestBody StockService.SerializeStockCommand command
     ) {
-        return stockService.serializeStock(id, command);
+        return stockService.serializeStock(id, command).stream().map(StockCostAccess::forCurrentUser).toList();
     }
 
     @PostMapping("/stock-items/{id}/status")
@@ -243,7 +266,7 @@ public class StockController {
             @PathVariable UUID id,
             @Valid @RequestBody StockService.UpdateStockStatusCommand command
     ) {
-        return stockService.updateStockStatus(id, command.status(), command.resolvedLocationId(), command.notes());
+        return StockCostAccess.forCurrentUser(stockService.updateStockStatus(id, command.status(), command.resolvedLocationId(), command.notes()));
     }
 
     @GetMapping("/stock-items/{id}/tracking")
@@ -291,6 +314,30 @@ public class StockController {
             @RequestBody BatchSummariesRequest request
     ) {
         return stockService.getStockSummariesForParts(request != null ? request.partIds() : List.of());
+    }
+
+    @GetMapping("/stock/valuation")
+    @PreAuthorize("hasAuthority('FINANCE:VIEW')")
+    public StockValuationService.StockValuationView stockValuation() {
+        return valuationService.currentValue();
+    }
+
+    @GetMapping("/stock/valuation/items")
+    @PreAuthorize("hasAuthority('FINANCE:VIEW')")
+    public List<StockValuationService.PartValueView> stockValuationByItem() {
+        return valuationService.valueByPart();
+    }
+
+    @GetMapping("/stock/movements")
+    @PreAuthorize("hasAuthority('STOCK:VIEW')")
+    public Page<StockService.StockMovementView> listMovements(
+            @RequestParam LocalDate from,
+            @RequestParam LocalDate to,
+            @RequestParam(required = false) UUID partId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size
+    ) {
+        return stockService.listMovements(from, to, partId, PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.DESC, "createdAt")));
     }
 
     @PostMapping("/stock/reconcile")
