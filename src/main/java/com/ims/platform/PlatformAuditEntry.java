@@ -89,6 +89,14 @@ public final class PlatformAuditEntry {
         );
     }
 
+    static PlatformAuditEntry maintenance(
+            JwtTokenService.PlatformUserPrincipal actor, String action, UUID windowId, Map<String, Object> details) {
+        return new PlatformAuditEntry(
+                "PLATFORM_OPERATOR", actor.userId(), actor.email(), action, "SUCCESS",
+                "MaintenanceWindow", windowId, "Maintenance window", null, null, null, null, details
+        );
+    }
+
     public static PlatformAuditEntry tenantCreated(JwtTokenService.PlatformUserPrincipal actor, UUID tenantId, String slug, String adminEmail) {
         return new PlatformAuditEntry(
                 "PLATFORM_OPERATOR", actor != null ? actor.userId() : null, actor != null ? actor.email() : "SYSTEM",

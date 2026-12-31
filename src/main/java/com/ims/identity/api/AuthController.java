@@ -1,5 +1,6 @@
 package com.ims.identity.api;
 
+import com.ims.common.maintenance.AllowedDuringMaintenance;
 import com.ims.common.audit.AuditContext;
 import com.ims.common.ratelimit.RequestRateLimiter;
 import com.ims.identity.application.AuthenticationService;
@@ -66,16 +67,19 @@ public class AuthController {
         ), false);
     }
 
+    @AllowedDuringMaintenance(reason = "Required by the test tenant; the tenant is unknown until sign-in succeeds")
     @PostMapping("/login")
     public TenantProvisioningPort.AuthTokensResponse signIn(@Valid @RequestBody CredentialsDto body) {
         return authenticationService.login(body.email(), body.password());
     }
 
+    @AllowedDuringMaintenance(reason = "Keeps existing sessions, so users do not sign in again afterwards")
     @PostMapping("/refresh")
     public TenantProvisioningPort.AuthTokensResponse rotate(@Valid @RequestBody TokenRotationDto body) {
         return authenticationService.refresh(body.refreshToken());
     }
 
+    @AllowedDuringMaintenance(reason = "Signing out must always work")
     @PostMapping("/logout")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void signOut(@RequestBody(required = false) TokenRotationDto body) {

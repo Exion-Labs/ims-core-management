@@ -1,5 +1,6 @@
 package com.ims.common.outbox;
 
+import com.ims.common.maintenance.PausedDuringMaintenance;
 import com.ims.common.audit.AuditContext;
 import com.ims.config.tenant.TenantContext;
 import org.slf4j.Logger;
@@ -41,6 +42,7 @@ public class OutboxDispatcher {
     }
 
     @Scheduled(fixedDelayString = "${ims.outbox.poll-interval-ms:2000}")
+    @PausedDuringMaintenance
     public void pollAndDispatch() {
         dispatchBatch();
     }

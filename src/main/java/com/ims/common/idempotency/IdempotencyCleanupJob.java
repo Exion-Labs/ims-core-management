@@ -1,5 +1,6 @@
 package com.ims.common.idempotency;
 
+import com.ims.common.maintenance.PausedDuringMaintenance;
 import com.ims.config.tenant.TenantContext;
 import com.ims.identity.spi.TenantReadPort;
 import org.slf4j.Logger;
@@ -38,6 +39,7 @@ public class IdempotencyCleanupJob {
     }
 
     @Scheduled(cron = "${ims.idempotency.cleanup-cron:0 15 * * * *}")
+    @PausedDuringMaintenance
     public void scheduledPurge() {
         purgeExpired();
     }
