@@ -54,7 +54,7 @@ public class FinanceMoneyController {
     /** Names only, for payment forms used by staff without access to finance. */
     @GetMapping("/payment-accounts")
     @PreAuthorize("hasAnyAuthority('ORDER:VIEW', 'FINANCE:VIEW')")
-    public List<MoneyAccountService.PaymentAccountView> listPaymentAccounts() {
+    public MoneyAccountService.PaymentAccountsView listPaymentAccounts() {
         return moneyAccounts.listForPayments();
     }
 
@@ -74,7 +74,7 @@ public class FinanceMoneyController {
 
     @PutMapping("/payment-accounts")
     @PreAuthorize("hasAuthority('FINANCE:ADMIN')")
-    public List<MoneyAccountService.PaymentAccountView> setUsualAccounts(@RequestBody Map<String, UUID> accountsByMethod) {
+    public MoneyAccountService.PaymentAccountsView setUsualAccounts(@RequestBody Map<String, UUID> accountsByMethod) {
         return moneyAccounts.setUsualAccounts(accountsByMethod);
     }
 

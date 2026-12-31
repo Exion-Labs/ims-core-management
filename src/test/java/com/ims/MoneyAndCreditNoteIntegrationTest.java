@@ -175,7 +175,8 @@ class MoneyAndCreditNoteIntegrationTest extends LedgerTestBase {
         movement("OWNER_IN", "10", bank, Map.of());
         call(put(FINANCE + "money-accounts/" + bank), Map.of("name", "Bank", "active", false), 422);
         call(post(FINANCE + "money-accounts"), Map.of("name", "bank", "kind", "BANK"), 409);
-        JsonNode accounts = call(put(FINANCE + "payment-accounts"), Map.of("CHECK", uncleared, "CASH", cash), 200);
+        JsonNode accounts = call(put(FINANCE + "payment-accounts"), Map.of("CHECK", uncleared, "CASH", cash), 200).get("accounts");
+        assertThat(call(get(FINANCE + "payment-accounts"), null, 200).get("booksStarted").asBoolean()).isTrue();
         assertThat(accounts).hasSize(3);
         assertThat(accounts.findValuesAsText("usualFor")).hasSize(3);
         call(put(FINANCE + "payment-accounts"), Map.of("BARTER", cash), 400);

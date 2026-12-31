@@ -42,6 +42,9 @@ public class MoneyAccountService implements MoneyAccountPort {
     /** @param usualFor the payment methods that select this account first */
     public record PaymentAccountView(UUID id, String name, MoneyAccount.Kind kind, List<String> usualFor) {}
 
+    /** @param booksStarted once true, every payment that moves money must name an account */
+    public record PaymentAccountsView(boolean booksStarted, List<PaymentAccountView> accounts) {}
+
     public record CreateMoneyAccountCommand(
             @NotBlank(message = "name is required") @Size(max = 150) String name,
             @NotNull(message = "kind is required") MoneyAccount.Kind kind
@@ -76,11 +79,12 @@ public class MoneyAccountService implements MoneyAccountPort {
 
     /** The accounts a payment form can offer, without balances. */
     @Transactional(readOnly = true)
-    public List<PaymentAccountView> listForPayments() {
+    public PaymentAccountsView listForPayments() {
         List<MoneyAccountDefault> defaults = defaultRepository.findAll();
-        return sorted().filter(MoneyAccount::isActive).map(a -> new PaymentAccountView(a.getId(), a.getName(), a.getKind(),
+        boolean started = settingsRepository.findAll().stream().anyMatch(AccountingSettings::isStarted);
+        return new PaymentAccountsView(started, sorted().filter(MoneyAccount::isActive).map(a -> new PaymentAccountView(a.getId(), a.getName(), a.getKind(),
                 defaults.stream().filter(d -> d.getMoneyAccountId().equals(a.getId()))
-                        .map(MoneyAccountDefault::getPaymentMethod).sorted().toList())).toList();
+                        .map(MoneyAccountDefault::getPaymentMethod).sorted().toList())).toList());
     }
 
     @Transactional
@@ -122,7 +126,7 @@ public class MoneyAccountService implements MoneyAccountPort {
 
     /** @param accountsByMethod the usual account for each payment method; methods left out have none */
     @Transactional
-    public List<PaymentAccountView> setUsualAccounts(Map<String, UUID> accountsByMethod) {
+    public PaymentAccountsView setUsualAccounts(Map<String, UUID> accountsByMethod) {
         accountsByMethod.forEach((method, accountId) -> {
             if (!PAYMENT_METHODS.contains(method)) {
                 throw new ValidationException("Unknown payment method: " + method);
