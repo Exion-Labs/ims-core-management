@@ -14,6 +14,9 @@ public class ReturnOrderSettlement extends BaseReturnSettlement {
     @Column(name = "return_order_id", nullable = false)
     private UUID returnOrderId;
 
+    /** Credit applied automatically to the replacement order of an exchange. */
+    public static final String REPLACEMENT_ORDER_CREDIT = "REPLACEMENT_ORDER_CREDIT";
+
     public ReturnOrderSettlement() {
         super("CASH");
     }

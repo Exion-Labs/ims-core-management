@@ -5,6 +5,7 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.UUID;
@@ -33,6 +34,29 @@ public class AccountingSettings extends VersionedTenantEntity {
     @Column(name = "activated_by")
     private UUID activatedBy;
 
+    /** Entered during setup. Null when the user has not entered it. */
+    @Column(name = "opening_loans", precision = 19, scale = 2)
+    private BigDecimal openingLoans;
+
+    @Column(name = "opening_equipment", precision = 19, scale = 2)
+    private BigDecimal openingEquipment;
+
+    public void enterSetup(Boolean vatRegistered, BigDecimal openingLoans, BigDecimal openingEquipment) {
+        this.vatRegistered = vatRegistered;
+        this.openingLoans = openingLoans;
+        this.openingEquipment = openingEquipment;
+    }
+
+    public void start(LocalDate date, UUID startedBy) {
+        this.booksStartDate = date;
+        this.activatedAt = Instant.now();
+        this.activatedBy = startedBy;
+    }
+
+    public void setFinancialYearStartMonth(int month) { this.financialYearStartMonth = month; }
+    public void setClosedThroughDate(LocalDate date) { this.closedThroughDate = date; }
+    public BigDecimal getOpeningLoans() { return openingLoans; }
+    public BigDecimal getOpeningEquipment() { return openingEquipment; }
     public int getFinancialYearStartMonth() { return financialYearStartMonth; }
     public Boolean getVatRegistered() { return vatRegistered; }
     public LocalDate getBooksStartDate() { return booksStartDate; }

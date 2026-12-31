@@ -43,6 +43,10 @@ public class LedgerAccount extends VersionedTenantEntity {
         this.type = type;
     }
 
+    public void rename(String name) {
+        this.name = name;
+    }
+
     public String getCode() { return code; }
     public String getName() { return name; }
     public AccountType getType() { return type; }

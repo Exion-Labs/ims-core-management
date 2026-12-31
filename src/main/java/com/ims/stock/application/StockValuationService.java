@@ -1,5 +1,6 @@
 package com.ims.stock.application;
 
+import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.partner.spi.CurrencyConversionPort;
 import com.ims.shared.Money;
 import com.ims.stock.infrastructure.persistence.StockItemRepository;
@@ -7,6 +8,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.util.Comparator;
+import java.util.List;
+import java.util.UUID;
 
 /** The only source of the stock value. Screens and reports must not calculate it themselves. */
 @Service
@@ -25,12 +29,30 @@ public class StockValuationService {
             long lotsWithoutCost
     ) {}
 
+    /** @param value null when no lot of the item has a known cost */
+    public record PartValueView(UUID partId, String ipn, String name, String unit, BigDecimal units, BigDecimal value, long lotsWithoutCost) {}
+
     private final StockItemRepository stockItemRepository;
     private final CurrencyConversionPort currencyConversionPort;
+    private final CatalogReadPort catalogReadPort;
 
-    public StockValuationService(StockItemRepository stockItemRepository, CurrencyConversionPort currencyConversionPort) {
+    public StockValuationService(StockItemRepository stockItemRepository, CurrencyConversionPort currencyConversionPort,
+                                 CatalogReadPort catalogReadPort) {
         this.stockItemRepository = stockItemRepository;
         this.currencyConversionPort = currencyConversionPort;
+        this.catalogReadPort = catalogReadPort;
+    }
+
+    /** The parts of the total value, highest first. */
+    @Transactional(readOnly = true)
+    public List<PartValueView> valueByPart() {
+        var values = stockItemRepository.sumOwnedStockByPart();
+        var parts = catalogReadPort.getPartSummaries(values.stream().map(StockItemRepository.PartStockValue::partId).toList());
+        return values.stream().map(v -> {
+            var part = parts.get(v.partId());
+            return new PartValueView(v.partId(), part == null ? null : part.ipn(), part == null ? null : part.name(),
+                    part == null ? null : part.unit(), v.units(), v.value(), v.lotCount() - v.valuedLotCount());
+        }).sorted(Comparator.comparing(PartValueView::value, Comparator.nullsLast(Comparator.reverseOrder()))).toList();
     }
 
     @Transactional(readOnly = true)

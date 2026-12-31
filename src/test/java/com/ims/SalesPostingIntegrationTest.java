@@ -1,36 +1,20 @@
 package com.ims;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.ims.accounting.application.LedgerSetupService;
-import com.ims.config.security.TenantAuthAndContextFilter;
-import com.ims.config.tenant.TenantContext;
-import com.ims.identity.spi.TenantProvisioningPort;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -44,51 +28,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @SpringBootTest
 @AutoConfigureMockMvc
 @Testcontainers
-class SalesPostingIntegrationTest {
-
-    private static final String SO = "/api/v1/sales-orders/";
-    private static final String RMA = "/api/v1/return-orders/";
+class SalesPostingIntegrationTest extends LedgerTestBase {
 
     @Container
     @ServiceConnection
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:17-alpine");
-
-    @Autowired MockMvc mockMvc;
-    @Autowired ObjectMapper objectMapper;
-    @Autowired TenantProvisioningPort tenantProvisioningPort;
-    @Autowired LedgerSetupService setup;
-    @Autowired JdbcTemplate jdbc;
-
-    @Value("${ims.security.proxy-secret}")
-    private String proxySecret;
-
-    private TenantProvisioningPort.AuthTokensResponse tenant;
-    private UUID customer;
-    private UUID location;
-    private UUID part;
-    private UUID service;
-    private UUID cash;
-    private BigDecimal openingStock;
-
-    @BeforeEach
-    void setUp() throws Exception {
-        String suffix = UUID.randomUUID().toString().substring(0, 8);
-        tenant = tenantProvisioningPort.registerTenant(new TenantProvisioningPort.ProvisionTenantCommand(
-                "Trader " + suffix, "trader-" + suffix, "trader-" + suffix + "@example.com", "Owner",
-                "Password123!", "LKR", "UTC", "ENTERPRISE"), true);
-        location = id(call(post("/api/v1/stock-locations"), Map.of("name", "Main"), 201));
-        part = id(call(post("/api/v1/parts"), Map.of("ipn", "A-001", "name", "Bolt", "salable", true, "purchaseable", true), 201));
-        service = id(call(post("/api/v1/parts"), Map.of("ipn", "S-001", "name", "Fitting", "salable", true, "itemType", "SERVICE"), 201));
-        customer = id(call(post("/api/v1/companies"), Map.of("name", "Buyer " + suffix, "customer", true, "currency", "LKR"), 201));
-    }
-
-    /** Runs after every test, so each scenario must leave the ledger in agreement with the operational records. */
-    @AfterEach
-    void ledgerAgrees() {
-        if (cash != null) {
-            assertLedgerAgrees("end of test");
-        }
-    }
 
     @Test
     void paymentBeforeShipmentIsAnAdvanceAndIsUsedAsGoodsShip() throws Exception {
@@ -237,12 +181,77 @@ class SalesPostingIntegrationTest {
     }
 
     @Test
+    void exchangeCreditPaysTheReplacementOrderAndFollowsLaterChanges() throws Exception {
+        UUID lot = lot("50", "40");
+        startBooks();
+        UUID original = order(line(part, "3", "100"));
+        ship(original, lot, "3");
+        pay(original, "300");
+        UUID rma = returnOrder(original, "20");
+        UUID line = returnLine(rma, original, "3");
+        UUID replacement = id(call(post("/api/v1/sales-orders"), Map.of("customerId", customer, "currency", "LKR"), 201));
+        JsonNode drafted = call(post(SO + replacement + "/lines"), line(part, "4", "100"), 200, 201);
+        UUID replacementLine = UUID.fromString(drafted.get("lines").get(0).get("id").asText());
+        call(post(RMA + rma + "/replacement-order"), Map.of("existingSalesOrderId", replacement), 200, 201);
+        call(post(SO + replacement + "/issue"), null, 200);
+        assertThat(due(replacement)).as("no credit before the goods come back").isEqualByComparingTo("400");
+
+        receive(rma, line, "OK");
+        assertThat(due(replacement)).isEqualByComparingTo("120");
+        assertThat(balance("CUSTOMER_CREDIT", null)).isEqualByComparingTo("0");
+        assertThat(call(get(RMA + rma), null, 200).get("remainingBalance").decimalValue()).isEqualByComparingTo("120");
+        assertLedgerAgrees("credit applied");
+
+        ship(replacement, lot, "2");
+        assertThat(balance("CUSTOMER_ADVANCES", replacement)).isEqualByComparingTo("-80");
+        call(put(SO + replacement + "/lines/" + replacementLine), line(part, "2", "100"), 200);
+        assertThat(due(replacement)).isEqualByComparingTo("0");
+        assertThat(balance("CUSTOMER_CREDIT", null)).as("credit that is no longer needed").isEqualByComparingTo("-80");
+        assertLedgerAgrees("order reduced");
+        settle(rma, "CUSTOMER_REFUND", "80", true);
+        assertThat(balance("CUSTOMER_CREDIT", null)).isEqualByComparingTo("0");
+        assertThat(call(get(RMA + rma), null, 200).get("settlementStatus").asText()).isEqualTo("SETTLED");
+
+        UUID applied = jdbc.queryForObject("select id from sales_order_payments where sales_order_id = ? and not voided", UUID.class, replacement);
+        call(post(SO + replacement + "/payments/" + applied + "/void"), Map.of("reason", "x"), 400, 409, 422);
+    }
+
+    @Test
+    void theDifferenceOfAnExchangeCanBePaidOnTheReturnOrOnTheReplacementOrder() throws Exception {
+        UUID lot = lot("50", "40");
+        startBooks();
+        UUID original = order(line(part, "1", "100"));
+        ship(original, lot, "1");
+        pay(original, "100");
+        UUID rma = returnOrder(original, "0");
+        receive(rma, returnLine(rma, original, "1"), "OK");
+        UUID replacement = order(line(part, "2", "100"));
+        call(post(RMA + rma + "/replacement-order"), Map.of("existingSalesOrderId", replacement), 200, 201);
+        assertThat(due(replacement)).isEqualByComparingTo("100");
+
+        pay(replacement, "60");
+        assertThat(call(get(RMA + rma), null, 200).get("remainingBalance").decimalValue()).isEqualByComparingTo("40");
+        UUID topUp = settle(rma, "CUSTOMER_PAYMENT", "40", true);
+        assertThat(due(replacement)).isEqualByComparingTo("0");
+        assertThat(balance("CUSTOMER_CREDIT", null)).isEqualByComparingTo("0");
+        assertLedgerAgrees("difference paid");
+        call(post(RMA + rma + "/settlements/" + topUp + "/void"), Map.of("reason", "x"), 200);
+        assertThat(due(replacement)).isEqualByComparingTo("40");
+        assertLedgerAgrees("difference voided");
+        call(post(SO + replacement + "/cancel"), null, 400, 409, 422);
+        call(post(SO + replacement + "/payments/" + jdbc.queryForObject("select id from sales_order_payments where sales_order_id = ? "
+                + "and payment_method = 'CASH' and not voided", UUID.class, replacement) + "/void"), Map.of("reason", "x"), 200);
+        call(post(SO + replacement + "/cancel"), null, 200);
+        assertThat(balance("CUSTOMER_CREDIT", null)).as("the credit returns to the customer").isEqualByComparingTo("-100");
+        settle(rma, "STORE_CREDIT", "100", false);
+    }
+
+    @Test
     void moneyMovedBeforeTheBooksStartedIsCorrectedAgainstOpeningEquity() throws Exception {
         UUID order = order(line(service, "1", "100"));
         UUID payment = lastPayment(call(post(SO + order + "/payments"), Map.of("amount", 40, "paymentMethod", "CASH"), 200, 201));
         call(post(SO + order + "/deliver-services"), null, 200);
         startBooks();
-        opening(order, "60");
         assertLedgerAgrees("opening balance");
 
         call(post(SO + order + "/payments/" + payment + "/void"), Map.of("reason", "Entered in error"), 200);
@@ -259,7 +268,6 @@ class SalesPostingIntegrationTest {
         call(post(SO + order + "/payments"), Map.of("amount", 10, "paymentMethod", "CASH"), 200, 201);
         assertThat(jdbc.queryForObject("select count(*) from gl_journals where tenant_id = ?", Integer.class, tenant.tenantId())).isZero();
         startBooks();
-        opening(order, "-10");
         call(post(SO + order + "/payments"), Map.of("amount", 10, "paymentMethod", "CASH"), 400, 422);
         call(post(SO + order + "/payments"), Map.of("amount", 10, "paymentMethod", "CASH", "moneyAccountId", UUID.randomUUID()), 400, 422);
         call(post(SO + order + "/payments"), Map.of("amount", 10, "paymentMethod", "STORE_CREDIT", "moneyAccountId", cash), 400, 422);
@@ -350,195 +358,5 @@ class SalesPostingIntegrationTest {
                     ? "close " + attempt(post(SO + order + "/close-remaining"), null)
                     : "advance " + attempt(post(SO + order + "/payments"), Map.of("amount", amount, "paymentMethod", "CUSTOMER_ADVANCE"));
         };
-    }
-
-    private String attempt(MockHttpServletRequestBuilder request, Object body) throws Exception {
-        int status = perform(request, body).getStatus();
-        assertThat(status).as("server error").isLessThan(500);
-        return status < 300 ? "ok" : "rejected " + status;
-    }
-
-    private void assertLedgerAgrees(String when) {
-        Object t = tenant.tenantId();
-        assertThat(jdbc.queryForList("""
-                with moved as (
-                    select so.id,
-                           coalesce((select sum(l.delivered_revenue) from sales_order_line_items l where l.sales_order_id = so.id), 0)
-                         - coalesce((select sum(p.amount) from sales_order_payments p where p.sales_order_id = so.id and not p.voided), 0) as net
-                    from sales_orders so where so.tenant_id = ?),
-                ledger as (
-                    select l.order_id as id,
-                           sum(case when a.role = 'ACCOUNTS_RECEIVABLE' then l.debit - l.credit else 0 end) as receivable,
-                           sum(case when a.role = 'CUSTOMER_ADVANCES' then l.debit - l.credit else 0 end) as advance
-                    from gl_journal_lines l join gl_accounts a on a.id = l.account_id
-                    where l.tenant_id = ? and l.order_id is not null group by l.order_id)
-                select m.id, m.net, g.receivable, g.advance from moved m left join ledger g on g.id = m.id
-                where coalesce(g.receivable, 0) <> greatest(m.net, 0) or coalesce(g.advance, 0) <> least(m.net, 0)
-                """, t, t)).as("receivable and advance by order, " + when).isEmpty();
-        assertThat(balance("CUSTOMER_ADVANCES", null).negate()).as("unallocated receipts, " + when).isEqualByComparingTo(
-                number("select sum(unapplied_amount) from customer_payment_receipts where tenant_id = ? and not voided"));
-        assertThat(balance("CUSTOMER_CREDIT", null).negate()).as("customer credit, " + when).isEqualByComparingTo(
-                number("select sum(l.credit_amount) from return_order_line_items l where l.tenant_id = ?")
-                        .subtract(number("select sum(recognized_fee) from return_orders where tenant_id = ?"))
-                        .add(number("select sum(case settlement_type when 'CUSTOMER_REFUND' then -amount when 'INVOICE_BALANCE_OFFSET' "
-                                + "then -amount when 'CUSTOMER_PAYMENT' then amount else 0 end) from return_order_settlements "
-                                + "where tenant_id = ? and not voided"))
-                        .subtract(number("select sum(amount) from sales_order_payments where tenant_id = ? and not voided "
-                                + "and payment_method = 'STORE_CREDIT'")));
-        assertThat(total("INVENTORY")).as("stock value, " + when).isEqualByComparingTo(ownedStock().subtract(openingStock));
-        assertThat(number("select sum(debit - credit) from gl_journal_lines where tenant_id = ?")).isEqualByComparingTo("0");
-    }
-
-    private BigDecimal ownedStock() {
-        return number("select sum(book_value) from stock_items where tenant_id = ? and customer_id is null and status <> 'RETURNED'");
-    }
-
-    private BigDecimal number(String sql) {
-        BigDecimal value = jdbc.queryForObject(sql, BigDecimal.class, tenant.tenantId());
-        return value == null ? BigDecimal.ZERO : value;
-    }
-
-    /** Balance of the lines that belong to the order, or to no order when it is null. */
-    private BigDecimal balance(String role, UUID order) {
-        return jdbc.queryForObject("select coalesce(sum(l.debit - l.credit), 0) from gl_journal_lines l join gl_accounts a on a.id = l.account_id "
-                + "where a.tenant_id = ? and a.role = ? and l.order_id is not distinct from cast(? as uuid)", BigDecimal.class,
-                tenant.tenantId(), role, order == null ? null : order.toString());
-    }
-
-    private BigDecimal total(String role) {
-        return jdbc.queryForObject("select coalesce(sum(l.debit - l.credit), 0) from gl_journal_lines l join gl_accounts a on a.id = l.account_id "
-                + "where a.tenant_id = ? and a.role = ?", BigDecimal.class, tenant.tenantId(), role);
-    }
-
-    private BigDecimal cashBalance() {
-        return jdbc.queryForObject("select coalesce(sum(l.debit - l.credit), 0) from gl_journal_lines l "
-                + "join money_accounts m on m.gl_account_id = l.account_id where m.id = ?", BigDecimal.class, cash);
-    }
-
-    private void startBooks() {
-        TenantContext.runAs(tenant.tenantId(), setup::prepare);
-        UUID ledgerAccount = UUID.randomUUID();
-        cash = UUID.randomUUID();
-        jdbc.update("insert into gl_accounts (id, tenant_id, code, name, account_type) values (?, ?, '1010', 'Cash', 'ASSET')",
-                ledgerAccount, tenant.tenantId());
-        jdbc.update("insert into money_accounts (id, tenant_id, name, kind, gl_account_id) values (?, ?, 'Cash', 'CASH', ?)",
-                cash, tenant.tenantId(), ledgerAccount);
-        jdbc.update("update accounting_settings set vat_registered = false, books_start_date = ?, activated_at = now() where tenant_id = ?",
-                LocalDate.now(ZoneOffset.UTC).minusDays(30), tenant.tenantId());
-        openingStock = ownedStock();
-    }
-
-    /** Stands in for the opening balances of a later part. */
-    private void opening(UUID order, String receivable) {
-        UUID journal = UUID.randomUUID();
-        BigDecimal amount = new BigDecimal(receivable);
-        boolean owed = amount.signum() > 0;
-        jdbc.update("""
-                with j as (
-                    insert into gl_journals (id, tenant_id, accounting_date, event_type, source_type, source_id, event_key, description,
-                                             line_count, total_amount)
-                    values (?, ?, current_date - 30, 'GOODS_SHIPPED', 'OPENING', ?, ?, 'Opening balance', 2, ?) returning id, tenant_id)
-                insert into gl_journal_lines (id, tenant_id, journal_id, account_id, debit, credit, order_id)
-                select gen_random_uuid(), j.tenant_id, j.id, a.id,
-                       case when (a.role = 'OPENING_EQUITY') <> ? then ? else 0 end,
-                       case when (a.role = 'OPENING_EQUITY') <> ? then 0 else ? end,
-                       case when a.role = 'OPENING_EQUITY' then null else ? end
-                from j join gl_accounts a on a.tenant_id = j.tenant_id and a.role in ('OPENING_EQUITY', ?)
-                """, journal, tenant.tenantId(), journal, "opening:" + journal, amount.abs(), owed, amount.abs(), owed, amount.abs(),
-                order, owed ? "ACCOUNTS_RECEIVABLE" : "CUSTOMER_ADVANCES");
-    }
-
-    private UUID lot(String quantity, String cost) throws Exception {
-        return id(call(post("/api/v1/stock-items"), Map.of("partId", part, "locationId", location, "quantity", quantity,
-                "purchasePrice", cost), 201));
-    }
-
-    private static Map<String, Object> line(UUID partId, String quantity, String price) {
-        return Map.of("partId", partId, "quantity", quantity, "salePrice", price);
-    }
-
-    private UUID order(Map<String, Object> line) throws Exception {
-        UUID order = id(call(post("/api/v1/sales-orders"), Map.of("customerId", customer, "currency", "LKR"), 201));
-        call(post(SO + order + "/lines"), line, 200, 201);
-        call(post(SO + order + "/issue"), null, 200);
-        return order;
-    }
-
-    private void ship(UUID order, UUID lot, String quantity) throws Exception {
-        call(post(SO + order + "/shipments/" + allocate(order, lot, quantity) + "/complete"), null, 200);
-    }
-
-    private UUID allocate(UUID order, UUID lot, String quantity) throws Exception {
-        return allocateLine(order, UUID.fromString(call(get(SO + order), null, 200).get("lines").get(0).get("id").asText()), lot, quantity);
-    }
-
-    private UUID allocateLine(UUID order, UUID line, UUID lot, String quantity) throws Exception {
-        UUID shipment = id(call(post(SO + order + "/shipments"), null, 200, 201));
-        call(post(SO + order + "/allocate"), Map.of("lineItemId", line, "shipmentId", shipment, "stockItemId", lot, "quantity", quantity), 200, 201);
-        return shipment;
-    }
-
-    private UUID pay(UUID order, String amount) throws Exception {
-        return lastPayment(call(post(SO + order + "/payments"),
-                Map.of("amount", amount, "paymentMethod", "CASH", "moneyAccountId", cash), 200, 201));
-    }
-
-    private static UUID lastPayment(JsonNode order) {
-        JsonNode payments = order.get("payments");
-        return UUID.fromString(payments.get(payments.size() - 1).get("id").asText());
-    }
-
-    private UUID receipt(String amount, List<?> allocations) throws Exception {
-        return id(call(post("/api/v1/sales-orders/customer-receipts"), Map.of("customerId", customer, "amount", amount,
-                "paymentMethod", "CASH", "moneyAccountId", cash, "allocations", allocations), 200, 201));
-    }
-
-    private UUID returnOrder(UUID order, String fee) throws Exception {
-        return id(call(post("/api/v1/return-orders"), Map.of("customerId", customer, "salesOrderId", order, "restockingFee", fee), 200, 201));
-    }
-
-    private UUID returnLine(UUID rma, UUID order, String quantity) throws Exception {
-        UUID shipped = jdbc.queryForObject("select a.stock_item_id from sales_order_allocations a join sales_order_line_items l "
-                + "on l.id = a.line_item_id where l.sales_order_id = ? limit 1", UUID.class, order);
-        return UUID.fromString(call(post(RMA + rma + "/lines"), Map.of("stockItemId", shipped, "quantity", quantity), 200, 201)
-                .get("lines").get(0).get("id").asText());
-    }
-
-    private void receive(UUID rma, UUID line, String outcome) throws Exception {
-        call(post(RMA + rma + "/lines/" + line + "/receive"), Map.of("quarantineLocationId", location, "outcome", outcome), 200);
-    }
-
-    private UUID settle(UUID rma, String type, String amount, boolean money) throws Exception {
-        Map<String, Object> body = new HashMap<>(Map.of("settlementType", type, "amount", amount));
-        if (money) {
-            body.put("moneyAccountId", cash);
-        }
-        JsonNode settlements = call(post(RMA + rma + "/settlements"), body, 200, 201).get("settlements");
-        return UUID.fromString(settlements.get(settlements.size() - 1).get("id").asText());
-    }
-
-    private static MockHttpServletRequestBuilder patch(String url) {
-        return org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(url);
-    }
-
-    private static UUID id(JsonNode node) {
-        return UUID.fromString(node.get("id").asText());
-    }
-
-    private JsonNode call(MockHttpServletRequestBuilder request, Object body, Integer... expected) throws Exception {
-        var response = perform(request, body);
-        String content = response.getContentAsString(StandardCharsets.UTF_8);
-        assertThat(response.getStatus()).as(content).isIn((Object[]) expected);
-        return content.isEmpty() ? null : objectMapper.readTree(content);
-    }
-
-    private org.springframework.mock.web.MockHttpServletResponse perform(MockHttpServletRequestBuilder request, Object body) throws Exception {
-        request.header(HttpHeaders.AUTHORIZATION, "Bearer " + tenant.accessToken())
-                .header(TenantAuthAndContextFilter.PROXY_SECRET_HEADER, proxySecret)
-                .header("Idempotency-Key", UUID.randomUUID().toString());
-        if (body != null) {
-            request.contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(body));
-        }
-        return mockMvc.perform(request).andReturn().getResponse();
     }
 }

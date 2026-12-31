@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -16,4 +17,6 @@ public interface PurchaseReturnOrderRepository extends JpaRepository<PurchaseRet
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select r from PurchaseReturnOrder r where r.id = :id")
     Optional<PurchaseReturnOrder> findByIdForUpdate(@Param("id") UUID id);
+
+    List<PurchaseReturnOrder> findByStatusNot(String status);
 }

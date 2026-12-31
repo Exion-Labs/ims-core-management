@@ -9,5 +9,6 @@ public enum AuditCategory {
     PURCHASING,
     FULFILLMENT,
     MANUFACTURING,
-    COLLABORATION_IO
+    COLLABORATION_IO,
+    FINANCE
 }

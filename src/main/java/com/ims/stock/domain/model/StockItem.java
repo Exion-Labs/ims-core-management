@@ -4,6 +4,8 @@ import com.ims.common.VersionedTenantEntity;
 import com.ims.shared.Money;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 
 import java.math.BigDecimal;
@@ -28,6 +30,13 @@ public class StockItem extends VersionedTenantEntity {
         QUARANTINED,
         RETURNED,
         IN_TRANSIT
+    }
+
+    /** Where the lot came from, when no purchase explains it. */
+    public enum Origin {
+        FOUND,
+        OWNER,
+        CUSTOMER_RETURN
     }
 
     @Column(name = "part_id", nullable = false)
@@ -78,6 +87,20 @@ public class StockItem extends VersionedTenantEntity {
 
     @Column(name = "custom_barcode", length = 128)
     private String customBarcode;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "origin", length = 24)
+    private Origin origin;
+
+    /** The part of this lot's value that counts as stock of the business. It must match StockItemRepository.sumOwnedStock. */
+    public BigDecimal ownedValue() {
+        return isOwned() ? Money.round(bookValue) : Money.ZERO;
+    }
+
+    public boolean isOwned() {
+        return customerId == null && installedInId == null && !building && quantity.signum() > 0
+                && !Status.RETURNED.name().equals(status) && !Status.LOST.name().equals(status) && !Status.DESTROYED.name().equals(status);
+    }
 
     public boolean countsTowardInStock() {
         if (building || customerId != null || installedInId != null) {
@@ -177,6 +200,11 @@ public class StockItem extends VersionedTenantEntity {
         changeUnitCost(unitCost);
     }
 
+    /** Uses the value on the source document, which can differ by a cent from quantity multiplied by unit cost. */
+    public void useDocumentValue(BigDecimal value) {
+        this.bookValue = value;
+    }
+
     public void changeUnitCost(BigDecimal unitCost) {
         this.purchasePrice = unitCost;
         this.bookValue = unitCost == null ? null : Money.amount(quantity, unitCost);
@@ -207,6 +235,7 @@ public class StockItem extends VersionedTenantEntity {
         this.quantity = units;
         this.purchasePrice = source.purchasePrice;
         this.currency = source.currency;
+        this.origin = source.origin;
     }
 
     /** Adds units at the given unit cost, or at the lot's own cost when it is null. */
@@ -258,6 +287,14 @@ public class StockItem extends VersionedTenantEntity {
 
     public void setBuilding(boolean building) {
         this.building = building;
+    }
+
+    public Origin getOrigin() {
+        return origin;
+    }
+
+    public void setOrigin(Origin origin) {
+        this.origin = origin;
     }
 
     public String getCustomBarcode() {

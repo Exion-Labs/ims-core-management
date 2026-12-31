@@ -1,5 +1,6 @@
 package com.ims.manufacturing.application;
 
+import com.ims.accounting.spi.BooksPort;
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditAction;
 import com.ims.common.audit.AuditRecorder;
@@ -153,6 +154,7 @@ public class BuildService {
     private final AuditRecorder auditRecorder;
     private final BusinessDateService businessDates;
     private final OutboxWriter outboxWriter;
+    private final BooksPort books;
 
     public BuildService(
             BuildOrderRepository buildOrderRepository,
@@ -164,7 +166,8 @@ public class BuildService {
             ReferenceSequenceService sequenceService,
             AuditRecorder auditRecorder,
             BusinessDateService businessDates,
-            OutboxWriter outboxWriter
+            OutboxWriter outboxWriter,
+            BooksPort books
     ) {
         this.buildOrderRepository = buildOrderRepository;
         this.buildLineRepository = buildLineRepository;
@@ -176,6 +179,7 @@ public class BuildService {
         this.auditRecorder = auditRecorder;
         this.businessDates = businessDates;
         this.outboxWriter = outboxWriter;
+        this.books = books;
     }
 
     @Transactional(readOnly = true)
@@ -246,8 +250,14 @@ public class BuildService {
         return toView(requireBuildOrder(id));
     }
 
+    /** Build costs are not recorded yet, so a build would leave the stock value wrong in the ledger. */
+    private void requireBooksNotStarted() {
+        books.requireNotStarted("Builds are not available after the books have started, because build costs are not recorded yet");
+    }
+
     @Transactional
     public BuildOrderView createBuildOrder(CreateBuildOrderCommand cmd) {
+        requireBooksNotStarted();
         if (cmd.partId() == null) {
             throw new ValidationException("partId is required");
         }
@@ -312,6 +322,7 @@ public class BuildService {
 
     @Transactional
     public BuildOrderView startBuild(UUID buildId) {
+        requireBooksNotStarted();
         BuildOrder build = requireBuildOrderForUpdate(buildId);
         if (!BuildOrder.Status.PENDING.name().equals(build.getStatus())
                 && !BuildOrder.Status.ON_HOLD.name().equals(build.getStatus())) {
@@ -326,6 +337,7 @@ public class BuildService {
 
     @Transactional
     public BuildAllocationView allocateStock(UUID buildId, AllocateStockCommand cmd) {
+        requireBooksNotStarted();
         BuildOrder build = requireBuildOrderForUpdate(buildId);
         BuildOrderSnapshot before = toBuildSnapshot(build);
         if (BuildOrder.Status.COMPLETED.name().equals(build.getStatus())
@@ -395,6 +407,7 @@ public class BuildService {
 
     @Transactional
     public BuildOrderView autoAllocateFifo(UUID buildId) {
+        requireBooksNotStarted();
         requireBuildOrderForUpdate(buildId);
         List<BuildLine> lines = buildLineRepository.findByBuildOrderIdOrderByCreatedAtAsc(buildId);
         for (BuildLine line : lines) {
@@ -425,6 +438,7 @@ public class BuildService {
 
     @Transactional
     public StockReadPort.StockItemView createBuildOutput(UUID buildId, CreateBuildOutputCommand cmd) {
+        requireBooksNotStarted();
         BuildOrder build = requireBuildOrderForUpdate(buildId);
         if (BuildOrder.Status.COMPLETED.name().equals(build.getStatus())
                 || BuildOrder.Status.CANCELLED.name().equals(build.getStatus())) {
@@ -483,6 +497,7 @@ public class BuildService {
 
     @Transactional
     public BuildOrderView completeBuildOutput(UUID buildId, CompleteBuildOutputCommand cmd) {
+        requireBooksNotStarted();
         BuildOrder build = requireBuildOrderForUpdate(buildId);
         BuildOrderSnapshot before = toBuildSnapshot(build);
         if (cmd.outputStockItemId() == null) {

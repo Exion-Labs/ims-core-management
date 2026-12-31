@@ -26,6 +26,7 @@ public enum Feature {
     WALK_IN_BOOKINGS(FeatureType.BOOLEAN, false, "Walk-in & unregistered guest appointment bookings", 6, List.of(APPOINTMENTS)),
     RETURNS(FeatureType.BOOLEAN, false, "RMA return orders & quarantine disposition", 6, List.of(SALES)),
     TRANSFERS(FeatureType.BOOLEAN, false, "Two-stage warehouse-to-warehouse transfer orders", 6, List.of()),
+    ACCOUNTING(FeatureType.BOOLEAN, false, "Ledger, expenses, cash and bank, and financial reports", 7, List.of(PURCHASING, SALES, RETURNS)),
     PRICING_ROLLUP(FeatureType.BOOLEAN, false, "Automated multi-level BOM cost rollup", 7, List.of(MANUFACTURING)),
     CUSTOM_REPORTS(FeatureType.BOOLEAN, false, "Tenant-customizable PDF document & label templates", 7, List.of()),
     WEBHOOKS(FeatureType.BOOLEAN, false, "HMAC-signed outbound webhooks", 7, List.of(API_ACCESS)),

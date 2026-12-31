@@ -58,6 +58,11 @@ public class BusinessDateService {
         return instant.atZone(zone()).toLocalDate();
     }
 
+    /** The moment at which the date begins in the tenant time zone. */
+    public Instant startOf(LocalDate date) {
+        return date.atStartOfDay(zone()).toInstant();
+    }
+
     private static ValidationException futureDate(String fieldName, LocalDate requested, LocalDate today) {
         return new ValidationException(fieldName + " (" + requested + ") cannot be later than today (" + today + ")");
     }

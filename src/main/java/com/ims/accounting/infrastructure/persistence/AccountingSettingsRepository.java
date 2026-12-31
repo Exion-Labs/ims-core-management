@@ -15,4 +15,9 @@ public interface AccountingSettingsRepository extends JpaRepository<AccountingSe
     @Lock(LockModeType.PESSIMISTIC_READ)
     @Query("select s from AccountingSettings s")
     Optional<AccountingSettings> findForPosting();
+
+    /** Exclusive lock: waits for postings in progress and holds back new ones. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from AccountingSettings s")
+    Optional<AccountingSettings> findForUpdate();
 }

@@ -104,6 +104,23 @@ public interface StockItemRepository extends JpaRepository<StockItem, UUID>, Jpa
             """)
     OwnedStockTotals sumOwnedStock();
 
+    record PartStockValue(UUID partId, BigDecimal units, BigDecimal value, long lotCount, long valuedLotCount) {
+    }
+
+    /** The same stock as sumOwnedStock, for each item. */
+    @Query("""
+            select new com.ims.stock.infrastructure.persistence.StockItemRepository$PartStockValue(
+                s.partId, sum(s.quantity), sum(s.bookValue), count(s), count(s.bookValue))
+            from StockItem s
+            where s.quantity > 0
+              and s.customerId is null
+              and s.installedInId is null
+              and s.building = false
+              and s.status not in ('RETURNED', 'LOST', 'DESTROYED')
+            group by s.partId
+            """)
+    List<PartStockValue> sumOwnedStockByPart();
+
     @Query("""
             select s from StockItem s
             where s.id in :ids

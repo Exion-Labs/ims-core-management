@@ -11,4 +11,14 @@ public interface MoneyAccountPort {
      *         is not active, or does not apply
      */
     void check(UUID moneyAccountId, boolean movesMoney);
+
+    /**
+     * Checks the account chosen when a payment is voided.
+     *
+     * @param originalAccountId the account of the payment, or null
+     * @param returnedThrough   the account that the money went back through, when a check was returned or the money was
+     *                          paid back; null when the payment was entered by mistake
+     * @throws com.ims.shared.exception.ValidationException also when the payment was a check and no account is chosen
+     */
+    void checkVoid(UUID originalAccountId, UUID returnedThrough, boolean movedMoney);
 }

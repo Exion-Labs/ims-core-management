@@ -55,6 +55,15 @@ public final class FulfillmentAuditEntry {
         );
     }
 
+    public static AuditEntry receiptRefund(
+            AuditAction action, CustomerReceiptSnapshot before, CustomerReceiptSnapshot after, String reason, Map<String, Object> details
+    ) {
+        return new AuditEntry(
+                AuditCategory.FULFILLMENT, AuditEntityType.CUSTOMER_PAYMENT_RECEIPT, after.id(), after.receiptNumber(),
+                action, AuditOutcome.SUCCESS, reason, after.receiptNumber(), null, before, after, details
+        );
+    }
+
     public static AuditEntry createRma(ReturnOrderSnapshot after) {
         return new AuditEntry(
                 AuditCategory.FULFILLMENT, AuditEntityType.RETURN_ORDER, after.id(), after.reference(),

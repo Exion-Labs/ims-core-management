@@ -34,6 +34,10 @@ public class JournalLine extends BaseTenantEntity {
     @Column(name = "order_id")
     private UUID orderId;
 
+    /** The item sold. Set on lines for sales, sales returns, and cost of goods sold when they concern one item. */
+    @Column(name = "part_id")
+    private UUID partId;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "cash_flow_category", length = 16)
     private CashFlowCategory cashFlowCategory;
@@ -42,18 +46,19 @@ public class JournalLine extends BaseTenantEntity {
     }
 
     public JournalLine(UUID journalId, UUID accountId, BigDecimal debit, BigDecimal credit,
-                       UUID partnerId, UUID orderId, CashFlowCategory cashFlowCategory) {
+                       UUID partnerId, UUID orderId, UUID partId, CashFlowCategory cashFlowCategory) {
         this.journalId = journalId;
         this.accountId = accountId;
         this.debit = debit;
         this.credit = credit;
         this.partnerId = partnerId;
         this.orderId = orderId;
+        this.partId = partId;
         this.cashFlowCategory = cashFlowCategory;
     }
 
     public JournalLine reversedFor(UUID reversalId) {
-        return new JournalLine(reversalId, accountId, credit, debit, partnerId, orderId, cashFlowCategory);
+        return new JournalLine(reversalId, accountId, credit, debit, partnerId, orderId, partId, cashFlowCategory);
     }
 
     public UUID getJournalId() { return journalId; }
@@ -62,5 +67,6 @@ public class JournalLine extends BaseTenantEntity {
     public BigDecimal getCredit() { return credit; }
     public UUID getPartnerId() { return partnerId; }
     public UUID getOrderId() { return orderId; }
+    public UUID getPartId() { return partId; }
     public CashFlowCategory getCashFlowCategory() { return cashFlowCategory; }
 }

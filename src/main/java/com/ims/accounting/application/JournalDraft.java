@@ -15,7 +15,7 @@ public final class JournalDraft {
 
     /** Exactly one of role and accountId is set. */
     record Line(AccountRole role, UUID accountId, BigDecimal debit, BigDecimal credit,
-                UUID partnerId, UUID orderId, CashFlowCategory cashFlowCategory) {
+                UUID partnerId, UUID orderId, UUID partId, CashFlowCategory cashFlowCategory) {
     }
 
     final LocalDate date;
@@ -44,13 +44,23 @@ public final class JournalDraft {
 
     /** Adds a debit when the amount is positive and a credit when it is negative. */
     public JournalDraft add(AccountRole role, BigDecimal amount, UUID partnerId, UUID orderId) {
-        lines.add(new Line(role, null, amount.max(BigDecimal.ZERO), amount.min(BigDecimal.ZERO).negate(), partnerId, orderId, null));
+        return addPart(role, amount, partnerId, orderId, null);
+    }
+
+    /** The same for sales, sales returns, and cost of goods sold of one item. */
+    public JournalDraft addPart(AccountRole role, BigDecimal amount, UUID partnerId, UUID orderId, UUID partId) {
+        lines.add(new Line(role, null, amount.max(BigDecimal.ZERO), amount.min(BigDecimal.ZERO).negate(), partnerId, orderId, partId, null));
         return this;
+    }
+
+    /** The same for an account that no posting rule refers to by role, such as an expense category. */
+    public JournalDraft addAccount(UUID accountId, BigDecimal amount) {
+        return addMoney(accountId, amount, null, null, null);
     }
 
     /** Adds money received when the amount is positive and money paid when it is negative. */
     public JournalDraft addMoney(UUID accountId, BigDecimal amount, UUID partnerId, UUID orderId, CashFlowCategory category) {
-        lines.add(new Line(null, accountId, amount.max(BigDecimal.ZERO), amount.min(BigDecimal.ZERO).negate(), partnerId, orderId, category));
+        lines.add(new Line(null, accountId, amount.max(BigDecimal.ZERO), amount.min(BigDecimal.ZERO).negate(), partnerId, orderId, null, category));
         return this;
     }
 }

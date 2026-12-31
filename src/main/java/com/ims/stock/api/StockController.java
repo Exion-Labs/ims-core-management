@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -319,6 +320,24 @@ public class StockController {
     @PreAuthorize("hasAuthority('FINANCE:VIEW')")
     public StockValuationService.StockValuationView stockValuation() {
         return valuationService.currentValue();
+    }
+
+    @GetMapping("/stock/valuation/items")
+    @PreAuthorize("hasAuthority('FINANCE:VIEW')")
+    public List<StockValuationService.PartValueView> stockValuationByItem() {
+        return valuationService.valueByPart();
+    }
+
+    @GetMapping("/stock/movements")
+    @PreAuthorize("hasAuthority('STOCK:VIEW')")
+    public Page<StockService.StockMovementView> listMovements(
+            @RequestParam LocalDate from,
+            @RequestParam LocalDate to,
+            @RequestParam(required = false) UUID partId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size
+    ) {
+        return stockService.listMovements(from, to, partId, PaginationUtils.pageable(page, size, 100, Sort.by(Sort.Direction.DESC, "createdAt")));
     }
 
     @PostMapping("/stock/reconcile")

@@ -7,6 +7,7 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 
+import java.math.BigDecimal;
 import java.util.UUID;
 
 @Entity
@@ -32,6 +33,10 @@ public class MoneyAccount extends VersionedTenantEntity {
     @Column(nullable = false)
     private boolean active = true;
 
+    /** Entered during setup. Null when the user has not entered it, and on accounts added after the books started. */
+    @Column(name = "opening_balance", precision = 19, scale = 2)
+    private BigDecimal openingBalance;
+
     protected MoneyAccount() {
     }
 
@@ -41,6 +46,16 @@ public class MoneyAccount extends VersionedTenantEntity {
         this.ledgerAccountId = ledgerAccountId;
     }
 
+    public void update(String name, boolean active) {
+        this.name = name;
+        this.active = active;
+    }
+
+    public void setOpeningBalance(BigDecimal openingBalance) {
+        this.openingBalance = openingBalance;
+    }
+
+    public BigDecimal getOpeningBalance() { return openingBalance; }
     public String getName() { return name; }
     public Kind getKind() { return kind; }
     public UUID getLedgerAccountId() { return ledgerAccountId; }

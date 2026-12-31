@@ -251,6 +251,47 @@ public class SalesOrderController {
         );
     }
 
+    /** Pays unused credit back to the customer. */
+    @PostMapping("/customer-receipts/{receiptId}/refunds")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public SalesOrderService.CustomerPaymentReceiptView refundCustomerReceipt(
+            @PathVariable UUID receiptId,
+            @Valid @RequestBody SalesOrderService.RefundReceiptCommand cmd
+    ) {
+        return salesOrderService.refundReceipt(receiptId, cmd);
+    }
+
+    @PostMapping("/customer-receipts/{receiptId}/refunds/{refundId}/void")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public SalesOrderService.CustomerPaymentReceiptView voidCustomerReceiptRefund(
+            @PathVariable UUID receiptId,
+            @PathVariable UUID refundId,
+            @Valid @RequestBody(required = false) SalesOrderService.VoidPaymentCommand cmd
+    ) {
+        return salesOrderService.voidReceiptRefund(receiptId, refundId, cmd);
+    }
+
+    /** Only the business owner approves a price reduction, so an administrator permission is needed. */
+    @PostMapping("/{id}/credit-notes")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAuthority('FINANCE:ADMIN')")
+    public SalesOrderService.CustomerPaymentReceiptView issueCreditNote(
+            @PathVariable UUID id,
+            @Valid @RequestBody SalesOrderService.IssueCreditNoteCommand cmd
+    ) {
+        return salesOrderService.issueCreditNote(id, cmd);
+    }
+
+    @PostMapping("/credit-notes/{creditNoteId}/void")
+    @PreAuthorize("hasAuthority('FINANCE:ADMIN')")
+    public SalesOrderService.CustomerPaymentReceiptView voidCreditNote(
+            @PathVariable UUID creditNoteId,
+            @Valid @RequestBody(required = false) SalesOrderService.VoidPaymentCommand cmd
+    ) {
+        return salesOrderService.voidCreditNote(creditNoteId, cmd);
+    }
+
     @PostMapping("/customer-receipts/{receiptId}/void")
     @PreAuthorize("hasAuthority('ORDER:UPDATE')")
     public SalesOrderService.CustomerPaymentReceiptView voidCustomerReceipt(

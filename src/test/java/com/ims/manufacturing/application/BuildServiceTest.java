@@ -1,5 +1,6 @@
 package com.ims.manufacturing.application;
 
+import com.ims.accounting.spi.BooksPort;
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditRecorder;
 import com.ims.common.outbox.OutboxWriter;
@@ -45,6 +46,7 @@ class BuildServiceTest {
     @Mock private ReferenceSequenceService sequenceService;
     @Mock private AuditRecorder auditRecorder;
     @Mock private OutboxWriter outboxWriter;
+    @Mock private BooksPort books;
 
     @InjectMocks
     private BuildService service;

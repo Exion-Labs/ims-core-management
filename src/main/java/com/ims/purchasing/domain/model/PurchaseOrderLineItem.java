@@ -1,6 +1,7 @@
 package com.ims.purchasing.domain.model;
 
 import com.ims.common.VersionedTenantEntity;
+import com.ims.shared.Money;
 import com.ims.shared.OrderDiscountCalculator;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -28,6 +29,10 @@ public class PurchaseOrderLineItem extends VersionedTenantEntity {
 
     @Column(name = "received", nullable = false, precision = 19, scale = 4)
     private BigDecimal received = BigDecimal.ZERO;
+
+    /** Net value of the packs received so far. Null when none, or when received before V37. */
+    @Column(name = "received_value", precision = 19, scale = 2)
+    private BigDecimal receivedValue;
 
     @Column(name = "pack_quantity", nullable = false, precision = 19, scale = 4)
     private BigDecimal packQuantity = BigDecimal.ONE;
@@ -58,6 +63,40 @@ public class PurchaseOrderLineItem extends VersionedTenantEntity {
 
     @Column(name = "notes", length = 500)
     private String notes;
+
+    /**
+     * Records packs as received and returns their share of the line total. The running value is rounded, not each
+     * receipt, so that the receipts always add up to the line total.
+     */
+    public BigDecimal receive(BigDecimal packs, BigDecimal lineTotal) {
+        BigDecimal before = receivedValue(lineTotal);
+        received = received.add(packs);
+        receivedValue = calculatedValue(lineTotal);
+        return receivedValue.subtract(before);
+    }
+
+    /** Value recorded for the packs received, or their calculated value when an earlier version did not record it. */
+    public BigDecimal receivedValue(BigDecimal lineTotal) {
+        return receivedValue != null ? receivedValue : calculatedValue(lineTotal);
+    }
+
+    public void recordMissingReceivedValue(BigDecimal lineTotal) {
+        if (receivedValue == null && received.signum() > 0) {
+            receivedValue = calculatedValue(lineTotal);
+        }
+    }
+
+    public BigDecimal getReceivedValue() {
+        return receivedValue;
+    }
+
+    public void setReceivedValue(BigDecimal receivedValue) {
+        this.receivedValue = receivedValue;
+    }
+
+    private BigDecimal calculatedValue(BigDecimal lineTotal) {
+        return lineTotal.multiply(received).divide(quantity, Money.SCALE, Money.ROUNDING);
+    }
 
     public BigDecimal remainingPacks() {
         return quantity.subtract(received).max(BigDecimal.ZERO);

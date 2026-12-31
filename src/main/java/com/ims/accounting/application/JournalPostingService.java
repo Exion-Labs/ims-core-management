@@ -83,7 +83,7 @@ public class JournalPostingService {
         Journal journal = new Journal(draft.date, draft.eventType, draft.sourceType, draft.sourceId, draft.eventKey,
                 draft.description, lines.size(), Money.round(debits), reversedId);
         return save(journal, lines, l -> new JournalLine(journal.getId(), accountId(l, accounts),
-                Money.round(l.debit()), Money.round(l.credit()), l.partnerId(), l.orderId(), l.cashFlowCategory()));
+                Money.round(l.debit()), Money.round(l.credit()), l.partnerId(), l.orderId(), l.partId(), l.cashFlowCategory()));
     }
 
     /**

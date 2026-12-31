@@ -62,7 +62,9 @@ class LedgerIntegrationTest {
     @Test
     void setupCreatesOneAccountForEachRoleAndCanBeRepeated() {
         TenantContext.runAs(tenant, setup::prepare);
-        assertThat(count("gl_accounts")).isEqualTo(AccountRole.values().length);
+        int equipment = 1; // its account is also a system account
+        assertThat(count("expense_categories")).isGreaterThan(equipment);
+        assertThat(count("gl_accounts")).isEqualTo(AccountRole.values().length + count("expense_categories") - equipment);
         assertThat(count("accounting_settings")).isEqualTo(1);
     }
 

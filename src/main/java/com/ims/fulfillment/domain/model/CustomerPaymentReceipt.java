@@ -43,6 +43,10 @@ public class CustomerPaymentReceipt extends VersionedTenantEntity {
     @Column(name = "money_account_id")
     private UUID moneyAccountId;
 
+    /** The delivered order whose price was reduced. Set only on a credit note, which is a receipt without money. */
+    @Column(name = "credit_note_order_id")
+    private UUID creditNoteOrderId;
+
     @Column(name = "voided", nullable = false)
     private boolean voided = false;
 
@@ -55,6 +59,9 @@ public class CustomerPaymentReceipt extends VersionedTenantEntity {
     @Column(name = "voided_by")
     private UUID voidedBy;
 
+    public UUID getCreditNoteOrderId() { return creditNoteOrderId; }
+    public void setCreditNoteOrderId(UUID creditNoteOrderId) { this.creditNoteOrderId = creditNoteOrderId; }
+    public boolean isCreditNote() { return creditNoteOrderId != null; }
     public String getReceiptNumber() { return receiptNumber; }
     public void setReceiptNumber(String receiptNumber) { this.receiptNumber = receiptNumber; }
     public UUID getCustomerId() { return customerId; }

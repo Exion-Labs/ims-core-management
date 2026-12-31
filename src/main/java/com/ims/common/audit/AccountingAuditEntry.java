@@ -8,6 +8,13 @@ public final class AccountingAuditEntry {
     private AccountingAuditEntry() {
     }
 
+    public static AuditEntry action(
+            AuditAction action, AuditEntityType entityType, UUID entityId, String label, String reason, Map<String, Object> details
+    ) {
+        return new AuditEntry(AuditCategory.FINANCE, entityType, entityId, label, action, AuditOutcome.SUCCESS, reason,
+                null, null, null, null, details);
+    }
+
     /** Records that a user reviewed an old entry and confirmed it without a change. */
     public static AuditEntry confirmedAsIs(
             AuditCategory category, AuditEntityType documentType, UUID documentId, String reference,

@@ -130,11 +130,11 @@ public class StockPortAdapter implements StockReadPort, StockOperationsPort {
     @Override
     @Transactional
     public StockItemView createStock(CreateStockSpec spec) {
-        StockService.StockItemView v = stockService.createStock(new StockService.CreateStockCommand(
+        StockService.StockItemView v = stockService.createStockForDocument(new StockService.CreateStockCommand(
                 spec.partId(), spec.locationId(), spec.quantity(), spec.serialNumber(),
                 spec.batchCode(), spec.status(), spec.expiryDate(), spec.purchasePrice(),
                 spec.currency(), spec.packaging(), spec.building(), spec.customBarcode(), spec.notes()
-        ));
+        ), spec.bookValue());
         return new StockItemView(
                 v.id(), v.partId(), v.partIpn(), v.partName(), v.partUnit(), v.partTrackable(),
                 v.locationId(), v.locationName(), v.locationPathString(), v.parentItemId(),

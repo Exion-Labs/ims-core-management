@@ -85,6 +85,12 @@ public class SalesOrderLineItem extends BaseTenantEntity {
         return deliveredRevenue.subtract(before);
     }
 
+    public void recordMissingRevenue(BigDecimal lineTotal) {
+        if (deliveredRevenue == null && shipped.signum() > 0) {
+            deliveredRevenue = valueOfShipped(lineTotal);
+        }
+    }
+
     public void undoDelivery() {
         shipped = BigDecimal.ZERO;
         deliveredRevenue = null;

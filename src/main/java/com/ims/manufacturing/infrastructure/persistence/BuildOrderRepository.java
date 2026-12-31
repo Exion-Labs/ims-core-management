@@ -9,6 +9,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -20,4 +21,6 @@ public interface BuildOrderRepository extends JpaRepository<BuildOrder, UUID>, J
     Optional<BuildOrder> findByIdForUpdate(@Param("id") UUID id);
 
     List<BuildOrder> findByParentBuildIdOrderByCreatedAtAsc(UUID parentBuildId);
+
+    List<BuildOrder> findByStatusNotIn(Collection<String> statuses);
 }

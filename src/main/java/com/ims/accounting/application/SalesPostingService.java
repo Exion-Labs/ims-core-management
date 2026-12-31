@@ -1,9 +1,7 @@
 package com.ims.accounting.application;
 
-import com.ims.accounting.domain.model.CashFlowCategory;
 import com.ims.accounting.domain.model.LedgerEvent;
 import com.ims.accounting.infrastructure.persistence.JournalLineRepository;
-import com.ims.accounting.infrastructure.persistence.MoneyAccountRepository;
 import com.ims.accounting.spi.SalesPostingPort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -36,68 +34,73 @@ public class SalesPostingService implements SalesPostingPort {
 
     private final JournalPostingService journals;
     private final JournalLineRepository lineRepository;
-    private final MoneyAccountRepository moneyAccountRepository;
+    private final PostingSupport support;
 
-    public SalesPostingService(JournalPostingService journals, JournalLineRepository lineRepository,
-                               MoneyAccountRepository moneyAccountRepository) {
+    public SalesPostingService(JournalPostingService journals, JournalLineRepository lineRepository, PostingSupport support) {
         this.journals = journals;
         this.lineRepository = lineRepository;
-        this.moneyAccountRepository = moneyAccountRepository;
+        this.support = support;
     }
 
     @Override
-    public void goodsShipped(Order order, UUID shipmentId, String shipmentReference, LocalDate date,
-                             BigDecimal revenue, BigDecimal cost) {
+    public void goodsShipped(Order order, UUID shipmentId, String shipmentReference, LocalDate date, List<Item> items) {
         if (!journals.isOpenFor(date)) {
             return;
         }
         JournalDraft draft = new JournalDraft(date, LedgerEvent.GOODS_SHIPPED, ORDER, order.id(), "shipment:" + shipmentId,
                 "Shipment " + shipmentReference + " of " + order.reference());
-        changeOrderBalance(draft, order, revenue);
-        draft.add(SALES, revenue.negate(), order.customerId(), order.id());
-        draft.add(COST_OF_GOODS_SOLD, cost, order.customerId(), order.id());
+        changeOrderBalance(draft, order, revenue(items));
+        BigDecimal cost = BigDecimal.ZERO;
+        for (Item item : items) {
+            draft.addPart(SALES, item.revenue().negate(), order.customerId(), order.id(), item.partId());
+            draft.addPart(COST_OF_GOODS_SOLD, item.cost(), order.customerId(), order.id(), item.partId());
+            cost = cost.add(item.cost());
+        }
         draft.add(INVENTORY, cost.negate(), null, order.id());
         journals.post(draft);
     }
 
     @Override
-    public void servicesDelivered(Order order, LocalDate date, BigDecimal revenue) {
+    public void servicesDelivered(Order order, LocalDate date, List<Item> items) {
         if (!journals.isOpenFor(date)) {
             return;
         }
         JournalDraft draft = new JournalDraft(date, LedgerEvent.SERVICES_DELIVERED, ORDER, order.id(),
                 journals.nextKey("services:" + order.id()), "Services delivered on " + order.reference());
-        changeOrderBalance(draft, order, revenue);
-        draft.add(SALES, revenue.negate(), order.customerId(), order.id());
+        changeOrderBalance(draft, order, revenue(items));
+        items.forEach(i -> draft.addPart(SALES, i.revenue().negate(), order.customerId(), order.id(), i.partId()));
         journals.post(draft);
     }
 
     /** Services delivered before the start date are part of the opening balances, so they are not taken out of sales. */
     @Override
-    public void serviceDeliveryUndone(Order order, LocalDate date, BigDecimal revenue) {
+    public void serviceDeliveryUndone(Order order, LocalDate date, List<Item> items) {
         if (!journals.isOpenFor(date)) {
             return;
         }
-        BigDecimal posted = lineRepository.netDebit(order.id(), List.of(SALES), List.of(LedgerEvent.SERVICES_DELIVERED,
-                LedgerEvent.SERVICE_DELIVERY_UNDONE, LedgerEvent.ORDER_ROUNDING)).negate();
-        BigDecimal fromSales = revenue.min(posted.max(BigDecimal.ZERO));
+        BigDecimal left = lineRepository.netDebit(order.id(), List.of(SALES), List.of(LedgerEvent.SERVICES_DELIVERED,
+                LedgerEvent.SERVICE_DELIVERY_UNDONE, LedgerEvent.ORDER_ROUNDING)).negate().max(BigDecimal.ZERO);
         JournalDraft draft = new JournalDraft(date, LedgerEvent.SERVICE_DELIVERY_UNDONE, ORDER, order.id(),
                 journals.nextKey("services-undone:" + order.id()), "Service delivery undone on " + order.reference());
-        changeOrderBalance(draft, order, revenue.negate());
-        draft.add(SALES, fromSales, order.customerId(), order.id());
-        draft.add(OPENING_EQUITY, revenue.subtract(fromSales), order.customerId(), order.id());
+        changeOrderBalance(draft, order, revenue(items).negate());
+        for (Item item : items) {
+            BigDecimal fromSales = item.revenue().min(left);
+            left = left.subtract(fromSales);
+            draft.addPart(SALES, fromSales, order.customerId(), order.id(), item.partId());
+            draft.add(OPENING_EQUITY, item.revenue().subtract(fromSales), order.customerId(), order.id());
+        }
         journals.post(draft);
     }
 
     @Override
-    public void orderRounded(Order order, LocalDate date, BigDecimal difference) {
+    public void orderRounded(Order order, LocalDate date, UUID partId, BigDecimal difference) {
         if (!journals.isOpenFor(date)) {
             return;
         }
         JournalDraft draft = new JournalDraft(date, LedgerEvent.ORDER_ROUNDING, ORDER, order.id(),
                 journals.nextKey("order-rounding:" + order.id()), "Rounding difference on " + order.reference());
         changeOrderBalance(draft, order, difference);
-        draft.add(SALES, difference.negate(), order.customerId(), order.id());
+        draft.addPart(SALES, difference.negate(), order.customerId(), order.id(), partId);
         journals.post(draft);
     }
 
@@ -114,19 +117,19 @@ public class SalesPostingService implements SalesPostingPort {
         };
         JournalDraft draft = new JournalDraft(date, event, PAYMENT, payment.id(), paymentKey(payment.id()),
                 "Payment on " + order.reference());
-        fundingSide(draft, order, payment, payment.amount());
+        fundingSide(draft, order, payment, null, payment.amount());
         changeOrderBalance(draft, order, payment.amount().negate());
         journals.post(draft);
     }
 
     @Override
-    public void paymentVoided(Order order, Payment payment, LocalDate date) {
+    public void paymentVoided(Order order, Payment payment, UUID returnedThrough, LocalDate date) {
         if (!journals.isOpenFor(date)) {
             return;
         }
         JournalDraft draft = new JournalDraft(date, LedgerEvent.CUSTOMER_PAYMENT_VOIDED, PAYMENT, payment.id(),
                 "payment-void:" + payment.id(), "Payment voided on " + order.reference()).reverses(paymentKey(payment.id()));
-        fundingSide(draft, order, payment, payment.amount().negate());
+        fundingSide(draft, order, payment, returnedThrough, payment.amount().negate());
         changeOrderBalance(draft, order, payment.amount());
         journals.post(draft);
     }
@@ -136,34 +139,59 @@ public class SalesPostingService implements SalesPostingPort {
         if (!journals.isOpenFor(date)) {
             return;
         }
-        JournalDraft draft = new JournalDraft(date, LedgerEvent.CUSTOMER_PAYMENT, RECEIPT, receipt.id(), receiptKey(receipt.id()),
-                "Customer receipt " + receipt.number());
-        receiptLines(draft, receipt, 1);
+        JournalDraft draft = new JournalDraft(date, receipt.creditNote() ? LedgerEvent.PRICE_REDUCTION : LedgerEvent.CUSTOMER_PAYMENT,
+                RECEIPT, receipt.id(), receiptKey(receipt.id()), describe(receipt));
+        receiptLines(draft, receipt, null, 1);
         journals.post(draft);
     }
 
     @Override
-    public void receiptVoided(Receipt receipt, LocalDate date) {
+    public void receiptVoided(Receipt receipt, UUID returnedThrough, LocalDate date) {
         if (!journals.isOpenFor(date)) {
             return;
         }
-        JournalDraft draft = new JournalDraft(date, LedgerEvent.CUSTOMER_PAYMENT_VOIDED, RECEIPT, receipt.id(),
-                "receipt-void:" + receipt.id(), "Customer receipt " + receipt.number() + " voided").reverses(receiptKey(receipt.id()));
-        receiptLines(draft, receipt, -1);
+        JournalDraft draft = new JournalDraft(date, receipt.creditNote() ? LedgerEvent.PRICE_REDUCTION_VOIDED : LedgerEvent.CUSTOMER_PAYMENT_VOIDED,
+                RECEIPT, receipt.id(), "receipt-void:" + receipt.id(), describe(receipt) + " voided").reverses(receiptKey(receipt.id()));
+        receiptLines(draft, receipt, returnedThrough, -1);
         journals.post(draft);
     }
 
     @Override
-    public void returnReceived(Return returnOrder, UUID returnLineId, LocalDate date, BigDecimal credit, BigDecimal cost) {
+    public void creditRefunded(Refund refund, LocalDate date) {
+        if (!journals.isOpenFor(date)) {
+            return;
+        }
+        JournalDraft draft = new JournalDraft(date, LedgerEvent.CUSTOMER_ADVANCE_REFUNDED, RECEIPT, refund.id(), refundKey(refund.id()),
+                "Credit of " + refund.receiptNumber() + " paid back");
+        support.moneySide(draft, refund.moneyAccountId(), null, refund.amount().negate(), refund.customerId(), null);
+        draft.add(CUSTOMER_ADVANCES, refund.amount(), refund.customerId(), null);
+        journals.post(draft);
+    }
+
+    @Override
+    public void creditRefundVoided(Refund refund, UUID returnedThrough, LocalDate date) {
+        if (!journals.isOpenFor(date)) {
+            return;
+        }
+        JournalDraft draft = new JournalDraft(date, LedgerEvent.CUSTOMER_ADVANCE_REFUND_VOIDED, RECEIPT, refund.id(),
+                "receipt-refund-void:" + refund.id(), "Credit of " + refund.receiptNumber() + " paid back, voided")
+                .reverses(refundKey(refund.id()));
+        support.moneySide(draft, refund.moneyAccountId(), returnedThrough, refund.amount(), refund.customerId(), null);
+        draft.add(CUSTOMER_ADVANCES, refund.amount().negate(), refund.customerId(), null);
+        journals.post(draft);
+    }
+
+    @Override
+    public void returnReceived(Return returnOrder, UUID returnLineId, UUID partId, LocalDate date, BigDecimal credit, BigDecimal cost) {
         if (!journals.isOpenFor(date)) {
             return;
         }
         JournalDraft draft = new JournalDraft(date, LedgerEvent.CUSTOMER_RETURN_RECEIVED, RETURN, returnOrder.id(),
                 "return-line:" + returnLineId, "Goods returned on " + returnOrder.reference());
-        draft.add(SALES_RETURNS, credit, returnOrder.customerId(), null);
+        draft.addPart(SALES_RETURNS, credit, returnOrder.customerId(), null, partId);
         draft.add(CUSTOMER_CREDIT, credit.negate(), returnOrder.customerId(), null);
         draft.add(INVENTORY, cost, null, null);
-        draft.add(COST_OF_GOODS_SOLD, cost.negate(), returnOrder.customerId(), null);
+        draft.addPart(COST_OF_GOODS_SOLD, cost.negate(), returnOrder.customerId(), null, partId);
         journals.post(draft);
     }
 
@@ -186,28 +214,32 @@ public class SalesPostingService implements SalesPostingPort {
         }
         JournalDraft draft = new JournalDraft(date, LedgerEvent.CUSTOMER_RETURN_SETTLED, RETURN, returnOrder.id(),
                 settlementKey(settlement.id()), "Settlement of " + returnOrder.reference());
-        moneySide(draft, settlement.moneyAccountId(), settlement.amount(), returnOrder.customerId(), null);
+        support.moneySide(draft, settlement.moneyAccountId(), null, settlement.amount(), returnOrder.customerId(), null);
         draft.add(CUSTOMER_CREDIT, settlement.amount().negate(), returnOrder.customerId(), null);
         journals.post(draft);
     }
 
     @Override
-    public void returnSettlementVoided(Return returnOrder, Settlement settlement, LocalDate date) {
+    public void returnSettlementVoided(Return returnOrder, Settlement settlement, UUID returnedThrough, LocalDate date) {
         if (!journals.isOpenFor(date)) {
             return;
         }
         JournalDraft draft = new JournalDraft(date, LedgerEvent.CUSTOMER_RETURN_SETTLEMENT_VOIDED, RETURN, returnOrder.id(),
                 "return-settlement-void:" + settlement.id(), "Settlement of " + returnOrder.reference() + " voided")
                 .reverses(settlementKey(settlement.id()));
-        moneySide(draft, settlement.moneyAccountId(), settlement.amount().negate(), returnOrder.customerId(), null);
+        support.moneySide(draft, settlement.moneyAccountId(), returnedThrough, settlement.amount().negate(), returnOrder.customerId(), null);
         draft.add(CUSTOMER_CREDIT, settlement.amount(), returnOrder.customerId(), null);
         journals.post(draft);
     }
 
-    private void receiptLines(JournalDraft draft, Receipt receipt, int sign) {
+    private void receiptLines(JournalDraft draft, Receipt receipt, UUID returnedThrough, int sign) {
         BigDecimal factor = BigDecimal.valueOf(sign);
         BigDecimal unallocated = receipt.amount();
-        moneySide(draft, receipt.moneyAccountId(), receipt.amount().multiply(factor), receipt.customerId(), null);
+        if (receipt.creditNote()) {
+            draft.add(support.correctsOpening(draft) ? OPENING_EQUITY : SALES_RETURNS, receipt.amount().multiply(factor), receipt.customerId(), null);
+        } else {
+            support.moneySide(draft, receipt.moneyAccountId(), returnedThrough, receipt.amount().multiply(factor), receipt.customerId(), null);
+        }
         for (Allocation allocation : receipt.allocations()) {
             changeOrderBalance(draft, allocation.order(), allocation.amount().multiply(factor).negate());
             unallocated = unallocated.subtract(allocation.amount());
@@ -215,38 +247,28 @@ public class SalesPostingService implements SalesPostingPort {
         draft.add(CUSTOMER_ADVANCES, unallocated.multiply(factor).negate(), receipt.customerId(), null);
     }
 
-    private void fundingSide(JournalDraft draft, Order order, Payment payment, BigDecimal amount) {
+    private void fundingSide(JournalDraft draft, Order order, Payment payment, UUID returnedThrough, BigDecimal amount) {
         switch (payment.source()) {
-            case MONEY -> moneySide(draft, payment.moneyAccountId(), amount, order.customerId(), order.id());
+            case MONEY -> support.moneySide(draft, payment.moneyAccountId(), returnedThrough, amount, order.customerId(), order.id());
             case RECEIPT, ADVANCE -> draft.add(CUSTOMER_ADVANCES, amount, order.customerId(), null);
             case CREDIT -> draft.add(CUSTOMER_CREDIT, amount, order.customerId(), null);
         }
     }
 
-    /**
-     * A payment from before the start date has no journal, and the opening cash was counted separately. Voiding it
-     * therefore corrects opening equity instead of a cash or bank account.
-     */
-    private void moneySide(JournalDraft draft, UUID moneyAccountId, BigDecimal amount, UUID partnerId, UUID orderId) {
-        if (draft.reversesEventKey != null && !journals.isPosted(draft.reversesEventKey)) {
-            draft.add(OPENING_EQUITY, amount, partnerId, orderId);
-            return;
-        }
-        UUID accountId = moneyAccountRepository.findById(moneyAccountId)
-                .orElseThrow(() -> new IllegalStateException("Money account not found: " + moneyAccountId)).getLedgerAccountId();
-        draft.addMoney(accountId, amount, partnerId, orderId, CashFlowCategory.OPERATING);
+    private static BigDecimal revenue(List<Item> items) {
+        return items.stream().map(Item::revenue).reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
-    /**
-     * Changes what the customer owes on an order. A balance above zero is a receivable and a balance below zero is an
-     * advance. The change is split by the balance before and after it, so the sequence of shipments, payments, and
-     * voids does not matter.
-     */
     private void changeOrderBalance(JournalDraft draft, Order order, BigDecimal change) {
-        BigDecimal before = lineRepository.netDebit(order.id(), List.of(ACCOUNTS_RECEIVABLE, CUSTOMER_ADVANCES));
-        BigDecimal after = before.add(change);
-        draft.add(ACCOUNTS_RECEIVABLE, after.max(BigDecimal.ZERO).subtract(before.max(BigDecimal.ZERO)), order.customerId(), order.id());
-        draft.add(CUSTOMER_ADVANCES, after.min(BigDecimal.ZERO).subtract(before.min(BigDecimal.ZERO)), order.customerId(), order.id());
+        support.changeOrderBalance(draft, ACCOUNTS_RECEIVABLE, CUSTOMER_ADVANCES, order.customerId(), order.id(), change);
+    }
+
+    private static String describe(Receipt receipt) {
+        return (receipt.creditNote() ? "Credit note " : "Customer receipt ") + receipt.number();
+    }
+
+    private static String refundKey(UUID id) {
+        return "receipt-refund:" + id;
     }
 
     private static String paymentKey(UUID id) {

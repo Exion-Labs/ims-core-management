@@ -48,6 +48,8 @@ public enum AuditAction {
     MERGE_COST,
     CORRECT_COST,
     WRITE_DOWN,
+    START_BOOKS,
+    CLOSE_PERIOD,
     IMPORT,
     EXPORT
 }

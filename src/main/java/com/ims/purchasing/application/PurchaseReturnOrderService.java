@@ -1,5 +1,7 @@
 package com.ims.purchasing.application;
 
+import com.ims.accounting.spi.MoneyAccountPort;
+import com.ims.accounting.spi.PurchasePostingPort;
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditAction;
 import com.ims.common.audit.AuditRecorder;
@@ -228,7 +230,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             BigDecimal amount,
             @Size(max = 32) String paymentMethod,
             @Size(max = 128) String reference,
-            @Size(max = 500) String notes
+            @Size(max = 500) String notes,
+            UUID moneyAccountId
     ) {}
 
     private final PurchaseReturnOrderRepository rtvRepository;
@@ -247,6 +250,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
     private final AuditRecorder auditRecorder;
     private final BusinessDateService businessDates;
     private final OutboxWriter outboxWriter;
+    private final MoneyAccountPort moneyAccounts;
+    private final PurchasePostingPort ledger;
 
     public PurchaseReturnOrderService(
             PurchaseReturnOrderRepository rtvRepository,
@@ -264,7 +269,9 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             ReferenceSequenceService sequenceService,
             AuditRecorder auditRecorder,
             BusinessDateService businessDates,
-            OutboxWriter outboxWriter
+            OutboxWriter outboxWriter,
+            MoneyAccountPort moneyAccounts,
+            PurchasePostingPort ledger
     ) {
         this.rtvRepository = rtvRepository;
         this.lineRepository = lineRepository;
@@ -282,6 +289,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         this.auditRecorder = auditRecorder;
         this.businessDates = businessDates;
         this.outboxWriter = outboxWriter;
+        this.moneyAccounts = moneyAccounts;
+        this.ledger = ledger;
     }
 
     @Override
@@ -543,6 +552,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 .sorted()
                 .forEach(stockOperationsPort::lockStockItemForUpdate);
 
+        BigDecimal debit = Money.ZERO;
+        BigDecimal cost = Money.ZERO;
         for (PurchaseReturnLineItem line : lines) {
             StockReadPort.StockItemSnapshot returned = stockOperationsPort.returnStockToSupplier(
                     line.getStockItemId(),
@@ -554,6 +565,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 line.setStockItemId(returned.id());
                 lineRepository.saveAndFlush(line);
             }
+            debit = debit.add(Money.amount(line.getQuantity(), line.getUnitDebitPrice()));
+            cost = cost.add(Money.round(returned.bookValue()));
         }
 
         if (cmd != null) {
@@ -566,6 +579,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
 
         rtv.setStatus(PurchaseReturnOrder.Status.SHIPPED.name());
         PurchaseReturnOrder saved = rtvRepository.saveAndFlush(rtv);
+        ledger.returnSent(ledgerReturn(rtv), rtv.getShippedDate(), debit, cost);
         saved = refreshCompletionStatus(saved, lines, settlementRepository.findByPurchaseReturnOrderIdOrderBySettledAtAsc(saved.getId()));
 
         PurchaseReturnOrderView view = toView(saved, true);
@@ -587,6 +601,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         }
         PurchaseReturnSnapshot before = toRtvSnapshot(toView(rtv, true));
 
+        BigDecimal stockValue = Money.ZERO;
         for (ReceiveReplacementLineRequest req : requests) {
             PurchaseReturnLineItem line = lineRepository.findByIdAndPurchaseReturnOrderIdForUpdate(req.lineItemId(), rtv.getId())
                     .orElseThrow(() -> new ResourceNotFoundException("Supplier return line not found: " + req.lineItemId()));
@@ -594,23 +609,30 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             if (req.quantity().compareTo(remaining) > 0) {
                 throw new BusinessRuleException("Cannot receive " + req.quantity() + " replacement units; only " + remaining + " expected");
             }
+            // The running value is rounded, so that several receipts add up to the value of the line.
+            BigDecimal value = Money.amount(line.getReplacementReceivedQty().add(req.quantity()), line.getUnitDebitPrice())
+                    .subtract(Money.amount(line.getReplacementReceivedQty(), line.getUnitDebitPrice()));
+            stockValue = stockValue.add(value);
 
             if (req.serialNumbers() != null && !req.serialNumbers().isEmpty()) {
                 if (BigDecimal.valueOf(req.serialNumbers().size()).compareTo(req.quantity()) != 0) {
                     throw new BusinessRuleException("Serial number count must match received replacement quantity");
                 }
-                for (String sn : req.serialNumbers()) {
+                BigDecimal assigned = Money.ZERO;
+                for (int i = 0; i < req.serialNumbers().size(); i++) {
+                    BigDecimal upToHere = value.multiply(BigDecimal.valueOf(i + 1L)).divide(req.quantity(), Money.SCALE, Money.ROUNDING);
                     stockOperationsPort.createStock(new StockOperationsPort.CreateStockSpec(
-                            line.getPartId(), req.locationId(), BigDecimal.ONE, sn, req.batchCode(), "OK",
+                            line.getPartId(), req.locationId(), BigDecimal.ONE, req.serialNumbers().get(i), req.batchCode(), "OK",
                             null, line.getUnitDebitPrice(), rtv.getCurrency(), null, false, null,
-                            req.notes() != null ? req.notes() : "Replacement for " + rtv.getReference()
+                            req.notes() != null ? req.notes() : "Replacement for " + rtv.getReference(), upToHere.subtract(assigned)
                     ));
+                    assigned = upToHere;
                 }
             } else {
                 stockOperationsPort.createStock(new StockOperationsPort.CreateStockSpec(
                         line.getPartId(), req.locationId(), req.quantity(), null, req.batchCode(), "OK",
                         null, line.getUnitDebitPrice(), rtv.getCurrency(), null, false, null,
-                        req.notes() != null ? req.notes() : "Replacement for " + rtv.getReference()
+                        req.notes() != null ? req.notes() : "Replacement for " + rtv.getReference(), value
                 ));
             }
 
@@ -621,6 +643,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         List<PurchaseReturnLineItem> allLines = lineRepository.findByPurchaseReturnOrderIdOrderByCreatedAtAsc(rtv.getId());
         List<PurchaseReturnSettlement> settlements = settlementRepository.findByPurchaseReturnOrderIdOrderBySettledAtAsc(rtv.getId());
         rtv.setStatus(PurchaseReturnOrder.Status.IN_PROGRESS.name());
+        ledger.replacementReceived(ledgerReturn(rtv), businessDates.today(), stockValue);
         PurchaseReturnOrder saved = refreshCompletionStatus(rtvRepository.saveAndFlush(rtv), allLines, settlements);
 
         PurchaseReturnOrderView view = toView(saved, true);
@@ -693,6 +716,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             throw new ValidationException("settlementType must be SUPPLIER_REFUND, SUPPLIER_CREDIT_NOTE, or PO_BALANCE_OFFSET");
         }
         String method = normalizePaymentMethod(cmd.paymentMethod(), settlementType);
+        moneyAccounts.check(cmd.moneyAccountId(), "SUPPLIER_REFUND".equals(settlementType));
 
         List<PurchaseReturnLineItem> lines = lineRepository.findByPurchaseReturnOrderIdOrderByCreatedAtAsc(rtv.getId());
         List<PurchaseReturnSettlement> existing = settlementRepository.findByPurchaseReturnOrderIdOrderBySettledAtAsc(rtv.getId());
@@ -747,6 +771,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             pop.setPaidAt(settlement.getSettledAt());
             pop.setNotes(cmd.notes());
             poPaymentRepository.saveAndFlush(pop);
+            ledger.paymentRecorded(PurchaseOrderService.ledgerOrder(linkedPo), PurchaseOrderService.ledgerPayment(pop),
+                    businessDates.toDate(pop.getPaidAt()));
 
             syncPurchaseOrderPaymentStatus(linkedPo);
 
@@ -806,7 +832,11 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 "SUPPLIER_CREDIT_NOTE".equals(settlementType) ? amount : null,
                 cmd.notes()
         );
+        settlement.setMoneyAccountId(cmd.moneyAccountId());
         settlementRepository.saveAndFlush(settlement);
+        if ("SUPPLIER_REFUND".equals(settlementType)) {
+            ledger.refundReceived(ledgerReturn(rtv), settlement.getId(), amount, cmd.moneyAccountId(), businessDates.toDate(settlement.getSettledAt()));
+        }
 
         List<PurchaseReturnSettlement> updatedSettlements = new ArrayList<>(existing);
         updatedSettlements.add(settlement);
@@ -840,6 +870,9 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         if (preSettlement.isVoided()) {
             throw new ConflictException("Settlement is already voided");
         }
+
+        UUID returnedThrough = cmd != null ? cmd.moneyAccountId() : null;
+        moneyAccounts.checkVoid(preSettlement.getMoneyAccountId(), returnedThrough, "SUPPLIER_REFUND".equals(preSettlement.getSettlementType()));
 
         // Lock in order: PurchaseOrder -> PurchaseOrderPayment -> PurchaseReturnOrder -> PurchaseReturnSettlement
         // to match PurchaseOrderService.voidPayment and avoid lock cycles.
@@ -890,6 +923,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 popToVoid.setVoidReason(reason);
                 poPaymentRepository.saveAndFlush(popToVoid);
                 if (poToSync != null) {
+                    ledger.paymentVoided(PurchaseOrderService.ledgerOrder(poToSync), PurchaseOrderService.ledgerPayment(popToVoid), null,
+                            businessDates.toDate(now));
                     syncPurchaseOrderPaymentStatus(poToSync);
                 }
             }
@@ -899,6 +934,10 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         settlement.setVoidedAt(now);
         settlement.setVoidReason(reason);
         settlementRepository.saveAndFlush(settlement);
+        if ("SUPPLIER_REFUND".equals(settlement.getSettlementType())) {
+            ledger.refundVoided(ledgerReturn(rtv), settlement.getId(), Money.round(settlement.getAmount()), settlement.getMoneyAccountId(),
+                    returnedThrough, businessDates.toDate(now));
+        }
 
         if (PurchaseReturnOrder.Status.COMPLETE.name().equals(rtv.getStatus())) {
             rtv.setStatus(PurchaseReturnOrder.Status.IN_PROGRESS.name());
@@ -1167,6 +1206,10 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 .setScale(Money.SCALE, Money.ROUNDING);
         po.setPaymentStatus(PaymentTermsUtils.computePaymentStatus(po.getStatus(), !poLines.isEmpty() || !poExtras.isEmpty(), total, settled));
         poRepository.saveAndFlush(po);
+    }
+
+    private static PurchasePostingPort.Return ledgerReturn(PurchaseReturnOrder rtv) {
+        return new PurchasePostingPort.Return(rtv.getId(), rtv.getReference(), rtv.getSupplierId());
     }
 
     private PurchaseReturnOrder requireRtv(UUID id) {

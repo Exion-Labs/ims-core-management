@@ -1,5 +1,7 @@
 package com.ims.purchasing.application;
 
+import com.ims.accounting.spi.MoneyAccountPort;
+import com.ims.accounting.spi.PurchasePostingPort;
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditAction;
 import com.ims.common.audit.AuditRecorder;
@@ -311,11 +313,17 @@ public class PurchaseOrderService {
             UUID sourceRtvSettlementId,
             @Size(max = 128) String reference,
             Instant paidAt,
-            @Size(max = 500) String notes
+            @Size(max = 500) String notes,
+            UUID moneyAccountId
     ) {}
 
+    /**
+     * @param moneyAccountId the account the money came back to, when the supplier paid it back; blank when the payment
+     *                       was entered by mistake
+     */
     public record VoidPurchaseOrderPaymentCommand(
-            @Size(max = 250) String reason
+            @Size(max = 250) String reason,
+            UUID moneyAccountId
     ) {}
 
     private final PurchaseOrderRepository poRepository;
@@ -334,6 +342,8 @@ public class PurchaseOrderService {
     private final AuditRecorder auditRecorder;
     private final BusinessDateService businessDates;
     private final OutboxWriter outboxWriter;
+    private final MoneyAccountPort moneyAccounts;
+    private final PurchasePostingPort ledger;
 
     public PurchaseOrderService(
             PurchaseOrderRepository poRepository,
@@ -351,7 +361,9 @@ public class PurchaseOrderService {
             EntitlementFacade entitlementFacade,
             AuditRecorder auditRecorder,
             BusinessDateService businessDates,
-            OutboxWriter outboxWriter
+            OutboxWriter outboxWriter,
+            MoneyAccountPort moneyAccounts,
+            PurchasePostingPort ledger
     ) {
         this.poRepository = poRepository;
         this.lineRepository = lineRepository;
@@ -369,6 +381,8 @@ public class PurchaseOrderService {
         this.auditRecorder = auditRecorder;
         this.businessDates = businessDates;
         this.outboxWriter = outboxWriter;
+        this.moneyAccounts = moneyAccounts;
+        this.ledger = ledger;
     }
 
     @Transactional(readOnly = true)
@@ -781,7 +795,10 @@ public class PurchaseOrderService {
         extra.setQuantity(cmd.quantity() != null ? cmd.quantity() : BigDecimal.ONE);
         extra.setUnitPrice(cmd.unitPrice());
         extra.setCurrency(po.getCurrency());
+        boolean goodsReceived = anyReceived(lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId));
+        BigDecimal charged = goodsReceived ? extra.charge() : Money.ZERO;
         extraLineRepository.saveAndFlush(extra);
+        ledger.extraCostAdded(ledgerOrder(po), extra.getId(), businessDates.today(), charged);
         refreshAndSavePaymentStatus(po);
         PurchaseOrderView view = toPurchaseOrderView(po);
         auditRecorder.record(PurchasingAuditEntry.editPo(before, toPoSnapshot(view)));
@@ -931,6 +948,9 @@ public class PurchaseOrderService {
 
         lineRepository.deleteAll(removed);
         lineRepository.saveAllAndFlush(kept);
+        extras.forEach(PurchaseOrderExtraLine::charge);
+        extraLineRepository.saveAllAndFlush(extras);
+        ledger.orderRounded(ledgerOrder(po), businessDates.today(), assignRoundingDifference(po, kept, kept.getLast()));
         po.setStatus(PurchaseOrder.Status.COMPLETE.name());
         po.setCompleteDate(businessDates.today());
         refreshAndSavePaymentStatus(po, true, newTotal);
@@ -940,6 +960,18 @@ public class PurchaseOrderService {
                 action, before, toPoSnapshot(view), reason, null,
                 Map.of("linesRemoved", removed.size())));
         return view;
+    }
+
+    /** Records the value of goods received by an earlier version. Called when the books start. */
+    @Transactional
+    public void recordMissingReceivedValue() {
+        for (UUID poId : lineRepository.findOrdersWithoutReceivedValue()) {
+            PurchaseOrder po = requirePoForUpdate(poId);
+            List<PurchaseOrderLineItem> lines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+            var breakdown = computeBreakdown(po, lines);
+            lines.forEach(l -> l.recordMissingReceivedValue(breakdown.linesByKey().get(l.getId()).effectiveLineTotal()));
+            lineRepository.saveAllAndFlush(lines);
+        }
     }
 
     /** Enters the price of a line that was saved at zero because the price was missing, even after receipt. */
@@ -952,6 +984,7 @@ public class PurchaseOrderService {
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
         saveDiscountSharesIfReceived(po);
         line.setUnitPrice(unitPrice);
+        line.setReceivedValue(null);
         lineRepository.saveAndFlush(line);
         return savePriceEntry(po, before, reason);
     }
@@ -965,6 +998,9 @@ public class PurchaseOrderService {
         assertPriceMissing(extra.getUnitPrice());
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
         extra.setUnitPrice(unitPrice);
+        if (extra.getChargedAmount() != null) {
+            extra.setChargedAmount(Money.amount(extra.getQuantity(), unitPrice));
+        }
         extraLineRepository.saveAndFlush(extra);
         return savePriceEntry(po, before, reason);
     }
@@ -1081,8 +1117,8 @@ public class PurchaseOrderService {
         List<PurchaseOrderLineItem> poLinesBeforeReceive = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
         var receiveBreakdown = computeBreakdown(po, poLinesBeforeReceive);
 
-        List<StockReadPort.StockItemView> createdStock = new ArrayList<>();
-
+        record Receipt(ReceiveLineRequest request, PurchaseOrderLineItem line, UUID locationId, BigDecimal value) {}
+        List<Receipt> receipts = new ArrayList<>();
         for (ReceiveLineRequest req : requests) {
             if (req.lineItemId() == null || req.quantityPacks() == null || req.quantityPacks().compareTo(BigDecimal.ZERO) <= 0) {
                 throw new ValidationException("lineItemId and positive quantityPacks are required");
@@ -1099,46 +1135,54 @@ public class PurchaseOrderService {
             if (destLocId == null) {
                 throw new ValidationException("Destination locationId is required for receiving");
             }
+            BigDecimal value = line.receive(req.quantityPacks(), receiveBreakdown.linesByKey().get(line.getId()).effectiveLineTotal());
+            lineRepository.saveAndFlush(line);
+            receipts.add(new Receipt(req, line, destLocId, value));
+        }
 
-            var lineBreakdown = receiveBreakdown.linesByKey().get(line.getId());
-            BigDecimal effectiveUnitPrice = lineBreakdown != null && lineBreakdown.effectiveUnitPrice() != null
-                    ? lineBreakdown.effectiveUnitPrice()
-                    : line.getUnitPrice();
+        List<PurchaseOrderLineItem> allLines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+        boolean allComplete = allLines.stream().allMatch(l -> l.remainingPacks().compareTo(BigDecimal.ZERO) <= 0);
+        if (allComplete) {
+            Receipt last = receipts.removeLast();
+            BigDecimal difference = assignRoundingDifference(po, allLines, last.line());
+            receipts.add(new Receipt(last.request(), last.line(), last.locationId(), last.value().add(difference)));
+        }
 
+        List<StockReadPort.StockItemView> createdStock = new ArrayList<>();
+        BigDecimal stockValue = Money.ZERO;
+        for (Receipt receipt : receipts) {
+            ReceiveLineRequest req = receipt.request();
+            PurchaseOrderLineItem line = receipt.line();
+            BigDecimal effectiveUnitPrice = receiveBreakdown.linesByKey().get(line.getId()).effectiveUnitPrice();
             BigDecimal internalQty = req.quantityPacks().multiply(line.getPackQuantity());
             BigDecimal internalUnitCost = line.getPackQuantity().compareTo(BigDecimal.ZERO) > 0
                     ? effectiveUnitPrice.divide(line.getPackQuantity(), 6, RoundingMode.HALF_UP)
                     : effectiveUnitPrice.setScale(6, RoundingMode.HALF_UP);
+            String notes = req.notes() != null ? req.notes() : "Received on " + po.getReference();
+            stockValue = stockValue.add(receipt.value());
 
             if (req.serialNumbers() != null && !req.serialNumbers().isEmpty()) {
                 if (BigDecimal.valueOf(req.serialNumbers().size()).compareTo(internalQty) != 0) {
                     throw new BusinessRuleException("Serial number count (" + req.serialNumbers().size() + ") must match received internal units (" + internalQty + ")");
                 }
-                for (String sn : req.serialNumbers()) {
+                BigDecimal assigned = Money.ZERO;
+                for (int i = 0; i < req.serialNumbers().size(); i++) {
+                    BigDecimal upToHere = receipt.value().multiply(BigDecimal.valueOf(i + 1L)).divide(internalQty, Money.SCALE, Money.ROUNDING);
                     createdStock.add(stockOperationsPort.createStock(new StockOperationsPort.CreateStockSpec(
-                            line.getPartId(), destLocId, BigDecimal.ONE, sn, req.batchCode(), "OK",
-                            null, internalUnitCost, line.getCurrency(), null, false, null,
-                            req.notes() != null ? req.notes() : "Received on " + po.getReference()
+                            line.getPartId(), receipt.locationId(), BigDecimal.ONE, req.serialNumbers().get(i), req.batchCode(), "OK",
+                            null, internalUnitCost, line.getCurrency(), null, false, null, notes, upToHere.subtract(assigned)
                     )));
+                    assigned = upToHere;
                 }
             } else {
                 createdStock.add(stockOperationsPort.createStock(new StockOperationsPort.CreateStockSpec(
-                        line.getPartId(), destLocId, internalQty, null, req.batchCode(), "OK",
-                        null, internalUnitCost, line.getCurrency(), null, false, null,
-                        req.notes() != null ? req.notes() : "Received on " + po.getReference()
+                        line.getPartId(), receipt.locationId(), internalQty, null, req.batchCode(), "OK",
+                        null, internalUnitCost, line.getCurrency(), null, false, null, notes, receipt.value()
                 )));
             }
-
-            line.setReceived(line.getReceived().add(req.quantityPacks()));
-            lineRepository.saveAndFlush(line);
-
             stockOperationsPort.adjustOnOrderDelta(line.getPartId(), internalQty.negate());
         }
 
-        List<PurchaseOrderLineItem> allLines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
-        boolean allComplete = allLines.stream().allMatch(l -> l.remainingPacks().compareTo(BigDecimal.ZERO) <= 0);
-
-        String oldStatus = po.getStatus();
         if (allComplete) {
             po.setStatus(PurchaseOrder.Status.COMPLETE.name());
             po.setCompleteDate(businessDates.today());
@@ -1146,6 +1190,11 @@ public class PurchaseOrderService {
             po.setStatus(PurchaseOrder.Status.IN_PROGRESS.name());
         }
         PurchaseOrder savedPo = poRepository.saveAndFlush(po);
+
+        List<PurchaseOrderExtraLine> extras = extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+        BigDecimal extraCosts = extras.stream().map(PurchaseOrderExtraLine::charge).reduce(Money.ZERO, BigDecimal::add);
+        extraLineRepository.saveAllAndFlush(extras);
+        ledger.goodsReceived(ledgerOrder(po), businessDates.today(), stockValue, extraCosts);
 
         auditRecorder.record(PurchasingAuditEntry.poAction(
                 AuditAction.RECEIVE, before, toPoSnapshot(toPurchaseOrderView(savedPo)), null, null,
@@ -1155,6 +1204,38 @@ public class PurchaseOrderService {
                 Map.of("reference", savedPo.getReference(), "status", savedPo.getStatus(), "itemsCreated", createdStock.size()));
 
         return new ReceiveLineResult(savedPo.getId(), savedPo.getStatus(), createdStock);
+    }
+
+    /**
+     * A percentage discount is rounded across the lines again whenever a line changes, which can move a cent between
+     * lines already received. When the order is complete, the last line takes that cent, so that the recorded value
+     * equals the order total.
+     */
+    private BigDecimal assignRoundingDifference(PurchaseOrder po, List<PurchaseOrderLineItem> lines, PurchaseOrderLineItem last) {
+        if (lines.stream().anyMatch(l -> l.getReceivedValue() == null)) {
+            return Money.ZERO;
+        }
+        BigDecimal recorded = lines.stream().map(PurchaseOrderLineItem::getReceivedValue).reduce(Money.ZERO, BigDecimal::add);
+        BigDecimal difference = Money.round(computeBreakdown(po, lines).netMerchandiseTotal().subtract(recorded));
+        if (difference.signum() != 0) {
+            last.setReceivedValue(last.getReceivedValue().add(difference));
+            lineRepository.saveAndFlush(last);
+        }
+        return difference;
+    }
+
+    static PurchasePostingPort.Order ledgerOrder(PurchaseOrder po) {
+        return new PurchasePostingPort.Order(po.getId(), po.getReference(), po.getSupplierId());
+    }
+
+    static PurchasePostingPort.Payment ledgerPayment(PurchaseOrderPayment payment) {
+        boolean withCredit = "RTV_OFFSET".equals(payment.getPaymentMethod()) || "SUPPLIER_CREDIT_NOTE".equals(payment.getPaymentMethod());
+        return new PurchasePostingPort.Payment(payment.getId(), withCredit, Money.round(payment.getAmount()), payment.getMoneyAccountId());
+    }
+
+    private void savePayment(PurchaseOrder po, PurchaseOrderPayment payment) {
+        paymentRepository.saveAndFlush(payment);
+        ledger.paymentRecorded(ledgerOrder(po), ledgerPayment(payment), businessDates.toDate(payment.getPaidAt()));
     }
 
     // =========================================================================
@@ -1190,6 +1271,7 @@ public class PurchaseOrderService {
         }
 
         Instant paidAt = businessDates.resolveInstant(cmd.paidAt(), "paidAt");
+        moneyAccounts.check(cmd.moneyAccountId(), DIRECT_PAYMENT_METHODS.contains(method));
 
         if (DIRECT_PAYMENT_METHODS.contains(method)) {
             PurchaseOrderPayment payment = new PurchaseOrderPayment();
@@ -1200,7 +1282,8 @@ public class PurchaseOrderService {
             payment.setReference(cmd.reference());
             payment.setPaidAt(paidAt);
             payment.setNotes(cmd.notes());
-            paymentRepository.saveAndFlush(payment);
+            payment.setMoneyAccountId(cmd.moneyAccountId());
+            savePayment(po, payment);
         } else {
             redeemSupplierCreditNote(po, amount, cmd.sourceRtvSettlementId(), cmd.reference(), paidAt, cmd.notes());
         }
@@ -1224,6 +1307,8 @@ public class PurchaseOrderService {
         if (payment.isVoided()) {
             throw new ConflictException("Payment is already voided");
         }
+        UUID returnedThrough = cmd != null ? cmd.moneyAccountId() : null;
+        moneyAccounts.checkVoid(payment.getMoneyAccountId(), returnedThrough, DIRECT_PAYMENT_METHODS.contains(payment.getPaymentMethod()));
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
 
         String reason = cmd != null && cmd.reason() != null && !cmd.reason().isBlank() ? cmd.reason().trim() : null;
@@ -1278,6 +1363,7 @@ public class PurchaseOrderService {
         payment.setVoidedAt(now);
         payment.setVoidReason(reason);
         paymentRepository.saveAndFlush(payment);
+        ledger.paymentVoided(ledgerOrder(po), ledgerPayment(payment), returnedThrough, businessDates.toDate(now));
 
         refreshAndSavePaymentStatus(po);
         PurchaseOrderView view = toPurchaseOrderView(po);
@@ -1546,7 +1632,7 @@ public class PurchaseOrderService {
         pop.setReference(reference);
         pop.setPaidAt(paidAt);
         pop.setNotes(notes);
-        paymentRepository.saveAndFlush(pop);
+        savePayment(po, pop);
     }
 
     private void assertTotalCoversSettled(UUID poId, BigDecimal newTotal) {
