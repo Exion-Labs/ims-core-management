@@ -3,6 +3,8 @@ package com.ims.catalog.domain.model;
 import com.ims.common.VersionedTenantEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 
 import java.math.BigDecimal;
@@ -65,6 +67,16 @@ public class Part extends VersionedTenantEntity {
 
     @Column(name = "virtual", nullable = false)
     private boolean virtual = false;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "item_type", nullable = false, length = 16)
+    private ItemType itemType = ItemType.GOODS;
+
+    @Column(name = "service_duration_mins")
+    private Integer serviceDurationMins;
+
+    @Column(name = "service_buffer_mins", nullable = false)
+    private int serviceBufferMins = 0;
 
     public String getIpn() {
         return ipn;
@@ -198,7 +210,33 @@ public class Part extends VersionedTenantEntity {
         return virtual;
     }
 
-    public void setVirtual(boolean virtual) {
-        this.virtual = virtual;
+    public ItemType getItemType() {
+        return itemType;
+    }
+
+    /** Keeps the legacy virtual flag in step with the item type. */
+    public void setItemType(ItemType itemType) {
+        this.itemType = itemType;
+        this.virtual = itemType == ItemType.SERVICE;
+    }
+
+    public boolean isService() {
+        return itemType == ItemType.SERVICE;
+    }
+
+    public Integer getServiceDurationMins() {
+        return serviceDurationMins;
+    }
+
+    public void setServiceDurationMins(Integer serviceDurationMins) {
+        this.serviceDurationMins = serviceDurationMins;
+    }
+
+    public int getServiceBufferMins() {
+        return serviceBufferMins;
+    }
+
+    public void setServiceBufferMins(int serviceBufferMins) {
+        this.serviceBufferMins = serviceBufferMins;
     }
 }

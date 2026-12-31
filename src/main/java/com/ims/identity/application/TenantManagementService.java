@@ -21,6 +21,7 @@ import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.entitlement.spi.TenantUsageContributor;
 import com.ims.identity.domain.model.ApiToken;
+import com.ims.identity.domain.model.BusinessVertical;
 import com.ims.identity.domain.model.Permission;
 import com.ims.identity.domain.model.Role;
 import com.ims.identity.domain.model.Tenant;
@@ -66,6 +67,7 @@ public class TenantManagementService {
             String tenantSlug,
             String baseCurrency,
             String timezone,
+            String businessVertical,
             Set<String> permissions,
             String planCode,
             String planName,
@@ -113,6 +115,7 @@ public class TenantManagementService {
     private final TenantSettingRepository tenantSettingRepository;
     private final ReferenceSequenceService referenceSequenceService;
     private final EntitlementFacade entitlementFacade;
+    private final DashboardService dashboardService;
     private final AuditRecorder auditRecorder;
     private final AuditEventRepository auditEventRepository;
     private final TabularExportPort tabularExportPort;
@@ -128,6 +131,7 @@ public class TenantManagementService {
             TenantSettingRepository tenantSettingRepository,
             ReferenceSequenceService referenceSequenceService,
             EntitlementFacade entitlementFacade,
+            DashboardService dashboardService,
             AuditRecorder auditRecorder,
             AuditEventRepository auditEventRepository,
             TabularExportPort tabularExportPort,
@@ -142,6 +146,7 @@ public class TenantManagementService {
         this.tenantSettingRepository = tenantSettingRepository;
         this.referenceSequenceService = referenceSequenceService;
         this.entitlementFacade = entitlementFacade;
+        this.dashboardService = dashboardService;
         this.auditRecorder = auditRecorder;
         this.auditEventRepository = auditEventRepository;
         this.tabularExportPort = tabularExportPort;
@@ -184,6 +189,7 @@ public class TenantManagementService {
                 tenant.getSlug(),
                 tenant.getBaseCurrency(),
                 tenant.getTimezone(),
+                tenant.getBusinessVertical(),
                 principal.permissions(),
                 entitlements.planCode(),
                 entitlements.planName(),
@@ -198,6 +204,18 @@ public class TenantManagementService {
 
     @Transactional
     public Tenant updateOrganization(String name, String baseCurrency, String timezone, String logoUrl) {
+        return updateOrganization(name, baseCurrency, timezone, logoUrl, null, false);
+    }
+
+    @Transactional
+    public Tenant updateOrganization(
+            String name,
+            String baseCurrency,
+            String timezone,
+            String logoUrl,
+            String businessVertical,
+            boolean applyDashboardPreset
+    ) {
         UUID tenantId = TenantContext.require();
         Tenant tenant = tenantRepository.findById(tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Tenant not found"));
@@ -219,8 +237,16 @@ public class TenantManagementService {
         if (logoUrl != null) {
             tenant.setLogoUrl(logoUrl.trim());
         }
+        BusinessVertical targetVertical = null;
+        if (businessVertical != null && !businessVertical.isBlank()) {
+            targetVertical = BusinessVertical.fromString(businessVertical);
+            tenant.setBusinessVertical(targetVertical.name());
+        }
         tenant.setUpdatedAt(Instant.now());
         Tenant saved = tenantRepository.save(tenant);
+        if (applyDashboardPreset && targetVertical != null) {
+            dashboardService.applyTenantPreset(targetVertical);
+        }
         auditRecorder.record(IdentityAuditEntry.editOrganization(before, toOrganizationSnapshot(saved)));
         return saved;
     }
@@ -363,6 +389,7 @@ public class TenantManagementService {
         boolean buildEnabled = entitlements.isEnabled(Feature.MANUFACTURING);
         boolean orderEnabled = entitlements.isEnabled(Feature.PURCHASING)
                 || entitlements.isEnabled(Feature.SALES)
+                || entitlements.isEnabled(Feature.APPOINTMENTS)
                 || entitlements.isEnabled(Feature.RETURNS)
                 || entitlements.isEnabled(Feature.TRANSFERS);
 

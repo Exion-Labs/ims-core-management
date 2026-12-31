@@ -22,6 +22,15 @@ public interface PurchaseOrderLineItemRepository extends JpaRepository<PurchaseO
 
     boolean existsBySupplierPartId(UUID supplierPartId);
 
+    @Query("""
+            select count(l) > 0 from PurchaseOrderLineItem l
+            join PurchaseOrder po on po.id = l.purchaseOrderId
+            where l.partId = :partId
+              and l.received < l.quantity
+              and po.status not in ('COMPLETE', 'CANCELLED')
+            """)
+    boolean existsUnreceivedOnOpenOrderByPartId(@Param("partId") UUID partId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select l from PurchaseOrderLineItem l where l.id = :id and l.purchaseOrderId = :poId")
     Optional<PurchaseOrderLineItem> findByIdAndPurchaseOrderIdForUpdate(

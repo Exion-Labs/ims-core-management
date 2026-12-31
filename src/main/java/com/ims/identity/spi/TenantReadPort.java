@@ -23,8 +23,21 @@ public interface TenantReadPort {
             String status,
             String baseCurrency,
             String timezone,
+            String businessVertical,
             Instant createdAt
-    ) {}
+    ) {
+        public TenantSummary(
+                UUID id,
+                String name,
+                String slug,
+                String status,
+                String baseCurrency,
+                String timezone,
+                Instant createdAt
+        ) {
+            this(id, name, slug, status, baseCurrency, timezone, "TRADE_SPAREPARTS", createdAt);
+        }
+    }
 
     record ActiveUserSummary(
             UUID id,

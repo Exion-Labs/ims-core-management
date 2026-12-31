@@ -63,6 +63,6 @@ class ReferenceSequenceServiceTest {
         assertThat(service.listAll()).containsExactly(existing);
 
         service.seedDefaultsIfEmpty();
-        verify(repository, times(8)).save(any(ReferenceSequence.class)); // 1 update + 7 seeded
+        verify(repository, times(9)).save(any(ReferenceSequence.class)); // 1 update + 8 seeded
     }
 }

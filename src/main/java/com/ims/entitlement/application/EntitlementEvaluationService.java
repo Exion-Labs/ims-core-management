@@ -109,7 +109,7 @@ public class EntitlementEvaluationService implements EntitlementFacade, Entitlem
                 Set.of(
                         Feature.API_ACCESS, Feature.IMPORT_EXPORT, Feature.SERIAL_TRACKING,
                         Feature.QUALITY_TESTS, Feature.BARCODES,
-                        Feature.PURCHASING, Feature.SALES,
+                        Feature.PURCHASING, Feature.SALES, Feature.APPOINTMENTS,
                         Feature.RETURNS, Feature.TRANSFERS
                 ),
                 Map.of(
@@ -138,7 +138,7 @@ public class EntitlementEvaluationService implements EntitlementFacade, Entitlem
                 Set.of(
                         Feature.API_ACCESS, Feature.IMPORT_EXPORT, Feature.SERIAL_TRACKING,
                         Feature.QUALITY_TESTS, Feature.BARCODES,
-                        Feature.PURCHASING, Feature.SALES,
+                        Feature.PURCHASING, Feature.SALES, Feature.APPOINTMENTS,
                         Feature.RETURNS, Feature.TRANSFERS, Feature.PRICING_ROLLUP,
                         Feature.WEBHOOKS, Feature.REALTIME
                 ),
@@ -155,7 +155,7 @@ public class EntitlementEvaluationService implements EntitlementFacade, Entitlem
                 Set.of(
                         Feature.API_ACCESS, Feature.IMPORT_EXPORT, Feature.SERIAL_TRACKING,
                         Feature.QUALITY_TESTS, Feature.BARCODES,
-                        Feature.PURCHASING, Feature.SALES,
+                        Feature.PURCHASING, Feature.SALES, Feature.APPOINTMENTS,
                         Feature.RETURNS, Feature.TRANSFERS, Feature.PRICING_ROLLUP,
                         Feature.CUSTOM_REPORTS, Feature.WEBHOOKS, Feature.REALTIME
                 ),
@@ -313,24 +313,36 @@ public class EntitlementEvaluationService implements EntitlementFacade, Entitlem
             Set<Feature> enabledFeatures,
             Map<Feature, Long> limits
     ) {
-        if (planRepository.findByCode(code).isPresent()) {
-            return;
+        Plan plan = planRepository.findByCode(code).orElseGet(() -> {
+            Plan created = new Plan();
+            created.setCode(code);
+            created.setName(name);
+            created.setDescription(description);
+            return planRepository.save(created);
+        });
+
+        List<PlanFeature> existingFeatures = planFeatureRepository.findByPlanId(plan.getId());
+        Set<String> existingKeys = new java.util.HashSet<>();
+        for (PlanFeature pf : existingFeatures) {
+            existingKeys.add(pf.getFeatureKey());
         }
-        Plan plan = new Plan();
-        plan.setCode(code);
-        plan.setName(name);
-        plan.setDescription(description);
-        plan = planRepository.save(plan);
 
         for (Feature f : Feature.values()) {
-            if (f.isCoreAlwaysOn()) {
+            if (f.isCoreAlwaysOn() || existingKeys.contains(f.name())) {
+                continue;
+            }
+            if (f == Feature.MANUFACTURING || f == Feature.MULTI_CURRENCY) {
                 continue;
             }
             PlanFeature pf = new PlanFeature();
             pf.setPlanId(plan.getId());
             pf.setFeatureKey(f.name());
             if (f.getType() == Feature.FeatureType.BOOLEAN) {
-                pf.setEnabled(enabledFeatures.contains(f));
+                boolean depSatisfied = f.getDependencies().stream().allMatch(dep ->
+                        enabledFeatures.contains(dep) || existingFeatures.stream()
+                                .anyMatch(epf -> epf.getFeatureKey().equals(dep.name()) && epf.isEnabled())
+                );
+                pf.setEnabled(enabledFeatures.contains(f) && depSatisfied);
             } else {
                 pf.setEnabled(true);
                 pf.setLimitValue(limits.getOrDefault(f, 10L));

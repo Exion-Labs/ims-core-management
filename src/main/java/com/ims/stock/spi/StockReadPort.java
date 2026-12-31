@@ -91,6 +91,9 @@ public interface StockReadPort {
 
     Map<UUID, StockSummaryView> getStockSummariesForParts(Collection<UUID> partIds);
 
+    /** True when the part has stock on hand (any status), allocations, or quantities on order or in production. */
+    boolean hasOpenStockActivity(UUID partId);
+
     LocationView requireLocation(UUID locationId);
 
     Map<UUID, LocationView> getLocations(Collection<UUID> locationIds);

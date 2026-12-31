@@ -66,6 +66,7 @@ public class ReferenceSequenceService {
                 {"PO", "PO-"},
                 {"BO", "BO-"},
                 {"SO", "SO-"},
+                {"APT", "APT-"},
                 {"RMA", "RMA-"},
                 {"RTV", "RTV-"},
                 {"RCPT", "RCPT-"},

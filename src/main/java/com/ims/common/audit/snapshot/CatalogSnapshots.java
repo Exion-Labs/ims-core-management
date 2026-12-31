@@ -27,7 +27,10 @@ public final class CatalogSnapshots {
             boolean salable,
             boolean virtual,
             UUID defaultLocationId,
-            String customBarcode
+            String customBarcode,
+            String itemType,
+            Integer serviceDurationMins,
+            int serviceBufferMins
     ) {}
 
     public record PartCategorySnapshot(
