@@ -19,6 +19,7 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 class CleanArchitectureRulesTest {
 
     private static final String[] MIGRATED_MODULES = {
+            "com.ims.accounting..",
             "com.ims.entitlement..",
             "com.ims.identity..",
             "com.ims.collaboration..",

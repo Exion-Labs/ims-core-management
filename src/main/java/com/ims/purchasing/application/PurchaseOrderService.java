@@ -69,6 +69,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 @RequiresFeature(Feature.PURCHASING)
@@ -892,7 +893,29 @@ public class PurchaseOrderService {
         if (countsOnOrder(po)) {
             releaseOnOrder(lines);
         }
+        return closeAtReceivedQuantity(po, lines, before, AuditAction.CLOSE_REMAINING, null);
+    }
 
+    /**
+     * Restores the supplier balance of an order that was cancelled after goods were received, which earlier
+     * versions allowed. Cancelling had already released the on-order quantity.
+     */
+    @Transactional
+    public PurchaseOrderView restoreCancelledOrder(UUID poId, String reason) {
+        PurchaseOrder po = requirePoForUpdate(poId);
+        List<PurchaseOrderLineItem> lines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+        if (!PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus()) || !anyReceived(lines)) {
+            throw new ConflictException("Only a cancelled order with received goods can be restored");
+        }
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
+        saveDiscountSharesIfReceived(po);
+        return closeAtReceivedQuantity(po, lines, before, AuditAction.RESTORE_BALANCE, reason);
+    }
+
+    private PurchaseOrderView closeAtReceivedQuantity(
+            PurchaseOrder po, List<PurchaseOrderLineItem> lines, PurchaseOrderSnapshot before, AuditAction action, String reason
+    ) {
+        UUID poId = po.getId();
         List<PurchaseOrderLineItem> kept = lines.stream().filter(l -> l.getReceived().signum() > 0).toList();
         List<PurchaseOrderLineItem> removed = lines.stream().filter(l -> l.getReceived().signum() == 0).toList();
         kept.forEach(l -> l.setQuantity(l.getReceived()));
@@ -914,8 +937,90 @@ public class PurchaseOrderService {
 
         PurchaseOrderView view = toPurchaseOrderView(po);
         auditRecorder.record(PurchasingAuditEntry.poAction(
-                AuditAction.CLOSE_REMAINING, before, toPoSnapshot(view), null, null,
+                action, before, toPoSnapshot(view), reason, null,
                 Map.of("linesRemoved", removed.size())));
+        return view;
+    }
+
+    /** Enters the price of a line that was saved at zero because the price was missing, even after receipt. */
+    @Transactional
+    public PurchaseOrderView enterMissingLinePrice(UUID poId, UUID lineId, BigDecimal unitPrice, String reason) {
+        PurchaseOrder po = requireActivePoForUpdate(poId);
+        PurchaseOrderLineItem line = lineRepository.findByIdAndPurchaseOrderIdForUpdate(lineId, poId)
+                .orElseThrow(() -> new ResourceNotFoundException("PO line item not found"));
+        assertPriceMissing(line.getUnitPrice());
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
+        saveDiscountSharesIfReceived(po);
+        line.setUnitPrice(unitPrice);
+        lineRepository.saveAndFlush(line);
+        return savePriceEntry(po, before, reason);
+    }
+
+    @Transactional
+    public PurchaseOrderView enterMissingExtraPrice(UUID poId, UUID extraLineId, BigDecimal unitPrice, String reason) {
+        PurchaseOrder po = requireActivePoForUpdate(poId);
+        PurchaseOrderExtraLine extra = extraLineRepository.findById(extraLineId)
+                .filter(e -> e.getPurchaseOrderId().equals(poId))
+                .orElseThrow(() -> new ResourceNotFoundException("PO extra line not found"));
+        assertPriceMissing(extra.getUnitPrice());
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
+        extra.setUnitPrice(unitPrice);
+        extraLineRepository.saveAndFlush(extra);
+        return savePriceEntry(po, before, reason);
+    }
+
+    private PurchaseOrder requireActivePoForUpdate(UUID poId) {
+        PurchaseOrder po = requirePoForUpdate(poId);
+        if (PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())) {
+            throw new ConflictException("Cannot enter a price on a cancelled order");
+        }
+        return po;
+    }
+
+    private static void assertPriceMissing(BigDecimal price) {
+        if (price.signum() != 0) {
+            throw new ConflictException("A price has already been entered");
+        }
+    }
+
+    private PurchaseOrderView savePriceEntry(PurchaseOrder po, PurchaseOrderSnapshot before, String reason) {
+        refreshAndSavePaymentStatus(po);
+        PurchaseOrderView view = toPurchaseOrderView(po);
+        auditRecorder.record(PurchasingAuditEntry.poAction(
+                AuditAction.ENTER_MISSING_PRICE, before, toPoSnapshot(view), reason, null, Map.of()));
+        return view;
+    }
+
+    /** Orders whose saved payment status differs from the one calculated from their total and payments. */
+    @Transactional(readOnly = true)
+    public List<UUID> findPaymentStatusDifferences() {
+        List<PurchaseOrder> orders = poRepository.findByStatusNot(PurchaseOrder.Status.CANCELLED.name());
+        Set<UUID> ids = orders.stream().map(PurchaseOrder::getId).collect(Collectors.toSet());
+        Map<UUID, List<PurchaseOrderLineItem>> lines = lineRepository.findByPurchaseOrderIdInOrderByCreatedAtAsc(ids).stream()
+                .collect(Collectors.groupingBy(PurchaseOrderLineItem::getPurchaseOrderId));
+        Map<UUID, List<PurchaseOrderExtraLine>> extras = extraLineRepository.findByPurchaseOrderIdInOrderByCreatedAtAsc(ids).stream()
+                .collect(Collectors.groupingBy(PurchaseOrderExtraLine::getPurchaseOrderId));
+        Map<UUID, List<PurchaseOrderPayment>> payments = paymentRepository.findByPurchaseOrderIdInOrderByPaidAtAsc(ids).stream()
+                .collect(Collectors.groupingBy(PurchaseOrderPayment::getPurchaseOrderId));
+        return orders.stream().filter(po -> {
+            List<PurchaseOrderLineItem> poLines = lines.getOrDefault(po.getId(), List.of());
+            List<PurchaseOrderExtraLine> poExtras = extras.getOrDefault(po.getId(), List.of());
+            String calculated = PaymentTermsUtils.computePaymentStatus(
+                    po.getStatus(), !poLines.isEmpty() || !poExtras.isEmpty(),
+                    computeTotalAmount(computeBreakdown(po, poLines), poExtras),
+                    sumNetSettled(payments.getOrDefault(po.getId(), List.of())));
+            return !calculated.equals(po.getPaymentStatus());
+        }).map(PurchaseOrder::getId).toList();
+    }
+
+    @Transactional
+    public PurchaseOrderView recalculatePaymentStatus(UUID poId, String reason) {
+        PurchaseOrder po = requirePoForUpdate(poId);
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
+        refreshAndSavePaymentStatus(po);
+        PurchaseOrderView view = toPurchaseOrderView(po);
+        auditRecorder.record(PurchasingAuditEntry.poAction(
+                AuditAction.RECALCULATE_PAYMENT_STATUS, before, toPoSnapshot(view), reason, null, Map.of()));
         return view;
     }
 

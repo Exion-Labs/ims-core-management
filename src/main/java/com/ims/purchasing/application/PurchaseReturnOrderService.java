@@ -493,6 +493,24 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         return view;
     }
 
+    /** Enters the price of a line that was saved at zero because the price was missing, even after shipment. */
+    @Transactional
+    public PurchaseReturnOrderView enterMissingLinePrice(UUID rtvId, UUID lineId, BigDecimal unitDebitPrice, String reason) {
+        PurchaseReturnOrder rtv = requireRtvForUpdate(rtvId);
+        PurchaseReturnLineItem line = lineRepository.findByIdAndPurchaseReturnOrderIdForUpdate(lineId, rtv.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Supplier return line not found: " + lineId));
+        if ("CANCELLED".equals(rtv.getStatus()) || line.getUnitDebitPrice().signum() != 0) {
+            throw new ConflictException("A price has already been entered, or the return is cancelled");
+        }
+        PurchaseReturnSnapshot before = toRtvSnapshot(toView(rtv, true));
+        line.setUnitDebitPrice(unitDebitPrice);
+        lineRepository.saveAndFlush(line);
+        PurchaseReturnOrderView view = toView(rtv, true);
+        auditRecorder.record(PurchasingAuditEntry.rtvAction(
+                AuditAction.ENTER_MISSING_PRICE, before, toRtvSnapshot(view), reason, Map.of("lineId", lineId.toString())));
+        return view;
+    }
+
     @Transactional
     public PurchaseReturnOrderView deleteLineItem(UUID rtvId, UUID lineId) {
         PurchaseReturnOrder rtv = requireRtvForUpdate(rtvId);

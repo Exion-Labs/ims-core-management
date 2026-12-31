@@ -529,6 +529,26 @@ public class ReturnOrderService {
         return view;
     }
 
+    /** Enters the credit price of a line that was saved at zero because the price was missing, even after receipt. */
+    @Transactional
+    public ReturnOrderView enterMissingLinePrice(UUID returnOrderId, UUID lineId, BigDecimal unitCreditPrice, String reason) {
+        ReturnOrder ro = requireReturnOrderForUpdate(returnOrderId);
+        ReturnOrderLineItem line = lineItemRepository.findById(lineId)
+                .filter(l -> l.getReturnOrderId().equals(ro.getId()))
+                .orElseThrow(() -> new ResourceNotFoundException("Return order line not found"));
+        if ("CANCELLED".equals(ro.getStatus()) || line.getUnitCreditPrice().signum() != 0) {
+            throw new ConflictException("A price has already been entered, or the return is cancelled");
+        }
+        ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
+        line.setUnitCreditPrice(unitCreditPrice);
+        line.setPriceOverridden(true);
+        lineItemRepository.saveAndFlush(line);
+        ReturnOrderView view = toView(ro, true);
+        auditRecorder.record(FulfillmentAuditEntry.rmaAction(
+                AuditAction.ENTER_MISSING_PRICE, before, toRmaSnapshot(view), reason, Map.of("lineId", lineId.toString())));
+        return view;
+    }
+
     @Transactional
     public ReturnOrderView deleteLineItem(UUID returnOrderId, UUID lineId) {
         ReturnOrder ro = requireReturnOrderForUpdate(returnOrderId);

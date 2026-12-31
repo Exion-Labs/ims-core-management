@@ -103,4 +103,16 @@ public interface StockItemRepository extends JpaRepository<StockItem, UUID>, Jpa
               and s.status not in ('RETURNED', 'LOST', 'DESTROYED')
             """)
     OwnedStockTotals sumOwnedStock();
+
+    @Query("""
+            select s from StockItem s
+            where s.id in :ids
+              and s.quantity > 0
+              and s.customerId is null
+              and s.installedInId is null
+              and s.building = false
+              and s.status not in ('RETURNED', 'LOST', 'DESTROYED')
+            order by s.partId, s.createdAt
+            """)
+    List<StockItem> findOwnedByIdIn(@Param("ids") Collection<UUID> ids);
 }

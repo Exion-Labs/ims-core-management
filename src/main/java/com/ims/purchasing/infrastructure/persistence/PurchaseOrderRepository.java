@@ -21,5 +21,7 @@ public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, UU
 
     Optional<PurchaseOrder> findByReference(String reference);
 
+    List<PurchaseOrder> findByStatusNot(String status);
+
     List<PurchaseOrder> findBySupplierIdAndStatusNot(UUID supplierId, String status);
 }

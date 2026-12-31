@@ -1188,7 +1188,25 @@ public class SalesOrderService {
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         saveDiscountSharesIfMoved(so);
         releaseUnshippedAllocations(lines);
+        return closeAtShippedQuantity(so, lines, before, AuditAction.CLOSE_REMAINING, null);
+    }
 
+    /** Restores the customer balance of an order that was cancelled after goods had shipped, which earlier versions allowed. */
+    @Transactional
+    public SalesOrderView restoreCancelledOrder(UUID salesOrderId, String reason) {
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
+        List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        if (!"CANCELLED".equals(so.getStatus()) || !anyMoved(lines)) {
+            throw new ConflictException("Only a cancelled order with shipped goods or delivered services can be restored");
+        }
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
+        saveDiscountSharesIfMoved(so);
+        return closeAtShippedQuantity(so, lines, before, AuditAction.RESTORE_BALANCE, reason);
+    }
+
+    private SalesOrderView closeAtShippedQuantity(
+            SalesOrder so, List<SalesOrderLineItem> lines, SalesOrderSnapshot before, AuditAction action, String reason
+    ) {
         List<SalesOrderLineItem> kept = lines.stream().filter(l -> l.getShipped().signum() > 0).toList();
         List<SalesOrderLineItem> removed = lines.stream().filter(l -> l.getShipped().signum() == 0).toList();
         kept.forEach(l -> l.setQuantity(l.getShipped()));
@@ -1216,9 +1234,59 @@ public class SalesOrderService {
 
         SalesOrderView view = toView(so, true);
         auditRecorder.record(FulfillmentAuditEntry.soAction(
-                AuditAction.CLOSE_REMAINING, before, toSoSnapshot(view), null, null,
+                action, before, toSoSnapshot(view), reason, null,
                 Map.of("linesRemoved", removed.size())
         ));
+        return view;
+    }
+
+    /** Enters the price of a line that was saved without one, even after shipment. Zero confirms that the item was free. */
+    @Transactional
+    public SalesOrderView enterMissingLinePrice(UUID salesOrderId, UUID lineId, BigDecimal salePrice, String reason) {
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
+        SalesOrderLineItem line = lineItemRepository.findById(lineId)
+                .filter(l -> l.getSalesOrderId().equals(so.getId()))
+                .orElseThrow(() -> new ResourceNotFoundException("Sales order line not found: " + lineId));
+        if ("CANCELLED".equals(so.getStatus()) || line.getSalePrice() != null) {
+            throw new ConflictException("A price has already been entered, or the order is cancelled");
+        }
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
+        saveDiscountSharesIfMoved(so);
+        line.setSalePrice(salePrice);
+        lineItemRepository.saveAndFlush(line);
+        refreshAndSavePaymentStatus(so);
+        SalesOrderView view = toView(so, true);
+        auditRecorder.record(FulfillmentAuditEntry.soAction(
+                AuditAction.ENTER_MISSING_PRICE, before, toSoSnapshot(view), reason, null, Map.of("lineId", lineId.toString())));
+        return view;
+    }
+
+    /** Orders whose saved payment status differs from the one calculated from their total and payments. */
+    @Transactional(readOnly = true)
+    public List<UUID> findPaymentStatusDifferences() {
+        List<SalesOrder> orders = salesOrderRepository.findByStatusNot("CANCELLED");
+        Set<UUID> ids = orders.stream().map(SalesOrder::getId).collect(Collectors.toSet());
+        Map<UUID, List<SalesOrderLineItem>> lines = lineItemRepository.findBySalesOrderIdInOrderByCreatedAtAsc(ids).stream()
+                .collect(Collectors.groupingBy(SalesOrderLineItem::getSalesOrderId));
+        Map<UUID, List<SalesOrderPayment>> payments = paymentRepository.findBySalesOrderIdInOrderByPaidAtAsc(ids).stream()
+                .collect(Collectors.groupingBy(SalesOrderPayment::getSalesOrderId));
+        return orders.stream().filter(so -> {
+            List<SalesOrderLineItem> soLines = lines.getOrDefault(so.getId(), List.of());
+            String calculated = PaymentTermsUtils.computePaymentStatus(
+                    so.getStatus(), !soLines.isEmpty(), computeBreakdown(so, soLines).netMerchandiseTotal(),
+                    sumNetSettled(payments.getOrDefault(so.getId(), List.of())));
+            return !calculated.equals(so.getPaymentStatus());
+        }).map(SalesOrder::getId).toList();
+    }
+
+    @Transactional
+    public SalesOrderView recalculatePaymentStatus(UUID salesOrderId, String reason) {
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
+        refreshAndSavePaymentStatus(so);
+        SalesOrderView view = toView(so, true);
+        auditRecorder.record(FulfillmentAuditEntry.soAction(
+                AuditAction.RECALCULATE_PAYMENT_STATUS, before, toSoSnapshot(view), reason, null, Map.of()));
         return view;
     }
 
