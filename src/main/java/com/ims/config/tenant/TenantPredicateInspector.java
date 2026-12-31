@@ -66,7 +66,11 @@ public class TenantPredicateInspector implements StatementInspector, HibernatePr
             "transfer_orders",
             "transfer_order_line_items",
             "report_templates",
-            "webhook_subscriptions"
+            "webhook_subscriptions",
+            "accounting_settings",
+            "gl_accounts",
+            "gl_journals",
+            "gl_journal_lines"
     );
 
     private static final Pattern TABLE_WORD_PATTERN = Pattern.compile("\\b([a-z_][a-z0-9_]*)\\b");
