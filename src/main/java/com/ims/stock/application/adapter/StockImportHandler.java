@@ -2,9 +2,12 @@ package com.ims.stock.application.adapter;
 
 import com.ims.stock.application.*;
 
+import com.ims.collaboration.spi.ImportModels;
 import com.ims.collaboration.spi.ImportTargetHandler;
+import com.ims.shared.exception.ValidationException;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
 import java.util.Map;
 
 @Component
@@ -19,6 +22,16 @@ public class StockImportHandler implements ImportTargetHandler {
     @Override
     public boolean supports(String targetType) {
         return "STOCK".equalsIgnoreCase(targetType) || "STOCK_ITEM".equalsIgnoreCase(targetType);
+    }
+
+    @Override
+    public List<ImportModels.RowValidationError> validateRow(Map<String, String> mappedRow) {
+        try {
+            StockService.parseImportedUnitCost(mappedRow);
+            return List.of();
+        } catch (ValidationException e) {
+            return List.of(new ImportModels.RowValidationError(0, "unitCost", e.getMessage()));
+        }
     }
 
     @Override

@@ -57,6 +57,7 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -196,7 +197,10 @@ public class ReturnOrderService {
     public record ReceiveReturnLineCommand(
             UUID quarantineLocationId,
             @Size(max = 32) String outcome,
-            String notes
+            String notes,
+            @PositiveOrZero(message = "unitCost must be >= 0")
+            @Digits(integer = 13, fraction = 6)
+            BigDecimal unitCost
     ) {}
 
     public record CreateOrLinkReplacementOrderCommand(
@@ -567,6 +571,12 @@ public class ReturnOrderService {
         };
         String trackingNote = "RMA " + ro.getReference() + " (" + outcome + ")" + (cmd.notes() != null ? ": " + cmd.notes() : "");
 
+        boolean soldOnOrder = line.getStockItemId() != null || line.getSalesOrderLineItemId() != null;
+        if (soldOnOrder && cmd.unitCost() != null) {
+            throw new BusinessRuleException("The cost of goods sold on an order comes from the original shipment; "
+                    + "use Correct cost on the stock item if that cost is wrong");
+        }
+
         if (line.getStockItemId() != null) {
             StockReadPort.StockItemSnapshot returned = stockOperationsPort.returnStockItemFromCustomer(
                     line.getStockItemId(),
@@ -588,7 +598,7 @@ public class ReturnOrderService {
                     null,
                     targetStatus,
                     null,
-                    null,
+                    soldOnOrder ? originalUnitCost(line) : cmd.unitCost(),
                     ro.getCurrency(),
                     null,
                     false,
@@ -618,6 +628,32 @@ public class ReturnOrderService {
                 Map.of("outcome", line.getOutcome(), "lineId", line.getId().toString())
         ));
         return view;
+    }
+
+    /**
+     * The cost of the lots shipped for the order line. The result is null (unknown) when any of those costs is unknown,
+     * or when the lots had different costs and the serial number does not show which one came back.
+     */
+    private BigDecimal originalUnitCost(ReturnOrderLineItem line) {
+        List<UUID> shippedIds = allocationRepository.findByLineItemIdOrderByCreatedAtAsc(line.getSalesOrderLineItemId()).stream()
+                .filter(SalesOrderAllocation::isShipped)
+                .map(SalesOrderAllocation::getStockItemId)
+                .distinct()
+                .toList();
+        Collection<StockReadPort.StockItemSnapshot> lots = stockReadPort.getStockItemSnapshots(shippedIds).values();
+        if (line.getSerialNumber() != null) {
+            Optional<StockReadPort.StockItemSnapshot> sameSerial = lots.stream()
+                    .filter(l -> line.getSerialNumber().equalsIgnoreCase(l.serialNumber()))
+                    .findFirst();
+            if (sameSerial.isPresent()) {
+                return sameSerial.get().purchasePrice();
+            }
+        }
+        if (lots.isEmpty() || lots.stream().anyMatch(l -> l.purchasePrice() == null)) {
+            return null;
+        }
+        BigDecimal cost = lots.iterator().next().purchasePrice();
+        return lots.stream().allMatch(l -> l.purchasePrice().compareTo(cost) == 0) ? cost : null;
     }
 
     @Transactional

@@ -5,6 +5,7 @@ public enum AuditCategory {
     CATALOG_BOM,
     PARTNERS_FX,
     WAREHOUSE_CONFIG,
+    STOCK_VALUE,
     PURCHASING,
     FULFILLMENT,
     MANUFACTURING,

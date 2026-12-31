@@ -134,6 +134,7 @@ class StockEngineIntegrationTest {
                                 "partId", mcuPartId,
                                 "locationId", bin1Id,
                                 "quantity", 100,
+                                "purchasePrice", 12.5,
                                 "batchCode", "LOT-2026-11",
                                 "customBarcode", "STK-LOT-001"
                         ))))
