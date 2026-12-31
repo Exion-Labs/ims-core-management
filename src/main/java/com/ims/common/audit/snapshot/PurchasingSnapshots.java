@@ -65,7 +65,9 @@ public final class PurchasingSnapshots {
             String notes,
             List<PoLineSnapshot> lines,
             List<PoExtraLineSnapshot> extraLines,
-            List<PoPaymentSnapshot> payments
+            List<PoPaymentSnapshot> payments,
+            String guestName,
+            String guestPhone
     ) {}
 
     public record RtvLineSnapshot(

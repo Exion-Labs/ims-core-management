@@ -148,7 +148,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             List<PurchaseReturnLineView> lines,
             List<PurchaseReturnSettlementView> settlements,
             Instant createdAt,
-            Instant updatedAt
+            Instant updatedAt,
+            String guestName
     ) {}
 
     public record AddReturnLineRequest(
@@ -423,6 +424,10 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             throw new BusinessRuleException("Company is not marked as a supplier");
         }
 
+        if (supplier.walkIn() && cmd.purchaseOrderId() == null) {
+            throw new BusinessRuleException("WALK_IN_RETURN_ORDER_REQUIRED",
+                    "Select the original purchase order. The walk-in record is shared by unrelated sellers.");
+        }
         PurchaseOrder linkedPo = null;
         if (cmd.purchaseOrderId() != null) {
             linkedPo = poRepository.findById(cmd.purchaseOrderId())
@@ -714,6 +719,10 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         String settlementType = cmd.settlementType().trim().toUpperCase(Locale.ROOT);
         if (!Set.of("SUPPLIER_REFUND", "SUPPLIER_CREDIT_NOTE", "PO_BALANCE_OFFSET").contains(settlementType)) {
             throw new ValidationException("settlementType must be SUPPLIER_REFUND, SUPPLIER_CREDIT_NOTE, or PO_BALANCE_OFFSET");
+        }
+        if ("SUPPLIER_CREDIT_NOTE".equals(settlementType) && partnerReadPort.requireCompanySummary(rtv.getSupplierId()).walkIn()) {
+            throw new BusinessRuleException("WALK_IN_SUPPLIER_CREDIT",
+                    "Supplier credit cannot be kept for a walk-in seller because the record is shared. Record a refund instead.");
         }
         String method = normalizePaymentMethod(cmd.paymentMethod(), settlementType);
         moneyAccounts.check(cmd.moneyAccountId(), "SUPPLIER_REFUND".equals(settlementType));
@@ -1023,7 +1032,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                         rtv.reference(),
                         "SUPPLIER RETURN / DEBIT NOTE " + rtv.reference(),
                         "Supplier",
-                        rtv.supplierName(),
+                        rtv.guestName() != null ? rtv.guestName() : rtv.supplierName(),
                         rtv.status(),
                         rtv.resolutionType(),
                         rtv.currency()
@@ -1048,6 +1057,12 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             throw new ValidationException("quantity must be > 0");
         }
         validateStockAvailableForRtv(item, qty, BigDecimal.ZERO);
+        if (partnerReadPort.requireCompanySummary(rtv.getSupplierId()).walkIn()
+                && poLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(rtv.getPurchaseOrderId()).stream()
+                        .noneMatch(l -> l.getPartId().equals(item.partId()))) {
+            throw new BusinessRuleException("WALK_IN_RETURN_LINE",
+                    "The item is not on the original purchase order. The walk-in record is shared by unrelated sellers.");
+        }
 
         BigDecimal unitDebit = cmd.unitDebitPrice();
         UUID poLineId = cmd.purchaseOrderLineItemId();
@@ -1467,7 +1482,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 lineViews,
                 settlementViews,
                 rtv.getCreatedAt(),
-                rtv.getUpdatedAt()
+                rtv.getUpdatedAt(),
+                po != null ? po.getGuestName() : null
         );
     }
 }

@@ -28,7 +28,7 @@ public class PurchaseReturnOrderReportDataProvider implements ReportDataProvider
         Map<String, Object> model = new HashMap<>();
         model.put("id", rtv.id().toString());
         model.put("reference", rtv.reference());
-        model.put("supplierName", rtv.supplierName());
+        model.put("supplierName", rtv.guestName() != null ? rtv.guestName() : rtv.supplierName());
         model.put("status", rtv.status());
         model.put("resolutionType", rtv.resolutionType());
         model.put("currency", rtv.currency());

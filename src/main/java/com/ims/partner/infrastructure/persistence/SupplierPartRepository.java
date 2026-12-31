@@ -14,9 +14,16 @@ import java.util.UUID;
 
 public interface SupplierPartRepository extends JpaRepository<SupplierPart, UUID> {
 
-    List<SupplierPart> findByPartIdOrderBySkuAsc(UUID partId);
+    /** Leaves out the shared walk-in supplier, which is not a source that a buyer can choose or compare. */
+    @Query("""
+            select sp from SupplierPart sp
+            where sp.partId = :partId
+              and not exists (select 1 from Company c where c.id = sp.supplierId and c.walkInSupplier = true)
+            order by sp.sku asc
+            """)
+    Page<SupplierPart> findRegisteredByPartId(@Param("partId") UUID partId, Pageable pageable);
 
-    Page<SupplierPart> findByPartIdOrderBySkuAsc(UUID partId, Pageable pageable);
+    Optional<SupplierPart> findFirstBySupplierIdAndPartId(UUID supplierId, UUID partId);
 
     List<SupplierPart> findBySupplierIdOrderBySkuAsc(UUID supplierId);
 

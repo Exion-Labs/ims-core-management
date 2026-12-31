@@ -320,7 +320,8 @@ public class SalesOrderService {
             boolean creditHold,
             boolean creditLimitExceeded,
             long openOrderCount,
-            long overdueOrderCount
+            long overdueOrderCount,
+            boolean walkIn
     ) {}
 
     public record ReceivablesOverviewResponse(
@@ -2548,7 +2549,8 @@ public class SalesOrderService {
                     cust.creditHold(),
                     limitExceeded,
                     acc.openOrders,
-                    acc.overdueOrders
+                    acc.overdueOrders,
+                    cust.walkIn()
             ));
         }
 

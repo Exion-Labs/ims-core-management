@@ -69,6 +69,19 @@ public class Company extends VersionedTenantEntity {
     @Column(name = "walk_in", nullable = false)
     private boolean walkIn = false;
 
+    /** Marks the one shared record that holds the purchases from unregistered sellers. */
+    @Column(name = "walk_in_supplier", nullable = false)
+    private boolean walkInSupplier = false;
+
+    /** A shared walk-in record holds the orders of unrelated people. */
+    public boolean isSharedWalkInRecord() {
+        return walkIn || walkInSupplier;
+    }
+
+    public void setWalkInSupplier(boolean walkInSupplier) {
+        this.walkInSupplier = walkInSupplier;
+    }
+
     public boolean isWalkIn() {
         return walkIn;
     }

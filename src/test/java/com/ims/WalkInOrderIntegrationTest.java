@@ -193,7 +193,79 @@ class WalkInOrderIntegrationTest {
         return call(post(order + "/payments"), Map.of("paymentMethod", method, "amount", amount), expectedStatus);
     }
 
-    // PHASE3
+    @Test
+    void aWalkInPurchaseIsPaidBeforeItIsReceived() throws Exception {
+        String orders = "/api/v1/purchase-orders";
+        JsonNode created = call(post(orders), Map.of("guestName", "Market stall", "guestPhone", "071-999",
+                "destinationLocationId", shelf), 201);
+        String order = orders + "/" + id(created);
+        assertThat(created.get("guestName").asText()).isEqualTo("Market stall");
+        assertThat(created.get("paymentTerms").asText()).isEqualTo("DUE_ON_RECEIPT");
+
+        call(post(order + "/lines"), Map.of("partId", shampoo, "quantity", 5), 400);
+        call(post(order + "/lines"), Map.of("partId", haircut, "quantity", 1, "unitPrice", 100), 422);
+        JsonNode line = call(post(order + "/lines"), Map.of("partId", shampoo, "quantity", 5, "unitPrice", 1500), 201)
+                .get("lines").get(0);
+        call(post(order + "/place"), null, 200);
+        Map<String, Object> receipt = Map.of("lines", List.of(Map.of("lineItemId", id(line), "quantityPacks", 5)));
+        assertThat(code(call(post(order + "/receive"), receipt, 422))).isEqualTo("WALK_IN_MUST_PAY_IN_FULL");
+        assertThat(code(pay(order, "SUPPLIER_CREDIT_NOTE", 7500, 422))).isEqualTo("WALK_IN_PAYMENT_METHOD");
+        pay(order, "CASH", 7500, 201);
+        call(post(order + "/receive"), receipt, 200);
+
+        JsonNode lots = call(get("/api/v1/stock-items?partId=" + shampoo), null, 200).get("content");
+        assertThat(lots).hasSize(2);
+        assertThat(lots).anySatisfy(lot -> {
+            assertThat(lot.get("quantity").decimalValue()).isEqualByComparingTo("5");
+            assertThat(lot.get("purchasePrice").decimalValue()).isEqualByComparingTo("1500");
+        });
+        assertThat(call(get("/api/v1/parts/" + shampoo + "/supplier-parts"), null, 200).get("content")).isEmpty();
+
+        // A second purchase of the item uses the same hidden supplier part.
+        String second = orders + "/" + id(call(post(orders), Map.of("guestName", "Another stall"), 201));
+        JsonNode again = call(post(second + "/lines"), Map.of("partId", shampoo, "quantity", 1, "unitPrice", 1600), 201)
+                .get("lines").get(0);
+        assertThat(again.get("supplierPartId")).isEqualTo(line.get("supplierPartId"));
+        assertThat(call(get(orders + "?q=another"), null, 200).get("content")).hasSize(1);
+
+        // A return settles against the original order and leaves no credit on the shared record.
+        String returns = "/api/v1/purchase-return-orders";
+        String shared = created.get("supplierId").asText();
+        UUID lot = null;
+        for (JsonNode l : lots) {
+            if (l.get("quantity").decimalValue().intValue() == 5) lot = id(l);
+        }
+        assertThat(code(call(post(returns), Map.of("supplierId", shared), 422))).isEqualTo("WALK_IN_RETURN_ORDER_REQUIRED");
+        JsonNode rtv = call(post(returns), Map.of("supplierId", shared, "purchaseOrderId", id(created), "resolutionType", "REFUND",
+                "lines", List.of(Map.of("stockItemId", lot, "quantity", 1))), 201);
+        assertThat(rtv.get("guestName").asText()).isEqualTo("Market stall");
+        String path = returns + "/" + id(rtv);
+        call(post(path + "/ship"), Map.of(), 200);
+        assertThat(code(call(post(path + "/settlements"), Map.of("settlementType", "SUPPLIER_CREDIT_NOTE", "amount", 1500), 422)))
+                .isEqualTo("WALK_IN_SUPPLIER_CREDIT");
+        call(post(path + "/settlements"), Map.of("settlementType", "SUPPLIER_REFUND", "paymentMethod", "CASH", "amount", 1500), 201);
+    }
+
+    @Test
+    void aPurchaseOrderNamesEitherASupplierOrASeller() throws Exception {
+        String orders = "/api/v1/purchase-orders";
+        call(post(orders), Map.of(), 400);
+        JsonNode walkIn = call(post(orders), Map.of("guestName", "Market stall"), 201);
+        String shared = walkIn.get("supplierId").asText();
+        assertThat(shared).isNotEqualTo(checkOutGuest("Sanduni").get("customerId").asText());
+        call(post(orders), Map.of("supplierId", shared), 400);
+        assertThat(code(call(delete("/api/v1/companies/" + shared), null, 422))).isEqualTo("WALK_IN_RECORD_PROTECTED");
+        call(post("/api/v1/supplier-parts"), Map.of("partId", shampoo, "supplierId", shared, "sku", "X"), 422);
+        assertThat(call(get("/api/v1/companies?walkIn=true"), null, 200).get("content")).hasSize(2);
+
+        JsonNode saved = call(post(orders), Map.of("guestName", "Nimal Stores", "saveAsSupplier", true), 201);
+        assertThat(saved.get("supplierName").asText()).isEqualTo("Nimal Stores");
+        assertThat(saved.get("guestName").isNull()).isTrue();
+        assertThat(call(get("/api/v1/companies?supplier=true&walkIn=false"), null, 200).get("content")).hasSize(1);
+
+        setFeature("WALK_IN", false);
+        call(post(orders), Map.of("guestName", "Another stall"), 403);
+    }
 
     @Test
     void theSharedCustomerIsASystemRecord() throws Exception {
