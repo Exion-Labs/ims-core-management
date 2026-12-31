@@ -8,6 +8,7 @@ import com.ims.common.audit.snapshot.ManufacturingSnapshots.BuildLineSnapshot;
 import com.ims.common.audit.snapshot.ManufacturingSnapshots.BuildOrderSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
+import com.ims.common.time.BusinessDateService;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.manufacturing.domain.model.BuildAllocation;
@@ -150,6 +151,7 @@ public class BuildService {
     private final StockOperationsPort stockOperationsPort;
     private final ReferenceSequenceService sequenceService;
     private final AuditRecorder auditRecorder;
+    private final BusinessDateService businessDates;
     private final OutboxWriter outboxWriter;
 
     public BuildService(
@@ -161,6 +163,7 @@ public class BuildService {
             StockOperationsPort stockOperationsPort,
             ReferenceSequenceService sequenceService,
             AuditRecorder auditRecorder,
+            BusinessDateService businessDates,
             OutboxWriter outboxWriter
     ) {
         this.buildOrderRepository = buildOrderRepository;
@@ -171,6 +174,7 @@ public class BuildService {
         this.stockOperationsPort = stockOperationsPort;
         this.sequenceService = sequenceService;
         this.auditRecorder = auditRecorder;
+        this.businessDates = businessDates;
         this.outboxWriter = outboxWriter;
     }
 
@@ -525,7 +529,7 @@ public class BuildService {
         build.setCompleted(build.getCompleted().add(outputItem.quantity()));
         if (build.getCompleted().compareTo(build.getQuantity()) >= 0) {
             build.setStatus(BuildOrder.Status.COMPLETED.name());
-            build.setCompletionDate(LocalDate.now());
+            build.setCompletionDate(businessDates.today());
             outboxWriter.enqueue("build_order.completed", "BuildOrder", build.getId(),
                     Map.of("reference", build.getReference(), "completed", build.getCompleted()));
         }

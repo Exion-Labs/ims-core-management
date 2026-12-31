@@ -4,6 +4,7 @@ import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditRecorder;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
+import com.ims.common.time.BusinessDateService;
 import com.ims.fulfillment.domain.model.SalesOrder;
 import com.ims.fulfillment.infrastructure.persistence.CustomerPaymentReceiptRepository;
 import com.ims.fulfillment.infrastructure.persistence.ReturnOrderRepository;
@@ -27,6 +28,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -55,6 +57,7 @@ class SalesOrderServiceTest {
     @Mock private StockOperationsPort stockOperationsPort;
     @Mock private ReferenceSequenceService sequenceService;
     @Mock private AuditRecorder auditRecorder;
+    @Mock private BusinessDateService businessDates;
     @Mock private OutboxWriter outboxWriter;
 
     @InjectMocks
@@ -62,6 +65,7 @@ class SalesOrderServiceTest {
 
     @Test
     void createSalesOrderEnforcesCustomerRoleAndCreditHoldAndPersists() {
+        when(businessDates.today()).thenReturn(LocalDate.of(2026, 12, 31));
         assertThatThrownBy(() -> service.createSalesOrder(
                 new SalesOrderService.CreateSalesOrderCommand(null, null, null, null, null, null, null, null, null, null)))
                 .isInstanceOf(ValidationException.class);

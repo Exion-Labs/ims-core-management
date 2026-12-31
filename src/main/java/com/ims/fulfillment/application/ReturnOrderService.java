@@ -9,6 +9,7 @@ import com.ims.common.audit.snapshot.FulfillmentSnapshots.RmaLineSnapshot;
 import com.ims.common.audit.snapshot.FulfillmentSnapshots.RmaSettlementSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
+import com.ims.common.time.BusinessDateService;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.fulfillment.domain.model.ReturnOrder;
@@ -234,6 +235,7 @@ public class ReturnOrderService {
     private final PurchaseReturnReadPort purchaseReturnReadPort;
     private final ReferenceSequenceService sequenceService;
     private final AuditRecorder auditRecorder;
+    private final BusinessDateService businessDates;
     private final OutboxWriter outboxWriter;
 
     public ReturnOrderService(
@@ -254,6 +256,7 @@ public class ReturnOrderService {
             PurchaseReturnReadPort purchaseReturnReadPort,
             ReferenceSequenceService sequenceService,
             AuditRecorder auditRecorder,
+            BusinessDateService businessDates,
             OutboxWriter outboxWriter
     ) {
         this.returnOrderRepository = returnOrderRepository;
@@ -273,6 +276,7 @@ public class ReturnOrderService {
         this.purchaseReturnReadPort = purchaseReturnReadPort;
         this.sequenceService = sequenceService;
         this.auditRecorder = auditRecorder;
+        this.businessDates = businessDates;
         this.outboxWriter = outboxWriter;
     }
 
@@ -374,12 +378,14 @@ public class ReturnOrderService {
             throw new ConflictException("Cannot update a cancelled return order");
         }
         ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
-        if (cmd.resolutionType() != null) {
-            ro.setResolutionType(normalizeResolution(cmd.resolutionType()));
+        String resolutionType = cmd.resolutionType() != null ? normalizeResolution(cmd.resolutionType()) : ro.getResolutionType();
+        BigDecimal restockingFee = cmd.restockingFee() != null
+                ? cmd.restockingFee().setScale(4, RoundingMode.HALF_UP) : ro.getRestockingFee();
+        if (!resolutionType.equals(ro.getResolutionType()) || restockingFee.compareTo(ro.getRestockingFee()) != 0) {
+            assertCreditTermsEditable(ro);
         }
-        if (cmd.restockingFee() != null) {
-            ro.setRestockingFee(cmd.restockingFee().setScale(4, RoundingMode.HALF_UP));
-        }
+        ro.setResolutionType(resolutionType);
+        ro.setRestockingFee(restockingFee);
         if (cmd.description() != null) ro.setDescription(cmd.description());
         if (cmd.targetDate() != null) ro.setTargetDate(cmd.targetDate());
         if (cmd.notes() != null) ro.setNotes(cmd.notes());
@@ -387,6 +393,17 @@ public class ReturnOrderService {
         ReturnOrderView view = toView(saved, true);
         auditRecorder.record(FulfillmentAuditEntry.editRma(before, toRmaSnapshot(view)));
         return view;
+    }
+
+    private void assertCreditTermsEditable(ReturnOrder ro) {
+        if ("COMPLETE".equals(ro.getStatus())) {
+            throw new ConflictException("Cannot change the restocking fee or resolution after the return is complete");
+        }
+        boolean settled = settlementRepository.findByReturnOrderIdOrderBySettledAtAsc(ro.getId()).stream()
+                .anyMatch(s -> !s.isVoided());
+        if (settled) {
+            throw new ConflictException("Cannot change the restocking fee or resolution while the return has an active settlement; void it first");
+        }
     }
 
     @Transactional
@@ -444,7 +461,11 @@ public class ReturnOrderService {
         } else if (matchedSoLine != null) {
             unitCredit = computeEffectiveUnitPriceFromSoLine(matchedSoLine, ro.getCurrency());
         } else {
-            unitCredit = BigDecimal.ZERO.setScale(6, RoundingMode.HALF_UP);
+            unitCredit = null;
+        }
+        if (unitCredit == null) {
+            throw new ValidationException("unitCreditPrice is required because no sales order price is available "
+                    + "(enter 0 if no credit is due)");
         }
 
         ReturnOrderLineItem line = new ReturnOrderLineItem();
@@ -586,7 +607,7 @@ public class ReturnOrderService {
         boolean allProcessed = !allLines.isEmpty() && allLines.stream().noneMatch(l -> "PENDING".equals(l.getOutcome()));
         if (allProcessed) {
             ro.setStatus("COMPLETE");
-            ro.setCompletionDate(LocalDate.now());
+            ro.setCompletionDate(businessDates.today());
         } else {
             ro.setStatus("IN_PROGRESS");
         }
@@ -998,11 +1019,12 @@ public class ReturnOrderService {
 
     private BigDecimal computeEffectiveUnitPriceFromSoLine(SalesOrderLineItem soLine, String targetCurrency) {
         SalesOrder so = salesOrderRepository.findById(soLine.getSalesOrderId()).orElse(null);
-        if (so == null) return BigDecimal.ZERO.setScale(6, RoundingMode.HALF_UP);
+        if (so == null) return null;
         List<SalesOrderLineItem> soLines = salesOrderLineRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
         var breakdown = computeSalesOrderBreakdown(so, soLines);
         var lb = breakdown.linesByKey().get(soLine.getId());
-        BigDecimal unit = lb != null && lb.effectiveUnitPrice() != null ? lb.effectiveUnitPrice() : BigDecimal.ZERO;
+        BigDecimal unit = lb != null ? lb.effectiveUnitPrice() : null;
+        if (unit == null) return null;
         if (!so.getCurrency().equalsIgnoreCase(targetCurrency)) {
             return currencyConversionPort.convert(unit, so.getCurrency(), targetCurrency).setScale(6, RoundingMode.HALF_UP);
         }
@@ -1017,7 +1039,8 @@ public class ReturnOrderService {
                     && !line.getSalePriceCurrency().equalsIgnoreCase(so.getCurrency())) {
                 normalizedPrice = currencyConversionPort.convert(normalizedPrice, line.getSalePriceCurrency(), so.getCurrency());
             }
-            return new OrderDiscountCalculator.LineInput<>(line.getId(), line.getQuantity(), normalizedPrice, line.getDiscountPercent());
+            return new OrderDiscountCalculator.LineInput<>(line.getId(), line.getQuantity(), normalizedPrice,
+                    line.getDiscountPercent(), line.getOrderDiscountPerUnit(), line.getOrderDiscountUnits());
         }).toList();
         return OrderDiscountCalculator.compute(inputs, so.getDiscountType(), so.getDiscountValue());
     }

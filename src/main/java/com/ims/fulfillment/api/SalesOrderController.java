@@ -180,6 +180,12 @@ public class SalesOrderController {
         return salesOrderService.undoServiceDelivery(id, cmd);
     }
 
+    @PostMapping("/{id}/close-remaining")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public SalesOrderService.SalesOrderView closeRemaining(@PathVariable UUID id) {
+        return salesOrderService.closeRemaining(id);
+    }
+
     @PostMapping("/{id}/cancel")
     @PreAuthorize("hasAuthority('ORDER:UPDATE')")
     public SalesOrderService.SalesOrderView cancel(@PathVariable UUID id) {

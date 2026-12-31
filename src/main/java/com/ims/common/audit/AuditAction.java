@@ -19,6 +19,7 @@ public enum AuditAction {
     PLACE,
     HOLD,
     CANCEL,
+    CLOSE_REMAINING,
     RECEIVE,
     CREATE_SHIPMENT,
     COMPLETE_SHIPMENT,

@@ -12,6 +12,7 @@ import com.ims.common.audit.snapshot.FulfillmentSnapshots.SoPaymentSnapshot;
 import com.ims.common.audit.snapshot.FulfillmentSnapshots.SoShipmentSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
+import com.ims.common.time.BusinessDateService;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.fulfillment.domain.model.CustomerPaymentReceipt;
@@ -73,6 +74,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -467,6 +469,7 @@ public class SalesOrderService {
     private final StockOperationsPort stockOperationsPort;
     private final ReferenceSequenceService sequenceService;
     private final AuditRecorder auditRecorder;
+    private final BusinessDateService businessDates;
     private final OutboxWriter outboxWriter;
 
     public SalesOrderService(
@@ -485,6 +488,7 @@ public class SalesOrderService {
             StockOperationsPort stockOperationsPort,
             ReferenceSequenceService sequenceService,
             AuditRecorder auditRecorder,
+            BusinessDateService businessDates,
             OutboxWriter outboxWriter
     ) {
         this.salesOrderRepository = salesOrderRepository;
@@ -502,6 +506,7 @@ public class SalesOrderService {
         this.stockOperationsPort = stockOperationsPort;
         this.sequenceService = sequenceService;
         this.auditRecorder = auditRecorder;
+        this.businessDates = businessDates;
         this.outboxWriter = outboxWriter;
     }
 
@@ -514,7 +519,7 @@ public class SalesOrderService {
             Boolean overdue,
             Pageable pageable
     ) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = businessDates.today();
         Specification<SalesOrder> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (q != null && !q.isBlank()) {
@@ -596,7 +601,7 @@ public class SalesOrderService {
         OrderDiscountCalculator.NormalizedHeaderDiscount headerDiscount =
                 OrderDiscountCalculator.normalizeHeaderDiscount(cmd.discountType(), cmd.discountValue());
 
-        LocalDate orderDate = LocalDate.now();
+        LocalDate orderDate = businessDates.today();
         PaymentTermsUtils.ResolvedTerms resolvedTerms = PaymentTermsUtils.resolveTermsAndDueDate(
                 cmd.paymentTerms(),
                 cmd.dueDate(),
@@ -635,7 +640,7 @@ public class SalesOrderService {
             throw new ConflictException("Cannot update payment terms on a cancelled sales order");
         }
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
-        LocalDate anchor = so.getOrderDate() != null ? so.getOrderDate() : LocalDate.now();
+        LocalDate anchor = so.getOrderDate() != null ? so.getOrderDate() : businessDates.today();
         PaymentTermsUtils.ResolvedTerms resolved = PaymentTermsUtils.resolveTermsAndDueDate(
                 cmd.paymentTerms(),
                 cmd.dueDate(),
@@ -674,6 +679,7 @@ public class SalesOrderService {
             throw new BusinessRuleException("Part is not marked as salable");
         }
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
+        saveDiscountSharesIfMoved(so);
         BigDecimal discountPct = OrderDiscountCalculator.normalizeDiscountPercent(cmd.discountPercent());
         SalesOrderLineItem line = new SalesOrderLineItem();
         line.setSalesOrderId(so.getId());
@@ -715,9 +721,17 @@ public class SalesOrderService {
             );
         }
         SalesOrderSnapshot beforeLineEdit = toSoSnapshot(toView(so, true));
+        saveDiscountSharesIfMoved(so);
+        if (line.getShipped().signum() > 0) {
+            assertShippedLineValueUnchanged(line, cmd);
+        } else {
+            line.setDiscountPercent(OrderDiscountCalculator.normalizeDiscountPercent(cmd.discountPercent()));
+        }
+        // A line shipped without a price may still have the missing price entered.
+        if (line.getShipped().signum() == 0 || line.getSalePrice() == null) {
+            line.setSalePrice(cmd.salePrice());
+        }
         line.setQuantity(cmd.quantity());
-        line.setSalePrice(cmd.salePrice());
-        line.setDiscountPercent(OrderDiscountCalculator.normalizeDiscountPercent(cmd.discountPercent()));
         if (cmd.notes() != null) {
             line.setNotes(cmd.notes());
         }
@@ -751,6 +765,7 @@ public class SalesOrderService {
             throw new ConflictException("Cannot change order discount after items have been shipped");
         }
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
+        allLines.forEach(l -> l.setOrderDiscountShare(null));
 
         OrderDiscountCalculator.NormalizedHeaderDiscount header =
                 OrderDiscountCalculator.normalizeHeaderDiscount(cmd.discountType(), cmd.discountValue());
@@ -796,6 +811,7 @@ public class SalesOrderService {
             throw new BusinessRuleException("Cannot delete a line with allocated stock; deallocate stock first");
         }
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
+        saveDiscountSharesIfMoved(so);
         List<SalesOrderLineItem> remainingLines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId()).stream()
                 .filter(l -> !l.getId().equals(line.getId()))
                 .toList();
@@ -812,7 +828,7 @@ public class SalesOrderService {
 
     @Transactional
     public SalesOrderView deallocateAllocation(UUID salesOrderId, UUID allocationId) {
-        SalesOrder so = requireSalesOrder(salesOrderId);
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         if (!"PENDING".equals(so.getStatus()) && !"IN_PROGRESS".equals(so.getStatus())) {
             throw new BusinessRuleException("Cannot deallocate stock on order in status " + so.getStatus());
         }
@@ -846,6 +862,7 @@ public class SalesOrderService {
         if (lines.isEmpty()) {
             throw new BusinessRuleException("Cannot issue a sales order with no line items");
         }
+        assertPriced(lines, "issuing the order");
         enforceCreditHoldIfUnpaid(so, lines, "issuing order");
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         so.setStatus("IN_PROGRESS");
@@ -857,7 +874,7 @@ public class SalesOrderService {
 
     @Transactional
     public SalesOrderShipmentView createShipment(UUID salesOrderId, CreateShipmentCommand cmd) {
-        SalesOrder so = requireSalesOrder(salesOrderId);
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         if ("CANCELLED".equals(so.getStatus()) || "SHIPPED".equals(so.getStatus())) {
             throw new BusinessRuleException("Cannot create shipment for order in status " + so.getStatus());
         }
@@ -884,7 +901,7 @@ public class SalesOrderService {
 
     @Transactional
     public SalesOrderAllocationView allocateStock(UUID salesOrderId, AllocateSalesStockCommand cmd) {
-        SalesOrder so = requireSalesOrder(salesOrderId);
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         if ("CANCELLED".equals(so.getStatus()) || "SHIPPED".equals(so.getStatus())) {
             throw new BusinessRuleException("Cannot allocate stock to order in status " + so.getStatus());
         }
@@ -957,6 +974,9 @@ public class SalesOrderService {
         if (allocations.isEmpty()) {
             throw new BusinessRuleException("Shipment has no allocated stock items");
         }
+        Set<UUID> shippingLineIds = allocations.stream().map(SalesOrderAllocation::getLineItemId).collect(Collectors.toSet());
+        assertPriced(allLinesBeforeShip.stream().filter(l -> shippingLineIds.contains(l.getId())).toList(), "shipping");
+        LocalDate shipmentDate = businessDates.resolveDate(cmd != null ? cmd.shipmentDate() : null, "shipmentDate");
 
         for (SalesOrderAllocation alloc : allocations) {
             if (alloc.isShipped()) continue;
@@ -979,10 +999,8 @@ public class SalesOrderService {
         if (cmd != null) {
             if (cmd.trackingNumber() != null) shipment.setTrackingNumber(cmd.trackingNumber());
             if (cmd.invoiceNumber() != null) shipment.setInvoiceNumber(cmd.invoiceNumber());
-            shipment.setShipmentDate(cmd.shipmentDate() != null ? cmd.shipmentDate() : LocalDate.now());
-        } else {
-            shipment.setShipmentDate(LocalDate.now());
         }
+        shipment.setShipmentDate(shipmentDate);
         shipmentRepository.saveAndFlush(shipment);
 
         if (!markShippedIfFulfilled(so, shipment.getShipmentDate()) && "PENDING".equals(so.getStatus())) {
@@ -1016,6 +1034,7 @@ public class SalesOrderService {
         if (outstanding.isEmpty()) {
             throw new BusinessRuleException("Order has no outstanding services to deliver");
         }
+        assertPriced(outstanding, "delivering services");
         enforceCreditHoldIfUnpaid(so, lines, "delivering services");
 
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
@@ -1023,7 +1042,7 @@ public class SalesOrderService {
             line.setShipped(line.getQuantity());
         }
         lineItemRepository.saveAllAndFlush(outstanding);
-        markShippedIfFulfilled(so, LocalDate.now());
+        markShippedIfFulfilled(so, businessDates.today());
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
 
         SalesOrderView view = toView(saved, true);
@@ -1056,6 +1075,7 @@ public class SalesOrderService {
             line.setShipped(BigDecimal.ZERO);
         }
         lineItemRepository.saveAllAndFlush(delivered);
+        resetDiscountSharesIfNothingMoved(so);
         so.setStatus("IN_PROGRESS");
         so.setShipmentDate(null);
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
@@ -1099,27 +1119,147 @@ public class SalesOrderService {
         if ("SHIPPED".equals(so.getStatus()) || "CANCELLED".equals(so.getStatus())) {
             throw new BusinessRuleException("Cannot cancel order in status " + so.getStatus());
         }
+        List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        if (anyMoved(lines)) {
+            throw new BusinessRuleException("Cannot cancel an order after goods have shipped or services have been delivered; "
+                    + "use Close remaining for the outstanding quantity");
+        }
         BigDecimal netSettled = computeNetSettled(so.getId());
         if (netSettled.compareTo(BigDecimal.ZERO) > 0) {
             throw new BusinessRuleException("Cannot cancel sales order with active payments or return offsets (" + netSettled + "); void them first");
         }
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
-        List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
-        for (SalesOrderLineItem line : lines) {
-            List<SalesOrderAllocation> allocs = allocationRepository.findByLineItemIdOrderByCreatedAtAsc(line.getId());
-            for (SalesOrderAllocation alloc : allocs) {
-                if (!alloc.isShipped()) {
-                    stockOperationsPort.adjustAllocatedToSalesDelta(line.getPartId(), alloc.getQuantity().negate());
-                    allocationRepository.delete(alloc);
-                }
-            }
-        }
+        releaseUnshippedAllocations(lines);
         so.setStatus("CANCELLED");
         so.setPaymentStatus("UNPAID");
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
         SalesOrderView view = toView(saved, true);
         auditRecorder.record(FulfillmentAuditEntry.soAction(AuditAction.CANCEL, before, toSoSnapshot(view), null, null, Map.of()));
         return view;
+    }
+
+    /**
+     * Ends a partly fulfilled order at the quantity already shipped or delivered. The balance for those goods
+     * remains due, which cancelling the order would remove.
+     */
+    @Transactional
+    public SalesOrderView closeRemaining(UUID salesOrderId) {
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
+        if (!"PENDING".equals(so.getStatus()) && !"IN_PROGRESS".equals(so.getStatus())) {
+            throw new BusinessRuleException("Cannot close the remaining quantity on an order in status " + so.getStatus());
+        }
+        List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        if (!anyMoved(lines)) {
+            throw new BusinessRuleException("Nothing has shipped or been delivered on this order; cancel it instead");
+        }
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
+        saveDiscountSharesIfMoved(so);
+        releaseUnshippedAllocations(lines);
+
+        List<SalesOrderLineItem> kept = lines.stream().filter(l -> l.getShipped().signum() > 0).toList();
+        List<SalesOrderLineItem> removed = lines.stream().filter(l -> l.getShipped().signum() == 0).toList();
+        kept.forEach(l -> l.setQuantity(l.getShipped()));
+
+        BigDecimal newTotal = computeBreakdown(so, kept).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+        BigDecimal excess = computeNetSettled(so.getId()).subtract(newTotal);
+        if (excess.signum() > 0) {
+            throw new BusinessRuleException("Payments exceed the value of the goods shipped by "
+                    + HtmlDocumentBuilder.formatMoney(excess) + " " + so.getCurrency()
+                    + "; void or reduce the payments before closing the remaining quantity");
+        }
+
+        lineItemRepository.deleteAll(removed);
+        lineItemRepository.saveAllAndFlush(kept);
+        List<SalesOrderShipment> shipments = shipmentRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        shipmentRepository.deleteAll(shipments.stream().filter(s -> s.getShipmentDate() == null).toList());
+        LocalDate lastShipped = shipments.stream()
+                .map(SalesOrderShipment::getShipmentDate)
+                .filter(Objects::nonNull)
+                .max(LocalDate::compareTo)
+                .orElseGet(businessDates::today);
+        so.setStatus("SHIPPED");
+        so.setShipmentDate(lastShipped);
+        refreshAndSavePaymentStatus(so, kept, newTotal);
+
+        SalesOrderView view = toView(so, true);
+        auditRecorder.record(FulfillmentAuditEntry.soAction(
+                AuditAction.CLOSE_REMAINING, before, toSoSnapshot(view), null, null,
+                Map.of("linesRemoved", removed.size())
+        ));
+        return view;
+    }
+
+    private void releaseUnshippedAllocations(List<SalesOrderLineItem> lines) {
+        for (SalesOrderLineItem line : lines) {
+            for (SalesOrderAllocation alloc : allocationRepository.findByLineItemIdOrderByCreatedAtAsc(line.getId())) {
+                if (!alloc.isShipped()) {
+                    stockOperationsPort.adjustAllocatedToSalesDelta(line.getPartId(), alloc.getQuantity().negate());
+                    allocationRepository.delete(alloc);
+                }
+            }
+        }
+        allocationRepository.flush();
+    }
+
+    private static boolean anyMoved(List<SalesOrderLineItem> lines) {
+        return lines.stream().anyMatch(l -> l.getShipped().signum() > 0);
+    }
+
+    /** Saves each line's share of a fixed order discount before the first line change that follows a shipment. */
+    private void saveDiscountSharesIfMoved(SalesOrder so) {
+        List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        if (!OrderDiscountCalculator.DiscountType.FIXED.name().equals(so.getDiscountType())
+                || !anyMoved(lines)
+                || lines.stream().anyMatch(l -> l.getOrderDiscountPerUnit() != null)) {
+            return;
+        }
+        var breakdown = computeBreakdown(so, lines);
+        for (SalesOrderLineItem line : lines) {
+            line.setOrderDiscountShare(OrderDiscountCalculator.discountShare(
+                    breakdown.linesByKey().get(line.getId()), line.getQuantity()));
+        }
+        lineItemRepository.saveAllAndFlush(lines);
+    }
+
+    private void resetDiscountSharesIfNothingMoved(SalesOrder so) {
+        List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
+        if (anyMoved(lines) || lines.stream().allMatch(l -> l.getOrderDiscountPerUnit() == null)) {
+            return;
+        }
+        lines.forEach(l -> l.setOrderDiscountShare(null));
+        lineItemRepository.saveAllAndFlush(lines);
+        BigDecimal newTotal = computeBreakdown(so, lines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+        assertTotalCoversSettled(so.getId(), newTotal);
+    }
+
+    private static void assertShippedLineValueUnchanged(SalesOrderLineItem line, UpdateSalesOrderLineCommand cmd) {
+        boolean priceChanged = line.getSalePrice() != null && cmd.salePrice() != null
+                && cmd.salePrice().compareTo(line.getSalePrice()) != 0;
+        boolean discountChanged = cmd.discountPercent() != null
+                && cmd.discountPercent().compareTo(line.getDiscountPercent()) != 0;
+        if (priceChanged || discountChanged) {
+            throw new ConflictException("Cannot change the price or discount of a line after part of it has shipped or been delivered; "
+                    + "add a new line for a different price");
+        }
+        boolean hasDiscountShare = line.getOrderDiscountPerUnit() != null && line.getOrderDiscountPerUnit().signum() > 0;
+        if (hasDiscountShare && cmd.quantity().compareTo(line.getOrderDiscountUnits()) > 0) {
+            throw new ConflictException("Cannot increase a partly shipped line that has a share of the fixed order discount; "
+                    + "add a new line for the extra quantity");
+        }
+    }
+
+    private void assertPriced(List<SalesOrderLineItem> lines, String action) {
+        Set<UUID> unpriced = lines.stream()
+                .filter(l -> l.getSalePrice() == null)
+                .map(SalesOrderLineItem::getPartId)
+                .collect(Collectors.toSet());
+        if (!unpriced.isEmpty()) {
+            String parts = catalogReadPort.getPartSummaries(unpriced).values().stream()
+                    .map(CatalogReadPort.PartSummary::ipn)
+                    .sorted()
+                    .collect(Collectors.joining(", "));
+            throw new BusinessRuleException("Enter a sale price before " + action + ": " + parts + " (enter 0 if the item is free)");
+        }
     }
 
     // =========================================================================
@@ -1153,7 +1293,7 @@ public class SalesOrderService {
             throw new BusinessRuleException("Payment amount (" + amount + ") exceeds balance due (" + balanceDue + ")");
         }
 
-        Instant paidAt = cmd.paidAt() != null ? cmd.paidAt() : Instant.now();
+        Instant paidAt = businessDates.resolveInstant(cmd.paidAt(), "paidAt");
 
         if (DIRECT_PAYMENT_METHODS.contains(method)) {
             SalesOrderPayment payment = new SalesOrderPayment();
@@ -1269,7 +1409,7 @@ public class SalesOrderService {
         }
         String currency = currencyConversionPort.requireTenantBaseCurrency(cmd.currency());
         BigDecimal totalAmount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
-        Instant receivedAt = cmd.receivedAt() != null ? cmd.receivedAt() : Instant.now();
+        Instant receivedAt = businessDates.resolveInstant(cmd.receivedAt(), "receivedAt");
 
         CustomerPaymentReceipt receipt = new CustomerPaymentReceipt();
         receipt.setReceiptNumber(sequenceService.nextReference("RCPT"));
@@ -1609,7 +1749,7 @@ public class SalesOrderService {
         PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(customerId);
         String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
         String customerCurrency = customer.defaultCurrency() != null ? customer.defaultCurrency() : baseCurrency;
-        LocalDate today = LocalDate.now();
+        LocalDate today = businessDates.today();
 
         List<SalesOrder> orders = salesOrderRepository.findByCustomerIdAndStatusNot(customerId, "CANCELLED");
         OrderFinancialLines financialLines = loadLinesAndPayments(orders);
@@ -1703,7 +1843,7 @@ public class SalesOrderService {
     @Transactional(readOnly = true)
     public ReceivablesOverviewResponse getReceivablesAging(String q, Boolean overdueOnly, Boolean creditAlertOnly) {
         String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
-        LocalDate today = LocalDate.now();
+        LocalDate today = businessDates.today();
 
         List<SalesOrder> openSos = salesOrderRepository.findByStatusNotAndPaymentStatusNot("CANCELLED", "PAID");
         List<ReturnOrderSettlement> allStoreCredits = rmaSettlementRepository.findAllAvailableStoreCredits();
@@ -1888,7 +2028,7 @@ public class SalesOrderService {
         PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(customerId);
         String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
         String currency = customer.defaultCurrency() != null ? customer.defaultCurrency() : baseCurrency;
-        LocalDate asOfDate = LocalDate.now();
+        LocalDate asOfDate = businessDates.today();
 
         List<SalesOrder> orders = salesOrderRepository.findByCustomerIdAndStatusNot(customerId, "CANCELLED");
         orders.sort(Comparator.comparing((SalesOrder s) -> s.getDueDate() != null ? s.getDueDate() : s.getOrderDate(),
@@ -2529,7 +2669,7 @@ public class SalesOrderService {
                 ? partnerReadPort.getCompanySummaries(List.of(so.getCustomerId()))
                 : Map.of();
         String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
-        return toView(so, includeDetails, customers, null, null, baseCurrency, LocalDate.now());
+        return toView(so, includeDetails, customers, null, null, baseCurrency, businessDates.today());
     }
 
     private SalesOrderView toView(
@@ -2617,7 +2757,7 @@ public class SalesOrderService {
         BigDecimal balanceDue = HtmlDocumentBuilder.scaleMoney(totalAmount.subtract(netSettled).max(BigDecimal.ZERO));
         BigDecimal balanceDueInBase = currencyConversionPort.convert(balanceDue, so.getCurrency(), baseCurrency);
         String paymentStatus = PaymentTermsUtils.computePaymentStatus(so.getStatus(), !lines.isEmpty(), totalAmount, netSettled);
-        long daysOver = PaymentTermsUtils.daysOverdue(so.getStatus(), balanceDue, so.getDueDate(), asOfDate != null ? asOfDate : LocalDate.now());
+        long daysOver = PaymentTermsUtils.daysOverdue(so.getStatus(), balanceDue, so.getDueDate(), asOfDate != null ? asOfDate : businessDates.today());
 
         return new SalesOrderView(
                 so.getId(),
@@ -2732,7 +2872,9 @@ public class SalesOrderService {
                     line.getId(),
                     line.getQuantity(),
                     normalizedPrice,
-                    line.getDiscountPercent()
+                    line.getDiscountPercent(),
+                    line.getOrderDiscountPerUnit(),
+                    line.getOrderDiscountUnits()
             );
         }).toList();
     }

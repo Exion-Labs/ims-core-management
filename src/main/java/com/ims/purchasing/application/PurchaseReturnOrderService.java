@@ -9,6 +9,7 @@ import com.ims.common.audit.snapshot.PurchasingSnapshots.RtvLineSnapshot;
 import com.ims.common.audit.snapshot.PurchasingSnapshots.RtvSettlementSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
+import com.ims.common.time.BusinessDateService;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.partner.spi.CurrencyConversionPort;
@@ -242,6 +243,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
     private final StockOperationsPort stockOperationsPort;
     private final ReferenceSequenceService sequenceService;
     private final AuditRecorder auditRecorder;
+    private final BusinessDateService businessDates;
     private final OutboxWriter outboxWriter;
 
     public PurchaseReturnOrderService(
@@ -259,6 +261,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             StockOperationsPort stockOperationsPort,
             ReferenceSequenceService sequenceService,
             AuditRecorder auditRecorder,
+            BusinessDateService businessDates,
             OutboxWriter outboxWriter
     ) {
         this.rtvRepository = rtvRepository;
@@ -275,6 +278,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         this.stockOperationsPort = stockOperationsPort;
         this.sequenceService = sequenceService;
         this.auditRecorder = auditRecorder;
+        this.businessDates = businessDates;
         this.outboxWriter = outboxWriter;
     }
 
@@ -537,10 +541,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
             if (cmd.carrier() != null) rtv.setCarrier(cmd.carrier());
             if (cmd.debitNoteReference() != null) rtv.setDebitNoteReference(cmd.debitNoteReference());
             if (cmd.notes() != null) rtv.setNotes(cmd.notes());
-            rtv.setShippedDate(cmd.shippedDate() != null ? cmd.shippedDate() : LocalDate.now());
-        } else {
-            rtv.setShippedDate(LocalDate.now());
         }
+        rtv.setShippedDate(businessDates.resolveDate(cmd != null ? cmd.shippedDate() : null, "shippedDate"));
 
         rtv.setStatus(PurchaseReturnOrder.Status.SHIPPED.name());
         PurchaseReturnOrder saved = rtvRepository.saveAndFlush(rtv);
@@ -992,6 +994,10 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         UUID poLineId = cmd.purchaseOrderLineItemId();
         if (unitDebit == null) {
             unitDebit = resolveDefaultUnitDebitPrice(rtv, item, poLineId);
+            if (unitDebit == null) {
+                throw new ValidationException("unitDebitPrice is required because no purchase price is available "
+                        + "(enter 0 if no debit is due)");
+            }
         }
 
         BigDecimal expectedRepl = cmd.expectedReplacementQty();
@@ -1058,7 +1064,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 List<PurchaseOrderLineItem> poLines = poLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId());
                 var breakdown = OrderDiscountCalculator.compute(
                         poLines.stream()
-                                .map(l -> new OrderDiscountCalculator.LineInput<>(l.getId(), l.getQuantity(), l.getUnitPrice(), l.getDiscountPercent()))
+                                .map(l -> new OrderDiscountCalculator.LineInput<>(l.getId(), l.getQuantity(), l.getUnitPrice(), l.getDiscountPercent(),
+                                        l.getOrderDiscountPerUnit(), l.getOrderDiscountUnits()))
                                 .toList(),
                         po.getDiscountType(),
                         po.getDiscountValue()
@@ -1080,7 +1087,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                 }
             }
         }
-        return BigDecimal.ZERO;
+        // A saved cost of zero means the goods were free. No cost at all means the user must enter the price.
+        return item.purchasePrice();
     }
 
     private PurchaseReturnOrder refreshCompletionStatus(
@@ -1094,7 +1102,7 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         if (allReplacementsDone && remainingDebit.compareTo(BigDecimal.ZERO) <= 0) {
             rtv.setStatus(PurchaseReturnOrder.Status.COMPLETE.name());
             if (rtv.getCompletionDate() == null) {
-                rtv.setCompletionDate(LocalDate.now());
+                rtv.setCompletionDate(businessDates.today());
             }
             return rtvRepository.saveAndFlush(rtv);
         }
@@ -1122,7 +1130,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
         List<PurchaseOrderExtraLine> poExtras = poExtraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId());
         var bd = OrderDiscountCalculator.compute(
                 poLines.stream()
-                        .map(l -> new OrderDiscountCalculator.LineInput<>(l.getId(), l.getQuantity(), l.getUnitPrice(), l.getDiscountPercent()))
+                        .map(l -> new OrderDiscountCalculator.LineInput<>(l.getId(), l.getQuantity(), l.getUnitPrice(), l.getDiscountPercent(),
+                                        l.getOrderDiscountPerUnit(), l.getOrderDiscountUnits()))
                         .toList(),
                 po.getDiscountType(),
                 po.getDiscountValue()
@@ -1257,7 +1266,8 @@ public class PurchaseReturnOrderService implements PurchaseReturnReadPort {
                     : poExtraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId());
             var poBd = OrderDiscountCalculator.compute(
                     poLines.stream()
-                            .map(l -> new OrderDiscountCalculator.LineInput<>(l.getId(), l.getQuantity(), l.getUnitPrice(), l.getDiscountPercent()))
+                            .map(l -> new OrderDiscountCalculator.LineInput<>(l.getId(), l.getQuantity(), l.getUnitPrice(), l.getDiscountPercent(),
+                                        l.getOrderDiscountPerUnit(), l.getOrderDiscountUnits()))
                             .toList(),
                     po.getDiscountType(),
                     po.getDiscountValue()

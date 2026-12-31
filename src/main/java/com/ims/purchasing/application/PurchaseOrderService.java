@@ -10,6 +10,7 @@ import com.ims.common.audit.snapshot.PurchasingSnapshots.PoPaymentSnapshot;
 import com.ims.common.audit.snapshot.PurchasingSnapshots.PurchaseOrderSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
+import com.ims.common.time.BusinessDateService;
 import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
@@ -329,6 +330,7 @@ public class PurchaseOrderService {
     private final ReferenceSequenceService sequenceService;
     private final EntitlementFacade entitlementFacade;
     private final AuditRecorder auditRecorder;
+    private final BusinessDateService businessDates;
     private final OutboxWriter outboxWriter;
 
     public PurchaseOrderService(
@@ -346,6 +348,7 @@ public class PurchaseOrderService {
             ReferenceSequenceService sequenceService,
             EntitlementFacade entitlementFacade,
             AuditRecorder auditRecorder,
+            BusinessDateService businessDates,
             OutboxWriter outboxWriter
     ) {
         this.poRepository = poRepository;
@@ -362,6 +365,7 @@ public class PurchaseOrderService {
         this.sequenceService = sequenceService;
         this.entitlementFacade = entitlementFacade;
         this.auditRecorder = auditRecorder;
+        this.businessDates = businessDates;
         this.outboxWriter = outboxWriter;
     }
 
@@ -374,7 +378,7 @@ public class PurchaseOrderService {
             Boolean overdue,
             Pageable pageable
     ) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = businessDates.today();
         Specification<PurchaseOrder> spec = (root, query, cb) -> {
             List<Predicate> preds = new ArrayList<>();
             if (q != null && !q.isBlank()) {
@@ -504,7 +508,7 @@ public class PurchaseOrderService {
                 cmd.paymentTerms(),
                 cmd.dueDate(),
                 supplier.defaultPaymentTerms(),
-                LocalDate.now()
+                businessDates.today()
         );
 
         PurchaseOrder po = new PurchaseOrder();
@@ -538,7 +542,7 @@ public class PurchaseOrderService {
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
         LocalDate anchor = po.getIssueDate() != null
                 ? po.getIssueDate()
-                : (po.getCreatedAt() != null ? po.getCreatedAt().atZone(java.time.ZoneOffset.UTC).toLocalDate() : LocalDate.now());
+                : (po.getCreatedAt() != null ? po.getCreatedAt().atZone(java.time.ZoneOffset.UTC).toLocalDate() : businessDates.today());
         PaymentTermsUtils.ResolvedTerms resolved = PaymentTermsUtils.resolveTermsAndDueDate(
                 cmd.paymentTerms(),
                 cmd.dueDate(),
@@ -587,11 +591,12 @@ public class PurchaseOrderService {
         if (unitPrice == null) {
             Optional<PartnerReadPort.SupplierPriceBreakSummary> best = partnerReadPort.resolveBestPriceBreak(sp.id(), cmd.quantity());
             unitPrice = best.map(pb -> currencyConversionPort.convert(pb.unitPrice(), pb.currency(), po.getCurrency()))
-                    .orElse(BigDecimal.ZERO);
+                    .orElseThrow(PurchaseOrderService::missingUnitPrice);
         }
 
         BigDecimal discountPct = OrderDiscountCalculator.normalizeDiscountPercent(cmd.discountPercent());
 
+        saveDiscountSharesIfReceived(po);
         PurchaseOrderLineItem line = new PurchaseOrderLineItem();
         line.setPurchaseOrderId(po.getId());
         line.setSupplierPartId(sp.id());
@@ -635,6 +640,7 @@ public class PurchaseOrderService {
             throw new ValidationException("Order quantity (packs) must be positive");
         }
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
+        saveDiscountSharesIfReceived(po);
 
         BigDecimal oldQty = line.getQuantity();
         BigDecimal unitPrice = cmd.unitPrice();
@@ -642,7 +648,7 @@ public class PurchaseOrderService {
             Optional<PartnerReadPort.SupplierPriceBreakSummary> best =
                     partnerReadPort.resolveBestPriceBreak(line.getSupplierPartId(), cmd.quantity());
             unitPrice = best.map(pb -> currencyConversionPort.convert(pb.unitPrice(), pb.currency(), po.getCurrency()))
-                    .orElse(BigDecimal.ZERO);
+                    .orElseThrow(PurchaseOrderService::missingUnitPrice);
         }
         BigDecimal discountPct = OrderDiscountCalculator.normalizeDiscountPercent(cmd.discountPercent());
 
@@ -693,6 +699,7 @@ public class PurchaseOrderService {
             throw new ConflictException("Cannot change order discount after stock has been received");
         }
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
+        allLines.forEach(l -> l.setOrderDiscountShare(null));
 
         OrderDiscountCalculator.NormalizedHeaderDiscount header =
                 OrderDiscountCalculator.normalizeHeaderDiscount(cmd.discountType(), cmd.discountValue());
@@ -725,12 +732,17 @@ public class PurchaseOrderService {
     @Transactional
     public PurchaseOrderView removeLineItem(UUID poId, UUID lineId) {
         PurchaseOrder po = requirePoForUpdate(poId);
+        if (PurchaseOrder.Status.COMPLETE.name().equals(po.getStatus())
+                || PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())) {
+            throw new ConflictException("Cannot remove line items from a completed or cancelled PO");
+        }
         PurchaseOrderLineItem line = lineRepository.findByIdAndPurchaseOrderIdForUpdate(lineId, poId)
                 .orElseThrow(() -> new ResourceNotFoundException("PO line item not found"));
         if (line.getReceived().compareTo(BigDecimal.ZERO) > 0) {
             throw new ConflictException("Cannot delete a PO line item that has already received stock");
         }
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
+        saveDiscountSharesIfReceived(po);
         List<PurchaseOrderLineItem> remainingLines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId).stream()
                 .filter(l -> !l.getId().equals(line.getId()))
                 .toList();
@@ -756,13 +768,19 @@ public class PurchaseOrderService {
         if (cmd.description() == null || cmd.description().isBlank()) {
             throw new ValidationException("Extra line description is required");
         }
+        if (PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())) {
+            throw new ConflictException("Cannot add extra costs to a cancelled PO");
+        }
+        if (cmd.unitPrice() == null) {
+            throw missingUnitPrice();
+        }
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
         PurchaseOrderExtraLine extra = new PurchaseOrderExtraLine();
         extra.setPurchaseOrderId(po.getId());
         extra.setReference(cmd.reference());
         extra.setDescription(cmd.description().trim());
         extra.setQuantity(cmd.quantity() != null ? cmd.quantity() : BigDecimal.ONE);
-        extra.setUnitPrice(cmd.unitPrice() != null ? cmd.unitPrice() : BigDecimal.ZERO);
+        extra.setUnitPrice(cmd.unitPrice());
         extra.setCurrency(po.getCurrency());
         extraLineRepository.saveAndFlush(extra);
         refreshAndSavePaymentStatus(po);
@@ -787,7 +805,7 @@ public class PurchaseOrderService {
         String oldStatus = po.getStatus();
         po.setStatus(PurchaseOrder.Status.PLACED.name());
         if (po.getIssueDate() == null) {
-            po.setIssueDate(LocalDate.now());
+            po.setIssueDate(businessDates.today());
             if (!PaymentTermsUtils.PaymentTerms.CUSTOM.name().equals(po.getPaymentTerms())) {
                 PaymentTermsUtils.ResolvedTerms resolved = PaymentTermsUtils.resolveTermsAndDueDate(
                         po.getPaymentTerms(), null, null, po.getIssueDate());
@@ -834,6 +852,11 @@ public class PurchaseOrderService {
                 || PurchaseOrder.Status.CANCELLED.name().equals(oldStatus)) {
             throw new ConflictException("Order is already " + oldStatus);
         }
+        List<PurchaseOrderLineItem> lines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+        if (anyReceived(lines)) {
+            throw new BusinessRuleException("Cannot cancel an order after goods have been received; "
+                    + "use Close remaining for the outstanding quantity");
+        }
         BigDecimal netSettled = computeNetSettled(poId);
         if (netSettled.compareTo(BigDecimal.ZERO) > 0) {
             throw new BusinessRuleException("Cannot cancel purchase order with active payments or return offsets (" + netSettled + "); void them first");
@@ -843,12 +866,7 @@ public class PurchaseOrderService {
         if (PurchaseOrder.Status.PLACED.name().equals(oldStatus)
                 || PurchaseOrder.Status.IN_PROGRESS.name().equals(oldStatus)
                 || PurchaseOrder.Status.ON_HOLD.name().equals(oldStatus)) {
-            for (PurchaseOrderLineItem line : lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId)) {
-                BigDecimal unreceivedUnits = line.remainingPacks().multiply(line.getPackQuantity());
-                if (unreceivedUnits.compareTo(BigDecimal.ZERO) > 0) {
-                    stockOperationsPort.adjustOnOrderDelta(line.getPartId(), unreceivedUnits.negate());
-                }
-            }
+            releaseOnOrder(lines);
         }
 
         po.setStatus(PurchaseOrder.Status.CANCELLED.name());
@@ -857,6 +875,84 @@ public class PurchaseOrderService {
         PurchaseOrderView view = toPurchaseOrderView(saved);
         auditRecorder.record(PurchasingAuditEntry.poAction(AuditAction.CANCEL, before, toPoSnapshot(view), null, null, Map.of()));
         return view;
+    }
+
+    /**
+     * Ends a partly received order at the quantity already received. The supplier balance for those goods and
+     * the extra costs remains due, which cancelling the order would remove.
+     */
+    @Transactional
+    public PurchaseOrderView closeRemaining(UUID poId) {
+        PurchaseOrder po = requirePoForUpdate(poId);
+        if (PurchaseOrder.Status.COMPLETE.name().equals(po.getStatus())
+                || PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())) {
+            throw new ConflictException("Order is already " + po.getStatus());
+        }
+        List<PurchaseOrderLineItem> lines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+        if (!anyReceived(lines)) {
+            throw new BusinessRuleException("Nothing has been received on this order; cancel it instead");
+        }
+        PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
+        saveDiscountSharesIfReceived(po);
+        releaseOnOrder(lines);
+
+        List<PurchaseOrderLineItem> kept = lines.stream().filter(l -> l.getReceived().signum() > 0).toList();
+        List<PurchaseOrderLineItem> removed = lines.stream().filter(l -> l.getReceived().signum() == 0).toList();
+        kept.forEach(l -> l.setQuantity(l.getReceived()));
+
+        List<PurchaseOrderExtraLine> extras = extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
+        BigDecimal newTotal = computeTotalAmount(computeBreakdown(po, kept), extras);
+        BigDecimal excess = computeNetSettled(poId).subtract(newTotal);
+        if (excess.signum() > 0) {
+            throw new BusinessRuleException("Payments exceed the value of the goods received by "
+                    + HtmlDocumentBuilder.formatMoney(excess) + " " + po.getCurrency()
+                    + "; void or reduce the payments before closing the remaining quantity");
+        }
+
+        lineRepository.deleteAll(removed);
+        lineRepository.saveAllAndFlush(kept);
+        po.setStatus(PurchaseOrder.Status.COMPLETE.name());
+        po.setCompleteDate(businessDates.today());
+        refreshAndSavePaymentStatus(po, true, newTotal);
+
+        PurchaseOrderView view = toPurchaseOrderView(po);
+        auditRecorder.record(PurchasingAuditEntry.poAction(
+                AuditAction.CLOSE_REMAINING, before, toPoSnapshot(view), null, null,
+                Map.of("linesRemoved", removed.size())));
+        return view;
+    }
+
+    private void releaseOnOrder(List<PurchaseOrderLineItem> lines) {
+        for (PurchaseOrderLineItem line : lines) {
+            BigDecimal unreceivedUnits = line.remainingPacks().multiply(line.getPackQuantity());
+            if (unreceivedUnits.signum() > 0) {
+                stockOperationsPort.adjustOnOrderDelta(line.getPartId(), unreceivedUnits.negate());
+            }
+        }
+    }
+
+    private static boolean anyReceived(List<PurchaseOrderLineItem> lines) {
+        return lines.stream().anyMatch(l -> l.getReceived().signum() > 0);
+    }
+
+    /** Saves each line's share of a fixed order discount before the first line change that follows a receipt. */
+    private void saveDiscountSharesIfReceived(PurchaseOrder po) {
+        List<PurchaseOrderLineItem> lines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId());
+        if (!OrderDiscountCalculator.DiscountType.FIXED.name().equals(po.getDiscountType())
+                || !anyReceived(lines)
+                || lines.stream().anyMatch(l -> l.getOrderDiscountPerUnit() != null)) {
+            return;
+        }
+        var breakdown = computeBreakdown(po, lines);
+        for (PurchaseOrderLineItem line : lines) {
+            line.setOrderDiscountShare(OrderDiscountCalculator.discountShare(
+                    breakdown.linesByKey().get(line.getId()), line.getQuantity()));
+        }
+        lineRepository.saveAllAndFlush(lines);
+    }
+
+    private static ValidationException missingUnitPrice() {
+        return new ValidationException("unitPrice is required because no supplier price is available (enter 0 if the item is free)");
     }
 
     @Transactional
@@ -934,7 +1030,7 @@ public class PurchaseOrderService {
         String oldStatus = po.getStatus();
         if (allComplete) {
             po.setStatus(PurchaseOrder.Status.COMPLETE.name());
-            po.setCompleteDate(LocalDate.now());
+            po.setCompleteDate(businessDates.today());
         } else {
             po.setStatus(PurchaseOrder.Status.IN_PROGRESS.name());
         }
@@ -982,7 +1078,7 @@ public class PurchaseOrderService {
             throw new BusinessRuleException("Payment amount (" + amount + ") exceeds balance due (" + balanceDue + ")");
         }
 
-        Instant paidAt = cmd.paidAt() != null ? cmd.paidAt() : Instant.now();
+        Instant paidAt = businessDates.resolveInstant(cmd.paidAt(), "paidAt");
 
         if (DIRECT_PAYMENT_METHODS.contains(method)) {
             PurchaseOrderPayment payment = new PurchaseOrderPayment();
@@ -1105,7 +1201,7 @@ public class PurchaseOrderService {
         PartnerReadPort.CompanySummary supplier = partnerReadPort.requireCompanySummary(supplierId);
         String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
         String supplierCurrency = supplier.defaultCurrency() != null ? supplier.defaultCurrency() : baseCurrency;
-        LocalDate today = LocalDate.now();
+        LocalDate today = businessDates.today();
 
         List<PurchaseOrder> orders = poRepository.findBySupplierIdAndStatusNot(supplierId, PurchaseOrder.Status.CANCELLED.name());
         Set<UUID> poIds = new HashSet<>();
@@ -1571,7 +1667,7 @@ public class PurchaseOrderService {
                 ? BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP)
                 : (baseCurrency != null ? currencyConversionPort.convert(balanceDue, po.getCurrency(), baseCurrency) : balanceDue);
         String paymentStatus = PaymentTermsUtils.computePaymentStatus(po.getStatus(), !lines.isEmpty() || !extraViews.isEmpty(), total, netSettled);
-        long daysOver = PaymentTermsUtils.daysOverdue(po.getStatus(), balanceDue, po.getDueDate(), LocalDate.now());
+        long daysOver = PaymentTermsUtils.daysOverdue(po.getStatus(), balanceDue, po.getDueDate(), businessDates.today());
 
         List<PurchaseOrderPaymentView> paymentViews = toPaymentViews(payments, rtvRefsBySettleId);
 
@@ -1683,7 +1779,9 @@ public class PurchaseOrderService {
                         l.getId(),
                         l.getQuantity(),
                         l.getUnitPrice(),
-                        l.getDiscountPercent()
+                        l.getDiscountPercent(),
+                        l.getOrderDiscountPerUnit(),
+                        l.getOrderDiscountUnits()
                 ))
                 .toList();
     }

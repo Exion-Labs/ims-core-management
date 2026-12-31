@@ -1,6 +1,7 @@
 package com.ims.fulfillment.domain.model;
 
 import com.ims.common.BaseTenantEntity;
+import com.ims.shared.OrderDiscountCalculator;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -33,6 +34,12 @@ public class SalesOrderLineItem extends BaseTenantEntity {
     @Column(name = "discount_percent", nullable = false, precision = 7, scale = 4)
     private BigDecimal discountPercent = BigDecimal.ZERO;
 
+    @Column(name = "order_discount_per_unit", precision = 24, scale = 10)
+    private BigDecimal orderDiscountPerUnit;
+
+    @Column(name = "order_discount_units", precision = 19, scale = 6)
+    private BigDecimal orderDiscountUnits;
+
     @Column(length = 128)
     private String reference;
 
@@ -57,4 +64,13 @@ public class SalesOrderLineItem extends BaseTenantEntity {
     public void setReference(String reference) { this.reference = reference; }
     public String getNotes() { return notes; }
     public void setNotes(String notes) { this.notes = notes; }
+
+    public BigDecimal getOrderDiscountPerUnit() { return orderDiscountPerUnit; }
+    public BigDecimal getOrderDiscountUnits() { return orderDiscountUnits; }
+
+    /** Saves this line's share of a fixed order discount, or clears it when null. */
+    public void setOrderDiscountShare(OrderDiscountCalculator.DiscountShare share) {
+        this.orderDiscountPerUnit = share != null ? share.perUnit() : null;
+        this.orderDiscountUnits = share != null ? share.units() : null;
+    }
 }
