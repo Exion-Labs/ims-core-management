@@ -613,8 +613,7 @@ public class PurchaseOrderService {
         line.setNotes(cmd.notes());
         lineRepository.saveAndFlush(line);
 
-        if (PurchaseOrder.Status.PLACED.name().equals(po.getStatus())
-                || PurchaseOrder.Status.IN_PROGRESS.name().equals(po.getStatus())) {
+        if (countsOnOrder(po)) {
             stockOperationsPort.adjustOnOrderDelta(sp.partId(), cmd.quantity().multiply(sp.packQuantity()));
         }
 
@@ -672,8 +671,7 @@ public class PurchaseOrderService {
         BigDecimal newTotal = computeTotalAmount(breakdown, allExtras);
         assertTotalCoversSettled(poId, newTotal);
 
-        if (PurchaseOrder.Status.PLACED.name().equals(po.getStatus())
-                || PurchaseOrder.Status.IN_PROGRESS.name().equals(po.getStatus())) {
+        if (countsOnOrder(po)) {
             BigDecimal qtyDelta = cmd.quantity().subtract(oldQty);
             if (qtyDelta.compareTo(BigDecimal.ZERO) != 0) {
                 stockOperationsPort.adjustOnOrderDelta(line.getPartId(), qtyDelta.multiply(line.getPackQuantity()));
@@ -750,8 +748,7 @@ public class PurchaseOrderService {
         BigDecimal newTotal = computeTotalAmount(computeBreakdown(po, remainingLines), allExtras);
         assertTotalCoversSettled(poId, newTotal);
 
-        if (PurchaseOrder.Status.PLACED.name().equals(po.getStatus())
-                || PurchaseOrder.Status.IN_PROGRESS.name().equals(po.getStatus())) {
+        if (countsOnOrder(po)) {
             stockOperationsPort.adjustOnOrderDelta(line.getPartId(), line.getQuantity().multiply(line.getPackQuantity()).negate());
         }
         lineRepository.delete(line);
@@ -802,7 +799,6 @@ public class PurchaseOrderService {
         }
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
 
-        String oldStatus = po.getStatus();
         po.setStatus(PurchaseOrder.Status.PLACED.name());
         if (po.getIssueDate() == null) {
             po.setIssueDate(businessDates.today());
@@ -814,11 +810,8 @@ public class PurchaseOrderService {
         }
         PurchaseOrder saved = poRepository.saveAndFlush(po);
 
-        if (PurchaseOrder.Status.PENDING.name().equals(oldStatus)) {
-            for (PurchaseOrderLineItem line : lines) {
-                BigDecimal onOrderUnits = line.remainingPacks().multiply(line.getPackQuantity());
-                stockOperationsPort.adjustOnOrderDelta(line.getPartId(), onOrderUnits);
-            }
+        for (PurchaseOrderLineItem line : lines) {
+            stockOperationsPort.adjustOnOrderDelta(line.getPartId(), line.remainingPacks().multiply(line.getPackQuantity()));
         }
 
         PurchaseOrderView view = toPurchaseOrderView(saved);
@@ -837,6 +830,9 @@ public class PurchaseOrderService {
             throw new ConflictException("Cannot place a completed or cancelled order on hold");
         }
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
+        if (countsOnOrder(po)) {
+            releaseOnOrder(lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId));
+        }
         po.setStatus(PurchaseOrder.Status.ON_HOLD.name());
         PurchaseOrder saved = poRepository.saveAndFlush(po);
         PurchaseOrderView view = toPurchaseOrderView(saved);
@@ -863,9 +859,7 @@ public class PurchaseOrderService {
         }
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
 
-        if (PurchaseOrder.Status.PLACED.name().equals(oldStatus)
-                || PurchaseOrder.Status.IN_PROGRESS.name().equals(oldStatus)
-                || PurchaseOrder.Status.ON_HOLD.name().equals(oldStatus)) {
+        if (countsOnOrder(po)) {
             releaseOnOrder(lines);
         }
 
@@ -894,7 +888,9 @@ public class PurchaseOrderService {
         }
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
         saveDiscountSharesIfReceived(po);
-        releaseOnOrder(lines);
+        if (countsOnOrder(po)) {
+            releaseOnOrder(lines);
+        }
 
         List<PurchaseOrderLineItem> kept = lines.stream().filter(l -> l.getReceived().signum() > 0).toList();
         List<PurchaseOrderLineItem> removed = lines.stream().filter(l -> l.getReceived().signum() == 0).toList();
@@ -920,6 +916,15 @@ public class PurchaseOrderService {
                 AuditAction.CLOSE_REMAINING, before, toPoSnapshot(view), null, null,
                 Map.of("linesRemoved", removed.size())));
         return view;
+    }
+
+    /**
+     * On-order stock always equals the unreceived quantity of orders in these statuses. An order on hold
+     * is not counted, so that placing, editing, and cancelling it all start from the same position.
+     */
+    private static boolean countsOnOrder(PurchaseOrder po) {
+        return PurchaseOrder.Status.PLACED.name().equals(po.getStatus())
+                || PurchaseOrder.Status.IN_PROGRESS.name().equals(po.getStatus());
     }
 
     private void releaseOnOrder(List<PurchaseOrderLineItem> lines) {

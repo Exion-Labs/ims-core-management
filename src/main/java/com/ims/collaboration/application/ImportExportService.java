@@ -21,6 +21,10 @@ import com.ims.shared.exception.ValidationException;
 import org.dhatim.fastexcel.reader.ReadableWorkbook;
 import org.dhatim.fastexcel.reader.Row;
 import org.dhatim.fastexcel.reader.Sheet;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -36,7 +40,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -82,9 +88,7 @@ public class ImportExportService {
 
     public ImportModels.ImportSessionView createSession(String targetType, String fileName, byte[] fileBytes) {
         UUID tenantId = TenantContext.require();
-        if (findHandler(targetType) == null) {
-            throw new ValidationException("Unsupported import target type: " + targetType);
-        }
+        requireHandler(targetType);
         if (fileBytes == null || fileBytes.length == 0) {
             throw new ValidationException("Uploaded import file is empty");
         }
@@ -163,7 +167,7 @@ public class ImportExportService {
             List<String> requiredFields
     ) {
         StoredImportSession session = requireTenantSession(sessionId);
-        ImportTargetHandler handler = findHandler(session.targetType());
+        ImportTargetHandler handler = requireHandler(session.targetType());
 
         List<ImportModels.RowValidationError> errors = new ArrayList<>();
         List<Map<String, String>> preview = new ArrayList<>();
@@ -185,12 +189,10 @@ public class ImportExportService {
                     rowErrors.add(new ImportModels.RowValidationError(rowNumber, req, "Required field '" + req + "' is missing or empty"));
                 }
             }
-            if (handler != null) {
-                List<ImportModels.RowValidationError> custom = handler.validateRow(mappedRow);
-                if (custom != null) {
-                    for (ImportModels.RowValidationError err : custom) {
-                        rowErrors.add(new ImportModels.RowValidationError(rowNumber, err.field(), err.message()));
-                    }
+            List<ImportModels.RowValidationError> custom = handler.validateRow(mappedRow);
+            if (custom != null) {
+                for (ImportModels.RowValidationError err : custom) {
+                    rowErrors.add(new ImportModels.RowValidationError(rowNumber, err.field(), err.message()));
                 }
             }
 
@@ -226,10 +228,7 @@ public class ImportExportService {
                     "Cannot commit import session with " + dryRun.invalidRows() + " invalid rows");
         }
 
-        ImportTargetHandler handler = findHandler(session.targetType());
-        if (handler == null) {
-            throw new ValidationException("Unsupported import target type: " + session.targetType());
-        }
+        ImportTargetHandler handler = requireHandler(session.targetType());
         int committed = AuditContext.withSource(AuditSource.BULK_IMPORT, sessionId.toString(), () -> {
             int count = 0;
             for (Map<String, String> rawRow : session.rows()) {
@@ -252,14 +251,20 @@ public class ImportExportService {
         return new ImportModels.CommitResult(sessionId, session.targetType(), committed);
     }
 
-    private ImportTargetHandler findHandler(String targetType) {
-        if (targetType == null) {
-            return null;
-        }
-        return targetHandlers.stream()
-                .filter(h -> h.supports(targetType))
+    /** Every import step passes through here, so an import cannot bypass the permissions of its target. */
+    private ImportTargetHandler requireHandler(String targetType) {
+        ImportTargetHandler handler = targetHandlers.stream()
+                .filter(h -> targetType != null && h.supports(targetType))
                 .findFirst()
-                .orElse(null);
+                .orElseThrow(() -> new ValidationException("Unsupported import target type: " + targetType));
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        Set<String> held = auth == null ? Set.of() : auth.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .collect(Collectors.toSet());
+        if (!held.containsAll(handler.requiredPermissions())) {
+            throw new AccessDeniedException("Importing " + targetType + " requires " + handler.requiredPermissions());
+        }
+        return handler;
     }
 
     private StoredImportSession requireTenantSession(UUID sessionId) {

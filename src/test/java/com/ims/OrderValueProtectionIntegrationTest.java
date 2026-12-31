@@ -11,14 +11,17 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -52,6 +55,7 @@ class OrderValueProtectionIntegrationTest {
     @Autowired MockMvc mockMvc;
     @Autowired ObjectMapper objectMapper;
     @Autowired TenantProvisioningPort tenantProvisioningPort;
+    @Autowired JdbcTemplate jdbc;
 
     @Value("${ims.security.proxy-secret}")
     private String proxySecret;
@@ -228,6 +232,42 @@ class OrderValueProtectionIntegrationTest {
 
         call(patch(RMA + counterReturn), Map.of("restockingFee", 50), 409);
         call(patch(RMA + counterReturn), Map.of("restockingFee", 10, "notes", "Unchanged fee is accepted"), 200);
+    }
+
+    @Test
+    void onOrderStockFollowsPlacedOrdersOnly() throws Exception {
+        UUID supplier = id(call(post("/api/v1/companies"), Map.of("name", "Seller", "supplier", true, "currency", "USD"), 201));
+        UUID supplierPart = supplierPart(supplier, partA);
+
+        UUID heldFirst = id(call(post("/api/v1/purchase-orders"), Map.of("supplierId", supplier, "currency", "USD"), 201));
+        purchaseLine(heldFirst, supplierPart, 10, 5);
+        call(post(PO + heldFirst + "/hold"), null, 200);
+        assertOnOrder("0");
+        call(post(PO + heldFirst + "/place"), null, 200);
+        assertOnOrder("10");
+
+        call(post(PO + heldFirst + "/hold"), null, 200);
+        assertOnOrder("0");
+        purchaseLine(heldFirst, supplierPart, 5, 5);
+        assertOnOrder("0");
+        call(post(PO + heldFirst + "/place"), null, 200);
+        assertOnOrder("15");
+
+        UUID neverPlaced = id(call(post("/api/v1/purchase-orders"), Map.of("supplierId", supplier, "currency", "USD"), 201));
+        purchaseLine(neverPlaced, supplierPart, 7, 5);
+        call(post(PO + neverPlaced + "/hold"), null, 200);
+        call(post(PO + neverPlaced + "/cancel"), null, 200);
+        assertOnOrder("15");
+
+        jdbc.update("update part_stock_summaries set on_order = -7 where part_id = ?", partA);
+        jdbc.execute(new ClassPathResource("db/migration/V31__recalculate_on_order_stock.sql")
+                .getContentAsString(StandardCharsets.UTF_8));
+        assertOnOrder("15");
+    }
+
+    private void assertOnOrder(String expected) throws Exception {
+        assertThat(call(get("/api/v1/parts/" + partA + "/stock-summary"), null, 200).findValue("onOrder").decimalValue())
+                .isEqualByComparingTo(expected);
     }
 
     private UUID createSalesOrder(int fixedDiscount) throws Exception {

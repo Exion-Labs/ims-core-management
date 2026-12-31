@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Component
 public class StockImportHandler implements ImportTargetHandler {
@@ -22,6 +23,11 @@ public class StockImportHandler implements ImportTargetHandler {
     @Override
     public boolean supports(String targetType) {
         return "STOCK".equalsIgnoreCase(targetType) || "STOCK_ITEM".equalsIgnoreCase(targetType);
+    }
+
+    @Override
+    public Set<String> requiredPermissions() {
+        return Set.of("STOCK:CREATE");
     }
 
     @Override

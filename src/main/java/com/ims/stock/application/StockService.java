@@ -156,8 +156,15 @@ public class StockService {
             @PositiveOrZero(message = "quantity must be >= 0")
             @Digits(integer = 15, fraction = 4)
             BigDecimal quantity,
+            @PositiveOrZero(message = "unitCost must be >= 0")
+            @Digits(integer = 13, fraction = 6)
+            BigDecimal unitCost,
             @Size(max = 500) String notes
-    ) {}
+    ) {
+        public StockQuantityOperationCommand(BigDecimal quantity, String notes) {
+            this(quantity, null, notes);
+        }
+    }
 
     public record TransferStockCommand(
             @NotNull(message = "targetLocationId is required") UUID targetLocationId,
@@ -594,9 +601,11 @@ public class StockService {
 
         BigDecimal oldQty = item.getQuantity();
         BigDecimal delta = cmd.quantity().subtract(oldQty);
+        Optional<StockCostSnapshot> costBefore = applyCostOfAddedUnits(item, delta, cmd.unitCost());
         item.setQuantity(cmd.quantity());
         StockItem saved = stockItemRepository.saveAndFlush(item);
 
+        costBefore.ifPresent(before -> auditRecorder.record(StockCostAuditEntry.addedUnits(before, toCostSnapshot(saved), delta, cmd.unitCost())));
         recordTracking(saved, "COUNTED", delta, saved.getQuantity(), saved.getLocationId(), cmd.notes());
         if (saved.countsTowardInStock() && delta.compareTo(BigDecimal.ZERO) != 0) {
             deltaAccumulator.addInStockDelta(saved.getPartId(), delta);
@@ -616,14 +625,44 @@ public class StockService {
         }
 
         BigDecimal newQty = item.getQuantity().add(cmd.quantity());
+        Optional<StockCostSnapshot> costBefore = applyCostOfAddedUnits(item, cmd.quantity(), cmd.unitCost());
         item.setQuantity(newQty);
         StockItem saved = stockItemRepository.saveAndFlush(item);
 
+        costBefore.ifPresent(before -> auditRecorder.record(StockCostAuditEntry.addedUnits(before, toCostSnapshot(saved), cmd.quantity(), cmd.unitCost())));
         recordTracking(saved, "ADDED", cmd.quantity(), newQty, saved.getLocationId(), cmd.notes());
         if (saved.countsTowardInStock()) {
             deltaAccumulator.addInStockDelta(saved.getPartId(), cmd.quantity());
         }
         return enrichSingleStockItem(saved);
+    }
+
+    /**
+     * Units added to a lot have the lot's own cost unless the user enters another one, which gives the lot
+     * a weighted average. Returns the state before the change when the lot's cost changed.
+     */
+    private Optional<StockCostSnapshot> applyCostOfAddedUnits(StockItem item, BigDecimal addedQuantity, BigDecimal unitCost) {
+        if (unitCost == null) {
+            return Optional.empty();
+        }
+        if (addedQuantity.signum() <= 0) {
+            throw new BusinessRuleException("A unit cost can be entered only when the quantity increases");
+        }
+        BigDecimal quantity = item.getQuantity();
+        BigDecimal current = item.getPurchasePrice();
+        if (quantity.signum() > 0 && current == null) {
+            throw new BusinessRuleException("STOCK_COST_UNKNOWN: Enter the unit cost of the existing stock before adding units at a different cost");
+        }
+        BigDecimal newCost = quantity.signum() > 0
+                ? quantity.multiply(current).add(addedQuantity.multiply(unitCost))
+                        .divide(quantity.add(addedQuantity), 6, RoundingMode.HALF_UP)
+                : unitCost;
+        if (current != null && current.compareTo(newCost) == 0) {
+            return Optional.empty();
+        }
+        StockCostSnapshot before = toCostSnapshot(item);
+        setCost(item, newCost);
+        return Optional.of(before);
     }
 
     @Transactional
@@ -632,6 +671,9 @@ public class StockService {
             throw new ValidationException("Removed quantity must be positive");
         }
         StockItem item = requireStockItemForUpdate(stockItemId);
+        if (cmd.unitCost() != null) {
+            throw new BusinessRuleException("A unit cost can be entered only when the quantity increases");
+        }
         if (item.getQuantity().compareTo(cmd.quantity()) < 0) {
             throw new BusinessRuleException("INSUFFICIENT_STOCK_QUANTITY: Cannot remove " + cmd.quantity() + " from item with quantity " + item.getQuantity()
             );
@@ -899,11 +941,15 @@ public class StockService {
     }
 
     private StockItem saveCost(StockItem item, BigDecimal unitCost) {
+        setCost(item, unitCost);
+        return stockItemRepository.saveAndFlush(item);
+    }
+
+    private void setCost(StockItem item, BigDecimal unitCost) {
         item.setPurchasePrice(unitCost);
         if (item.getCurrency() == null && currencyConversionPort != null) {
             item.setCurrency(currencyConversionPort.requireTenantBaseCurrency(null));
         }
-        return stockItemRepository.saveAndFlush(item);
     }
 
     private StockCostSnapshot toCostSnapshot(StockItem item) {

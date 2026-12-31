@@ -59,6 +59,7 @@ class StockCostRulesIntegrationTest {
     @Value("${ims.security.proxy-secret}")
     private String proxySecret;
 
+    private TenantProvisioningPort.AuthTokensResponse tenant;
     private String owner;
     private String clerk;
     private UUID location;
@@ -68,7 +69,7 @@ class StockCostRulesIntegrationTest {
     @BeforeEach
     void setUp() throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
-        var tenant = tenantProvisioningPort.registerTenant(new TenantProvisioningPort.ProvisionTenantCommand(
+        tenant = tenantProvisioningPort.registerTenant(new TenantProvisioningPort.ProvisionTenantCommand(
                 "Trader " + suffix, "trader-" + suffix, "trader-" + suffix + "@example.com", "Owner",
                 "Password123!", "USD", "UTC", "ENTERPRISE"), true);
         assertThat(tenant.permissions()).contains("STOCK:COST");
@@ -233,6 +234,54 @@ class StockCostRulesIntegrationTest {
         Map<String, Object> withCost = Map.of("outcome", "RESTOCK", "quarantineLocationId", location, "unitCost", 9);
         call(post(RMA + rma + "/lines/" + line + "/receive"), withCost, 422);
         callAs(clerk, post(RMA + rma + "/lines/" + line + "/receive"), withCost, 403);
+    }
+
+    @Test
+    void addedUnitsKeepTheLotCostUnlessTheUserEntersAnotherOne() throws Exception {
+        UUID lot = lot(10, "100");
+        String count = STOCK + "/" + lot + "/count";
+        String add = STOCK + "/" + lot + "/add";
+        assertCost(call(post(count), Map.of("quantity", 12), 200), "100");
+        assertCost(call(post(add), Map.of("quantity", 4, "unitCost", 120), 200), "105");
+        assertCost(call(post(count), Map.of("quantity", 32, "unitCost", 0), 200), "52.5");
+        assertThat(jdbc.queryForObject("select count(*) from audit_event where action = 'ADD_UNITS_COST' and entity_id = ?",
+                Long.class, lot)).isEqualTo(2L);
+
+        callAs(clerk, post(add), Map.of("quantity", 1, "unitCost", 5), 403);
+        callAs(clerk, post(count), Map.of("quantity", 40, "unitCost", 5), 403);
+        call(post(count), Map.of("quantity", 5, "unitCost", 5), 422);
+        call(post(STOCK + "/" + lot + "/remove"), Map.of("quantity", 1, "unitCost", 5), 422);
+
+        UUID unknown = lot(10, null);
+        call(post(STOCK + "/" + unknown + "/add"), Map.of("quantity", 1, "unitCost", 5), 422);
+        assertThat(call(post(STOCK + "/" + unknown + "/add"), Map.of("quantity", 1), 200).get("purchasePrice").isNull()).isTrue();
+        call(post(STOCK + "/" + unknown + "/count"), Map.of("quantity", 0), 200);
+        assertCost(call(post(STOCK + "/" + unknown + "/add"), Map.of("quantity", 3, "unitCost", 5), 200), "5");
+    }
+
+    @Test
+    void importNeedsThePermissionsOfTheTargetScreen() throws Exception {
+        String viewer = tokenWith("STOCK:VIEW", "PART:VIEW", "COMPANY:VIEW");
+        for (String target : List.of("STOCK", "PART", "PART_PARAMETER", "BOM", "SUPPLIER_PART")) {
+            callAs(viewer, upload(target), null, 403);
+            call(upload(target), null, 201);
+        }
+        String session = importSession("sku,qty\nA-001,1\n");
+        Map<String, Object> request = Map.of("columnMapping", Map.of("ipn", "sku", "quantity", "qty"), "requiredFields", List.of());
+        callAs(viewer, post(session + "/dry-run"), request, 403);
+        callAs(viewer, post(session + "/commit"), request, 403);
+        callAs(tokenWith("PART:CREATE"), upload("PART"), null, 403);
+        callAs(clerk, post(session + "/commit"), request, 200);
+    }
+
+    private String tokenWith(String... permissions) {
+        return jwtTokenService.createTenantAccessToken(tenant.userId(), tenant.tenantId(), tenant.email(), "User", Set.of(permissions));
+    }
+
+    private static MockHttpServletRequestBuilder upload(String target) {
+        return multipart("/api/v1/imports/sessions")
+                .file(new MockMultipartFile("file", "rows.csv", "text/csv", "a,b\n1,2\n".getBytes(StandardCharsets.UTF_8)))
+                .param("targetType", target);
     }
 
     private void merge(UUID a, UUID b, String expectedMessage) throws Exception {

@@ -2,6 +2,7 @@ package com.ims.common.audit;
 
 import com.ims.common.audit.snapshot.StockCostSnapshots.StockCostSnapshot;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -23,6 +24,13 @@ public final class StockCostAuditEntry {
     public static AuditEntry mergeCost(StockCostSnapshot before, StockCostSnapshot after, List<UUID> mergedItemIds) {
         return entry(AuditAction.MERGE_COST, before, after, null,
                 Map.of("mergedStockItemIds", mergedItemIds.stream().map(UUID::toString).toList()));
+    }
+
+    public static AuditEntry addedUnits(
+            StockCostSnapshot before, StockCostSnapshot after, BigDecimal addedQuantity, BigDecimal addedUnitCost
+    ) {
+        return entry(AuditAction.ADD_UNITS_COST, before, after, null,
+                Map.of("addedQuantity", addedQuantity, "addedUnitCost", addedUnitCost));
     }
 
     private static AuditEntry entry(

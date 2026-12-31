@@ -176,7 +176,7 @@ public class StockController {
     }
 
     @PostMapping("/stock-items/{id}/count")
-    @PreAuthorize("hasAuthority('STOCK:UPDATE')")
+    @PreAuthorize("hasAuthority('STOCK:UPDATE') and (#command.unitCost() == null or hasAuthority('STOCK:COST'))")
     public StockService.StockItemView countStock(
             @PathVariable UUID id,
             @Valid @RequestBody StockService.StockQuantityOperationCommand command
@@ -185,7 +185,7 @@ public class StockController {
     }
 
     @PostMapping("/stock-items/{id}/add")
-    @PreAuthorize("hasAuthority('STOCK:UPDATE')")
+    @PreAuthorize("hasAuthority('STOCK:UPDATE') and (#command.unitCost() == null or hasAuthority('STOCK:COST'))")
     public StockService.StockItemView addStock(
             @PathVariable UUID id,
             @Valid @RequestBody StockService.StockQuantityOperationCommand command
