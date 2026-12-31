@@ -2,6 +2,7 @@ package com.ims.accounting.application;
 
 import com.ims.accounting.domain.model.AccountRole;
 import com.ims.accounting.domain.model.CashFlowCategory;
+import com.ims.accounting.domain.model.LedgerEvent;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -18,14 +19,15 @@ public final class JournalDraft {
     }
 
     final LocalDate date;
-    final String eventType;
+    final LedgerEvent eventType;
     final String sourceType;
     final UUID sourceId;
     final String eventKey;
     final String description;
     final List<Line> lines = new ArrayList<>();
+    String reversesEventKey;
 
-    public JournalDraft(LocalDate date, String eventType, String sourceType, UUID sourceId, String eventKey, String description) {
+    public JournalDraft(LocalDate date, LedgerEvent eventType, String sourceType, UUID sourceId, String eventKey, String description) {
         this.date = date;
         this.eventType = eventType;
         this.sourceType = sourceType;
@@ -34,25 +36,21 @@ public final class JournalDraft {
         this.description = description;
     }
 
-    public JournalDraft debit(AccountRole role, BigDecimal amount, UUID partnerId, UUID orderId) {
-        lines.add(new Line(role, null, amount, BigDecimal.ZERO, partnerId, orderId, null));
+    /** Links this journal to the one it reverses, when that event was posted. */
+    public JournalDraft reverses(String originalEventKey) {
+        this.reversesEventKey = originalEventKey;
         return this;
     }
 
-    public JournalDraft credit(AccountRole role, BigDecimal amount, UUID partnerId, UUID orderId) {
-        lines.add(new Line(role, null, BigDecimal.ZERO, amount, partnerId, orderId, null));
+    /** Adds a debit when the amount is positive and a credit when it is negative. */
+    public JournalDraft add(AccountRole role, BigDecimal amount, UUID partnerId, UUID orderId) {
+        lines.add(new Line(role, null, amount.max(BigDecimal.ZERO), amount.min(BigDecimal.ZERO).negate(), partnerId, orderId, null));
         return this;
     }
 
-    /** Money received into a cash, bank, or clearing account. */
-    public JournalDraft moneyIn(UUID accountId, BigDecimal amount, UUID partnerId, UUID orderId, CashFlowCategory category) {
-        lines.add(new Line(null, accountId, amount, BigDecimal.ZERO, partnerId, orderId, category));
-        return this;
-    }
-
-    /** Money paid from a cash, bank, or clearing account. */
-    public JournalDraft moneyOut(UUID accountId, BigDecimal amount, UUID partnerId, UUID orderId, CashFlowCategory category) {
-        lines.add(new Line(null, accountId, BigDecimal.ZERO, amount, partnerId, orderId, category));
+    /** Adds money received when the amount is positive and money paid when it is negative. */
+    public JournalDraft addMoney(UUID accountId, BigDecimal amount, UUID partnerId, UUID orderId, CashFlowCategory category) {
+        lines.add(new Line(null, accountId, amount.max(BigDecimal.ZERO), amount.min(BigDecimal.ZERO).negate(), partnerId, orderId, category));
         return this;
     }
 }

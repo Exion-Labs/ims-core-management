@@ -1,5 +1,7 @@
 package com.ims.fulfillment.application;
 
+import com.ims.accounting.spi.MoneyAccountPort;
+import com.ims.accounting.spi.SalesPostingPort;
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditAction;
 import com.ims.common.audit.AuditRecorder;
@@ -78,6 +80,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
@@ -425,7 +428,8 @@ public class SalesOrderService {
             UUID sourceReceiptId,
             @Size(max = 128) String reference,
             Instant paidAt,
-            @Size(max = 500) String notes
+            @Size(max = 500) String notes,
+            UUID moneyAccountId
     ) {}
 
     public record VoidPaymentCommand(
@@ -451,7 +455,8 @@ public class SalesOrderService {
             @Size(max = 128) String reference,
             Instant receivedAt,
             @Size(max = 500) String notes,
-            List<@NotNull(message = "allocation must not be null") @Valid ReceiptInvoiceAllocationInput> allocations
+            List<@NotNull(message = "allocation must not be null") @Valid ReceiptInvoiceAllocationInput> allocations,
+            UUID moneyAccountId
     ) {}
 
     private final SalesOrderRepository salesOrderRepository;
@@ -471,6 +476,8 @@ public class SalesOrderService {
     private final AuditRecorder auditRecorder;
     private final BusinessDateService businessDates;
     private final OutboxWriter outboxWriter;
+    private final MoneyAccountPort moneyAccounts;
+    private final SalesPostingPort ledger;
 
     public SalesOrderService(
             SalesOrderRepository salesOrderRepository,
@@ -489,7 +496,9 @@ public class SalesOrderService {
             ReferenceSequenceService sequenceService,
             AuditRecorder auditRecorder,
             BusinessDateService businessDates,
-            OutboxWriter outboxWriter
+            OutboxWriter outboxWriter,
+            MoneyAccountPort moneyAccounts,
+            SalesPostingPort ledger
     ) {
         this.salesOrderRepository = salesOrderRepository;
         this.lineItemRepository = lineItemRepository;
@@ -508,6 +517,8 @@ public class SalesOrderService {
         this.auditRecorder = auditRecorder;
         this.businessDates = businessDates;
         this.outboxWriter = outboxWriter;
+        this.moneyAccounts = moneyAccounts;
+        this.ledger = ledger;
     }
 
     @Transactional(readOnly = true)
@@ -979,6 +990,8 @@ public class SalesOrderService {
         LocalDate shipmentDate = businessDates.resolveDate(cmd != null ? cmd.shipmentDate() : null, "shipmentDate");
         var breakdown = computeBreakdown(so, allLinesBeforeShip);
         SalesOrderAllocation lastShipped = null;
+        BigDecimal revenue = Money.ZERO;
+        BigDecimal cost = Money.ZERO;
 
         for (SalesOrderAllocation alloc : allocations) {
             if (alloc.isShipped()) continue;
@@ -998,6 +1011,8 @@ public class SalesOrderService {
             allocationRepository.saveAndFlush(alloc);
             lineItemRepository.saveAndFlush(line);
             lastShipped = alloc;
+            revenue = revenue.add(alloc.getNetRevenue());
+            cost = cost.add(Money.round(alloc.getCostAmount()));
         }
 
         if (cmd != null) {
@@ -1010,6 +1025,7 @@ public class SalesOrderService {
         if (markShippedIfFulfilled(so, shipment.getShipmentDate())) {
             BigDecimal rounding = assignRoundingDifference(so, lastShipped != null ? lastShipped.getLineItemId() : null);
             if (rounding.signum() != 0) {
+                revenue = revenue.add(rounding);
                 lastShipped.setNetRevenue(lastShipped.getNetRevenue().add(rounding));
                 allocationRepository.saveAndFlush(lastShipped);
             }
@@ -1017,6 +1033,7 @@ public class SalesOrderService {
             so.setStatus("IN_PROGRESS");
         }
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
+        ledger.goodsShipped(ledgerOrder(so), shipment.getId(), shipment.getReference(), shipmentDate, revenue, cost);
 
         SalesOrderView view = toView(saved, true);
         auditRecorder.record(FulfillmentAuditEntry.soAction(
@@ -1049,14 +1066,18 @@ public class SalesOrderService {
 
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         var breakdown = computeBreakdown(so, lines);
+        BigDecimal revenue = Money.ZERO;
         for (SalesOrderLineItem line : outstanding) {
-            line.deliver(line.getQuantity().subtract(line.getShipped()), breakdown.linesByKey().get(line.getId()).effectiveLineTotal());
+            revenue = revenue.add(line.deliver(line.getQuantity().subtract(line.getShipped()),
+                    breakdown.linesByKey().get(line.getId()).effectiveLineTotal()));
         }
         lineItemRepository.saveAllAndFlush(outstanding);
-        if (markShippedIfFulfilled(so, businessDates.today())) {
-            assignRoundingDifference(so, outstanding.getLast().getId());
+        LocalDate deliveredOn = businessDates.today();
+        if (markShippedIfFulfilled(so, deliveredOn)) {
+            revenue = revenue.add(assignRoundingDifference(so, outstanding.getLast().getId()));
         }
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
+        ledger.servicesDelivered(ledgerOrder(so), deliveredOn, revenue);
 
         SalesOrderView view = toView(saved, true);
         auditRecorder.record(FulfillmentAuditEntry.soAction(
@@ -1104,7 +1125,10 @@ public class SalesOrderService {
             throw new BusinessRuleException("Order has no delivered services to undo");
         }
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
+        var breakdown = computeBreakdown(so, lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId()));
+        BigDecimal revenue = Money.ZERO;
         for (SalesOrderLineItem line : delivered) {
+            revenue = revenue.add(line.deliveredValue(breakdown.linesByKey().get(line.getId()).effectiveLineTotal()));
             line.undoDelivery();
         }
         lineItemRepository.saveAllAndFlush(delivered);
@@ -1112,6 +1136,7 @@ public class SalesOrderService {
         so.setStatus("IN_PROGRESS");
         so.setShipmentDate(null);
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
+        ledger.serviceDeliveryUndone(ledgerOrder(so), businessDates.today(), revenue);
 
         SalesOrderView view = toView(saved, true);
         auditRecorder.record(FulfillmentAuditEntry.soAction(
@@ -1221,6 +1246,7 @@ public class SalesOrderService {
 
         lineItemRepository.deleteAll(removed);
         lineItemRepository.saveAllAndFlush(kept);
+        recordClosingDifference(so, kept.getLast().getId());
         List<SalesOrderShipment> shipments = shipmentRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
         shipmentRepository.deleteAll(shipments.stream().filter(s -> s.getShipmentDate() == null).toList());
         LocalDate lastShipped = shipments.stream()
@@ -1238,6 +1264,22 @@ public class SalesOrderService {
                 Map.of("linesRemoved", removed.size())
         ));
         return view;
+    }
+
+    /** Reducing the lines to the shipped quantity can change the rounded order total by a cent. */
+    private void recordClosingDifference(SalesOrder so, UUID lastLineId) {
+        BigDecimal difference = assignRoundingDifference(so, lastLineId);
+        if (difference.signum() == 0) {
+            return;
+        }
+        allocationRepository.findByLineItemIdOrderByCreatedAtAsc(lastLineId).stream()
+                .filter(a -> a.isShipped() && a.getNetRevenue() != null)
+                .reduce((first, second) -> second)
+                .ifPresent(a -> {
+                    a.setNetRevenue(a.getNetRevenue().add(difference));
+                    allocationRepository.saveAndFlush(a);
+                });
+        ledger.orderRounded(ledgerOrder(so), businessDates.today(), difference);
     }
 
     /** Enters the price of a line that was saved without one, even after shipment. Zero confirms that the item was free. */
@@ -1395,6 +1437,7 @@ public class SalesOrderService {
         }
 
         Instant paidAt = businessDates.resolveInstant(cmd.paidAt(), "paidAt");
+        moneyAccounts.check(cmd.moneyAccountId(), DIRECT_PAYMENT_METHODS.contains(method));
 
         if (DIRECT_PAYMENT_METHODS.contains(method)) {
             SalesOrderPayment payment = new SalesOrderPayment();
@@ -1405,7 +1448,8 @@ public class SalesOrderService {
             payment.setReference(cmd.reference());
             payment.setPaidAt(paidAt);
             payment.setNotes(cmd.notes());
-            paymentRepository.saveAndFlush(payment);
+            payment.setMoneyAccountId(cmd.moneyAccountId());
+            savePayment(so, payment);
         } else if ("STORE_CREDIT".equals(method)) {
             redeemStoreCredit(so, amount, cmd.sourceRmaSettlementId(), cmd.reference(), paidAt, cmd.notes());
         } else if ("CUSTOMER_ADVANCE".equals(method)) {
@@ -1484,6 +1528,7 @@ public class SalesOrderService {
         payment.setVoidedAt(now);
         payment.setVoidReason(reason);
         paymentRepository.saveAndFlush(payment);
+        ledger.paymentVoided(ledgerOrder(so), ledgerPayment(payment), businessDates.toDate(now));
 
         refreshAndSavePaymentStatus(so);
         SalesOrderView view = toView(so, true);
@@ -1511,6 +1556,7 @@ public class SalesOrderService {
         String currency = currencyConversionPort.requireTenantBaseCurrency(cmd.currency());
         BigDecimal totalAmount = cmd.amount().setScale(Money.SCALE, Money.ROUNDING);
         Instant receivedAt = businessDates.resolveInstant(cmd.receivedAt(), "receivedAt");
+        moneyAccounts.check(cmd.moneyAccountId(), true);
 
         CustomerPaymentReceipt receipt = new CustomerPaymentReceipt();
         receipt.setReceiptNumber(sequenceService.nextReference("RCPT"));
@@ -1522,6 +1568,7 @@ public class SalesOrderService {
         receipt.setReference(cmd.reference());
         receipt.setReceivedAt(receivedAt);
         receipt.setNotes(cmd.notes());
+        receipt.setMoneyAccountId(cmd.moneyAccountId());
         receipt = receiptRepository.saveAndFlush(receipt);
 
         BigDecimal remainingToApply = totalAmount;
@@ -1632,6 +1679,8 @@ public class SalesOrderService {
 
         receipt.setUnappliedAmount(remainingToApply);
         receipt = receiptRepository.saveAndFlush(receipt);
+        ledger.receiptRecorded(ledgerReceipt(receipt, createdPayments,
+                touchedSos.stream().collect(Collectors.toMap(SalesOrder::getId, Function.identity()))), businessDates.toDate(receivedAt));
 
         CustomerPaymentReceiptView receiptView = toReceiptView(receipt, customer.name(), createdPayments);
         auditRecorder.record(FulfillmentAuditEntry.createReceipt(
@@ -1789,6 +1838,7 @@ public class SalesOrderService {
         receipt.setVoidReason(reason);
         receipt.setUnappliedAmount(Money.ZERO);
         receipt = receiptRepository.saveAndFlush(receipt);
+        ledger.receiptVoided(ledgerReceipt(receipt, activeAllocations, lockedSos), businessDates.toDate(now));
 
         CustomerPaymentReceiptView afterReceiptView = toReceiptView(receipt, customer.name(), linkedPayments);
         auditRecorder.record(FulfillmentAuditEntry.voidReceipt(
@@ -2468,6 +2518,7 @@ public class SalesOrderService {
         sop.setPaymentMethod(method);
         sop.setCustomerReceiptId(receipt.getId());
         sop.setReference(receipt.getReceiptNumber());
+        sop.setMoneyAccountId(receipt.getMoneyAccountId());
         sop.setPaidAt(paidAt);
         sop.setNotes(notes);
         return paymentRepository.saveAndFlush(sop);
@@ -2624,7 +2675,39 @@ public class SalesOrderService {
         sop.setReference(reference);
         sop.setPaidAt(paidAt);
         sop.setNotes(notes);
-        paymentRepository.saveAndFlush(sop);
+        savePayment(so, sop);
+    }
+
+    private void savePayment(SalesOrder so, SalesOrderPayment payment) {
+        paymentRepository.saveAndFlush(payment);
+        ledger.paymentRecorded(ledgerOrder(so), ledgerPayment(payment), businessDates.toDate(payment.getPaidAt()));
+    }
+
+    static SalesPostingPort.Order ledgerOrder(SalesOrder so) {
+        return new SalesPostingPort.Order(so.getId(), so.getReference(), so.getCustomerId());
+    }
+
+    static SalesPostingPort.Payment ledgerPayment(SalesOrderPayment payment) {
+        SalesPostingPort.PaymentSource source = switch (payment.getPaymentMethod()) {
+            case "STORE_CREDIT", "RMA_OFFSET" -> SalesPostingPort.PaymentSource.CREDIT;
+            case "CUSTOMER_ADVANCE" -> SalesPostingPort.PaymentSource.ADVANCE;
+            default -> payment.getCustomerReceiptId() != null
+                    ? SalesPostingPort.PaymentSource.RECEIPT : SalesPostingPort.PaymentSource.MONEY;
+        };
+        return new SalesPostingPort.Payment(payment.getId(), source, Money.round(payment.getAmount()), payment.getMoneyAccountId());
+    }
+
+    private static SalesPostingPort.Receipt ledgerReceipt(
+            CustomerPaymentReceipt receipt, List<SalesOrderPayment> allocations, Map<UUID, SalesOrder> ordersById
+    ) {
+        return new SalesPostingPort.Receipt(receipt.getId(), receipt.getReceiptNumber(), receipt.getCustomerId(),
+                Money.round(receipt.getAmount()), receipt.getMoneyAccountId(),
+                allocations.stream()
+                        .collect(Collectors.groupingBy(SalesOrderPayment::getSalesOrderId, LinkedHashMap::new,
+                                Collectors.reducing(Money.ZERO, p -> Money.round(p.getAmount()), BigDecimal::add)))
+                        .entrySet().stream()
+                        .map(e -> new SalesPostingPort.Allocation(ledgerOrder(ordersById.get(e.getKey())), e.getValue()))
+                        .toList());
     }
 
     private List<AvailableCustomerCreditItem> loadAvailableCustomerCreditItems(UUID customerId, String customerCurrency) {

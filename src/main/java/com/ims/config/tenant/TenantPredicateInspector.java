@@ -70,7 +70,8 @@ public class TenantPredicateInspector implements StatementInspector, HibernatePr
             "accounting_settings",
             "gl_accounts",
             "gl_journals",
-            "gl_journal_lines"
+            "gl_journal_lines",
+            "money_accounts"
     );
 
     private static final Pattern TABLE_WORD_PATTERN = Pattern.compile("\\b([a-z_][a-z0-9_]*)\\b");

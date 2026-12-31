@@ -54,6 +54,10 @@ public class BusinessDateService {
         return requested;
     }
 
+    public LocalDate toDate(Instant instant) {
+        return instant.atZone(zone()).toLocalDate();
+    }
+
     private static ValidationException futureDate(String fieldName, LocalDate requested, LocalDate today) {
         return new ValidationException(fieldName + " (" + requested + ") cannot be later than today (" + today + ")");
     }

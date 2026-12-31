@@ -52,7 +52,7 @@ public class JournalPostingService {
 
     /** Returns the journal identifier, or empty when the books have not started or every amount is zero. */
     public Optional<UUID> post(JournalDraft draft) {
-        if (!lockBooksFor(draft.date)) {
+        if (!isOpenFor(draft.date)) {
             return Optional.empty();
         }
         BigDecimal debits = BigDecimal.ZERO;
@@ -75,18 +75,24 @@ public class JournalPostingService {
                 .filter(l -> l.debit().signum() != 0 || l.credit().signum() != 0).toList();
         Map<AccountRole, UUID> accounts = accountRepository.findByRoleIsNotNull().stream()
                 .collect(Collectors.toMap(LedgerAccount::getRole, LedgerAccount::getId));
+        UUID reversedId = draft.reversesEventKey == null ? null
+                : journalRepository.findByEventKey(draft.reversesEventKey).map(Journal::getId).orElse(null);
+        if (reversedId != null && journalRepository.existsByReversesJournalId(reversedId)) {
+            throw new ConflictException("This entry has already been reversed");
+        }
         Journal journal = new Journal(draft.date, draft.eventType, draft.sourceType, draft.sourceId, draft.eventKey,
-                draft.description, lines.size(), Money.round(debits), null);
+                draft.description, lines.size(), Money.round(debits), reversedId);
         return save(journal, lines, l -> new JournalLine(journal.getId(), accountId(l, accounts),
                 Money.round(l.debit()), Money.round(l.credit()), l.partnerId(), l.orderId(), l.cashFlowCategory()));
     }
 
     /**
      * Posts the opposite of an earlier journal on the given date. Returns empty when the books have not started.
+     * It does not suit entries on an order balance, because the split between receivable and advance may have changed.
      * The caller must handle events from before the start date, because they have no journal to reverse.
      */
     public Optional<UUID> reverse(String originalEventKey, String eventKey, LocalDate date, String description) {
-        if (!lockBooksFor(date)) {
+        if (!isOpenFor(date)) {
             return Optional.empty();
         }
         Journal original = journalRepository.findByEventKey(originalEventKey)
@@ -111,7 +117,16 @@ public class JournalPostingService {
         return journalRepository.existsByEventKey(eventKey);
     }
 
-    private boolean lockBooksFor(LocalDate date) {
+    /** A new key for an event that can occur several times on one record. The caller must hold the lock on that record. */
+    public String nextKey(String prefix) {
+        return prefix + ":" + (journalRepository.countByEventKeyStartingWith(prefix + ":") + 1);
+    }
+
+    /**
+     * Returns false when the books have not started. Otherwise it rejects a date outside the open period, and holds a
+     * shared lock so that the period cannot change until the transaction ends.
+     */
+    public boolean isOpenFor(LocalDate date) {
         AccountingSettings settings = settingsRepository.findForPosting().orElse(null);
         if (settings == null || !settings.isStarted()) {
             return false;

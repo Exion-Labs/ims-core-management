@@ -79,7 +79,7 @@ public class SalesOrderLineItem extends BaseTenantEntity {
      * rounded, not each part, so that the parts always add up to the line total.
      */
     public BigDecimal deliver(BigDecimal units, BigDecimal lineTotal) {
-        BigDecimal before = deliveredRevenue != null ? deliveredRevenue : valueOfShipped(lineTotal);
+        BigDecimal before = deliveredValue(lineTotal);
         shipped = shipped.add(units);
         deliveredRevenue = valueOfShipped(lineTotal);
         return deliveredRevenue.subtract(before);
@@ -92,6 +92,11 @@ public class SalesOrderLineItem extends BaseTenantEntity {
 
     public void addDeliveredRevenue(BigDecimal amount) {
         deliveredRevenue = deliveredRevenue.add(amount);
+    }
+
+    /** Revenue recorded for the shipped units, or their calculated value when an earlier version did not record it. */
+    public BigDecimal deliveredValue(BigDecimal lineTotal) {
+        return deliveredRevenue != null ? deliveredRevenue : valueOfShipped(lineTotal);
     }
 
     private BigDecimal valueOfShipped(BigDecimal lineTotal) {

@@ -13,5 +13,7 @@ public interface JournalRepository extends Repository<Journal, UUID> {
 
     boolean existsByEventKey(String eventKey);
 
+    long countByEventKeyStartingWith(String prefix);
+
     boolean existsByReversesJournalId(UUID journalId);
 }

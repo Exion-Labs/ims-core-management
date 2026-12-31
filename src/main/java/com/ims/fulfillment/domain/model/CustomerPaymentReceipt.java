@@ -40,6 +40,9 @@ public class CustomerPaymentReceipt extends VersionedTenantEntity {
     @Column(name = "notes", length = 500)
     private String notes;
 
+    @Column(name = "money_account_id")
+    private UUID moneyAccountId;
+
     @Column(name = "voided", nullable = false)
     private boolean voided = false;
 
@@ -78,5 +81,7 @@ public class CustomerPaymentReceipt extends VersionedTenantEntity {
     public void setVoidReason(String voidReason) { this.voidReason = voidReason; }
     public UUID getVoidedBy() { return voidedBy; }
     public void setVoidedBy(UUID voidedBy) { this.voidedBy = voidedBy; }
-}
 
+    public UUID getMoneyAccountId() { return moneyAccountId; }
+    public void setMoneyAccountId(UUID moneyAccountId) { this.moneyAccountId = moneyAccountId; }
+}

@@ -61,7 +61,8 @@ public class AppointmentCheckoutService {
             @Positive(message = "amount must be > 0")
             @Digits(integer = 15, fraction = 2)
             BigDecimal amount,
-            @Size(max = 128) String reference
+            @Size(max = 128) String reference,
+            UUID moneyAccountId
     ) {}
 
     /** {@code customerId} and {@code saveAsClient} apply only to a walk-in appointment. */
@@ -136,7 +137,8 @@ public class AppointmentCheckoutService {
         }
         for (CheckoutPayment payment : cmd.payments()) {
             salesOrderService.recordPayment(orderId, new SalesOrderService.RecordSalesOrderPaymentCommand(
-                    payment.amount(), payment.method(), null, null, payment.reference(), null, null));
+                    payment.amount(), payment.method(), null, null, payment.reference(), null, null,
+                    payment.moneyAccountId()));
         }
 
         SalesOrderService.SalesOrderView order = salesOrderService.getSalesOrder(orderId);

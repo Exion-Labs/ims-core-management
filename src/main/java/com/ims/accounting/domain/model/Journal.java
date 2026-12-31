@@ -3,6 +3,8 @@ package com.ims.accounting.domain.model;
 import com.ims.common.BaseTenantEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.Immutable;
 
@@ -19,8 +21,9 @@ public class Journal extends BaseTenantEntity {
     @Column(name = "accounting_date", nullable = false)
     private LocalDate accountingDate;
 
+    @Enumerated(EnumType.STRING)
     @Column(name = "event_type", nullable = false, length = 40)
-    private String eventType;
+    private LedgerEvent eventType;
 
     @Column(name = "source_type", nullable = false, length = 40)
     private String sourceType;
@@ -46,7 +49,7 @@ public class Journal extends BaseTenantEntity {
     protected Journal() {
     }
 
-    public Journal(LocalDate accountingDate, String eventType, String sourceType, UUID sourceId, String eventKey,
+    public Journal(LocalDate accountingDate, LedgerEvent eventType, String sourceType, UUID sourceId, String eventKey,
                    String description, int lineCount, BigDecimal totalAmount, UUID reversesJournalId) {
         this.accountingDate = accountingDate;
         this.eventType = eventType;
@@ -60,7 +63,7 @@ public class Journal extends BaseTenantEntity {
     }
 
     public LocalDate getAccountingDate() { return accountingDate; }
-    public String getEventType() { return eventType; }
+    public LedgerEvent getEventType() { return eventType; }
     public String getSourceType() { return sourceType; }
     public UUID getSourceId() { return sourceId; }
     public String getEventKey() { return eventKey; }

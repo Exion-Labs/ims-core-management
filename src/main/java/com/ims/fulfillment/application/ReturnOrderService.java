@@ -1,5 +1,7 @@
 package com.ims.fulfillment.application;
 
+import com.ims.accounting.spi.MoneyAccountPort;
+import com.ims.accounting.spi.SalesPostingPort;
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditAction;
 import com.ims.common.audit.AuditRecorder;
@@ -220,7 +222,8 @@ public class ReturnOrderService {
             BigDecimal amount,
             @Size(max = 32) String paymentMethod,
             @Size(max = 128) String reference,
-            @Size(max = 500) String notes
+            @Size(max = 500) String notes,
+            UUID moneyAccountId
     ) {}
 
     private final ReturnOrderRepository returnOrderRepository;
@@ -242,6 +245,8 @@ public class ReturnOrderService {
     private final AuditRecorder auditRecorder;
     private final BusinessDateService businessDates;
     private final OutboxWriter outboxWriter;
+    private final MoneyAccountPort moneyAccounts;
+    private final SalesPostingPort ledger;
 
     public ReturnOrderService(
             ReturnOrderRepository returnOrderRepository,
@@ -262,7 +267,9 @@ public class ReturnOrderService {
             ReferenceSequenceService sequenceService,
             AuditRecorder auditRecorder,
             BusinessDateService businessDates,
-            OutboxWriter outboxWriter
+            OutboxWriter outboxWriter,
+            MoneyAccountPort moneyAccounts,
+            SalesPostingPort ledger
     ) {
         this.returnOrderRepository = returnOrderRepository;
         this.lineItemRepository = lineItemRepository;
@@ -283,6 +290,8 @@ public class ReturnOrderService {
         this.auditRecorder = auditRecorder;
         this.businessDates = businessDates;
         this.outboxWriter = outboxWriter;
+        this.moneyAccounts = moneyAccounts;
+        this.ledger = ledger;
     }
 
     @Transactional(readOnly = true)
@@ -542,6 +551,7 @@ public class ReturnOrderService {
         ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
         line.setUnitCreditPrice(unitCreditPrice);
         line.setPriceOverridden(true);
+        line.setCreditAmount(null);
         lineItemRepository.saveAndFlush(line);
         ReturnOrderView view = toView(ro, true);
         auditRecorder.record(FulfillmentAuditEntry.rmaAction(
@@ -581,7 +591,8 @@ public class ReturnOrderService {
         if (!"PENDING".equals(line.getOutcome())) {
             throw new ConflictException("Return line has already been dispositioned (" + line.getOutcome() + ")");
         }
-        ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
+        ReturnOrderView current = toView(ro, true);
+        ReturnOrderSnapshot before = toRmaSnapshot(current);
 
         String outcome = cmd.outcome() != null ? cmd.outcome().trim().toUpperCase(Locale.ROOT) : "QUARANTINED";
         String targetStatus = switch (outcome) {
@@ -629,6 +640,9 @@ public class ReturnOrderService {
             line.setStockItemId(created.id());
         }
 
+        BigDecimal credit = "REJECTED".equals(outcome) ? Money.ZERO : current.lines().stream()
+                .filter(l -> l.id().equals(line.getId())).findFirst().orElseThrow().lineCreditTotal();
+        line.setCreditAmount(credit);
         line.setReceivedLocationId(cmd.quarantineLocationId());
         line.setOutcome(outcome);
         if (cmd.notes() != null) line.setNotes(cmd.notes());
@@ -643,12 +657,42 @@ public class ReturnOrderService {
             ro.setStatus("IN_PROGRESS");
         }
         ReturnOrder saved = returnOrderRepository.saveAndFlush(ro);
+        ledger.returnReceived(ledgerReturn(ro), line.getId(), businessDates.today(), credit,
+                Money.round(stockReadPort.requireStockItemSnapshot(line.getStockItemId()).bookValue()));
         ReturnOrderView view = toView(saved, true);
+        recordRestockingFee(ro, view);
         auditRecorder.record(FulfillmentAuditEntry.rmaAction(
                 AuditAction.RECEIVE, before, toRmaSnapshot(view), null,
                 Map.of("outcome", line.getOutcome(), "lineId", line.getId().toString())
         ));
         return view;
+    }
+
+    /** The fee is income once the return is complete or has a settlement. It is taken back if that no longer applies. */
+    private void recordRestockingFee(ReturnOrder ro, ReturnOrderView view) {
+        boolean due = "COMPLETE".equals(ro.getStatus()) || view.settlements().stream().anyMatch(s -> !s.voided());
+        BigDecimal fee = due ? view.restockingFee().min(view.creditSubtotal()) : Money.ZERO;
+        BigDecimal change = ro.getRecognizedFee() != null ? fee.subtract(ro.getRecognizedFee()) : Money.ZERO;
+        ro.setRecognizedFee(fee);
+        returnOrderRepository.saveAndFlush(ro);
+        if (change.signum() != 0) {
+            ledger.restockingFeeChanged(ledgerReturn(ro), businessDates.today(), change);
+        }
+    }
+
+    private static SalesPostingPort.Return ledgerReturn(ReturnOrder ro) {
+        return new SalesPostingPort.Return(ro.getId(), ro.getReference(), ro.getCustomerId());
+    }
+
+    /** The amount is what the customer pays, so a refund is negative. */
+    private static SalesPostingPort.Settlement ledgerSettlement(ReturnOrderSettlement settlement) {
+        BigDecimal amount = Money.round(settlement.getAmount());
+        return new SalesPostingPort.Settlement(settlement.getId(),
+                "CUSTOMER_REFUND".equals(settlement.getSettlementType()) ? amount.negate() : amount, settlement.getMoneyAccountId());
+    }
+
+    private static boolean movesMoney(String settlementType) {
+        return "CUSTOMER_REFUND".equals(settlementType) || "CUSTOMER_PAYMENT".equals(settlementType);
     }
 
     /**
@@ -755,6 +799,7 @@ public class ReturnOrderService {
             throw new ValidationException("settlementType must be CUSTOMER_REFUND, CUSTOMER_PAYMENT, STORE_CREDIT, or INVOICE_BALANCE_OFFSET");
         }
         String method = normalizePaymentMethod(cmd.paymentMethod(), settlementType);
+        moneyAccounts.check(cmd.moneyAccountId(), movesMoney(settlementType));
         if ("STORE_CREDIT".equals(settlementType) && customerProvisioningPort.isWalkInCustomer(ro.getCustomerId())) {
             throw new BusinessRuleException("WALK_IN_STORE_CREDIT",
                     "Store credit cannot be kept for a walk-in guest because the record is shared. Refund the guest instead.");
@@ -821,10 +866,13 @@ public class ReturnOrderService {
             sop.setPaidAt(settlement.getSettledAt());
             sop.setNotes(cmd.notes());
             salesOrderPaymentRepository.saveAndFlush(sop);
+            ledger.paymentRecorded(SalesOrderService.ledgerOrder(linkedSo), SalesOrderService.ledgerPayment(sop),
+                    businessDates.toDate(sop.getPaidAt()));
 
             syncSalesOrderPaymentStatus(linkedSo);
 
             ReturnOrderView view = toView(ro, true);
+            recordRestockingFee(ro, view);
             auditRecorder.record(FulfillmentAuditEntry.rmaAction(
                     AuditAction.RECORD_SETTLEMENT, before, toRmaSnapshot(view), null,
                     Map.of("type", settlementType, "amount", amount.toPlainString(), "salesOrderId", linkedSo.getId().toString())
@@ -859,9 +907,14 @@ public class ReturnOrderService {
                 "STORE_CREDIT".equals(settlementType) ? amount : null,
                 cmd.notes()
         );
+        settlement.setMoneyAccountId(cmd.moneyAccountId());
         settlementRepository.saveAndFlush(settlement);
+        if (movesMoney(settlementType)) {
+            ledger.returnSettled(ledgerReturn(ro), ledgerSettlement(settlement), businessDates.toDate(settlement.getSettledAt()));
+        }
 
         ReturnOrderView view = toView(ro, true);
+        recordRestockingFee(ro, view);
         auditRecorder.record(FulfillmentAuditEntry.rmaAction(
                 AuditAction.RECORD_SETTLEMENT, before, toRmaSnapshot(view), null,
                 Map.of("type", settlementType, "amount", amount.toPlainString())
@@ -925,6 +978,8 @@ public class ReturnOrderService {
                         sop.setVoidReason(reason);
                         salesOrderPaymentRepository.saveAndFlush(sop);
                         if (soToSync != null) {
+                            ledger.paymentVoided(SalesOrderService.ledgerOrder(soToSync), SalesOrderService.ledgerPayment(sop),
+                                    businessDates.toDate(now));
                             syncSalesOrderPaymentStatus(soToSync);
                         }
                     });
@@ -934,8 +989,12 @@ public class ReturnOrderService {
         settlement.setVoidedAt(now);
         settlement.setVoidReason(reason);
         settlementRepository.saveAndFlush(settlement);
+        if (movesMoney(settlement.getSettlementType())) {
+            ledger.returnSettlementVoided(ledgerReturn(ro), ledgerSettlement(settlement), businessDates.toDate(now));
+        }
 
         ReturnOrderView view = toView(ro, true);
+        recordRestockingFee(ro, view);
         auditRecorder.record(FulfillmentAuditEntry.rmaAction(
                 AuditAction.VOID_SETTLEMENT, before, toRmaSnapshot(view), reason,
                 Map.of("settlementId", settlement.getId().toString(), "amount", settlement.getAmount().toPlainString())
@@ -1205,6 +1264,8 @@ public class ReturnOrderService {
             BigDecimal lineTotal;
             if ("REJECTED".equals(l.getOutcome())) {
                 lineTotal = Money.ZERO;
+            } else if (l.getCreditAmount() != null) {
+                lineTotal = l.getCreditAmount();
             } else if (!l.isPriceOverridden() && l.getSalesOrderLineItemId() != null) {
                 SalesOrderLineItem sol = soLinesById.get(l.getSalesOrderLineItemId());
                 SalesOrder so = sol != null ? sosById.get(sol.getSalesOrderId()) : null;

@@ -4,6 +4,7 @@ import com.ims.accounting.application.JournalDraft;
 import com.ims.accounting.application.JournalPostingService;
 import com.ims.accounting.application.LedgerSetupService;
 import com.ims.accounting.domain.model.AccountRole;
+import com.ims.accounting.domain.model.LedgerEvent;
 import com.ims.config.tenant.TenantContext;
 import com.ims.identity.spi.TenantProvisioningPort;
 import com.ims.shared.exception.ConflictException;
@@ -96,8 +97,8 @@ class LedgerIntegrationTest {
     @Test
     void zeroLinesAreLeftOutAndAnEventWithoutAnAmountPostsNothing() {
         JournalDraft draft = sale("ship-1", DAY, "10");
-        draft.debit(AccountRole.COST_OF_GOODS_SOLD, BigDecimal.ZERO, null, null);
-        draft.credit(AccountRole.INVENTORY, BigDecimal.ZERO, null, null);
+        draft.add(AccountRole.COST_OF_GOODS_SOLD, BigDecimal.ZERO, null, null);
+        draft.add(AccountRole.INVENTORY, BigDecimal.ZERO, null, null);
         assertThat(post(draft)).isPresent();
         assertThat(count("gl_journal_lines")).isEqualTo(2);
         assertThat(post(sale("free", DAY, "0"))).isEmpty();
@@ -105,10 +106,9 @@ class LedgerIntegrationTest {
 
     @Test
     void rejectsPostingRulesThatAreNotBalancedOrHaveInvalidAmounts() {
-        assertThatThrownBy(() -> post(sale("a", DAY, "10").debit(AccountRole.INVENTORY, BigDecimal.ONE, null, null)))
+        assertThatThrownBy(() -> post(sale("a", DAY, "10").add(AccountRole.INVENTORY, BigDecimal.ONE, null, null)))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("not balanced");
         assertThatThrownBy(() -> post(sale("b", DAY, "10.001"))).hasMessageContaining("invalid amount");
-        assertThatThrownBy(() -> post(sale("c", DAY, "-5"))).hasMessageContaining("invalid amount");
         assertThat(count("gl_journals")).isZero();
     }
 
@@ -117,8 +117,8 @@ class LedgerIntegrationTest {
         UUID other = newTenant();
         startBooks(other);
         UUID foreign = jdbc.queryForObject("select id from gl_accounts where tenant_id = ? and role = 'INVENTORY'", UUID.class, other);
-        JournalDraft draft = draft("x", DAY).moneyIn(foreign, BigDecimal.TEN, null, null, null)
-                .credit(AccountRole.SALES, BigDecimal.TEN, null, null);
+        JournalDraft draft = draft("x", DAY).addMoney(foreign, BigDecimal.TEN, null, null, null)
+                .add(AccountRole.SALES, BigDecimal.TEN.negate(), null, null);
         assertThatThrownBy(() -> post(draft)).hasStackTraceContaining("fk_gl_line_account");
     }
 
@@ -255,12 +255,12 @@ class LedgerIntegrationTest {
     }
 
     private static JournalDraft draft(String key, LocalDate date) {
-        return new JournalDraft(date, "GOODS_SHIPPED", "SALES_SHIPMENT", UUID.randomUUID(), key, "Shipment");
+        return new JournalDraft(date, LedgerEvent.GOODS_SHIPPED, "SALES_SHIPMENT", UUID.randomUUID(), key, "Shipment");
     }
 
     private static JournalDraft sale(String key, LocalDate date, String amount) {
-        return draft(key, date).debit(AccountRole.ACCOUNTS_RECEIVABLE, new BigDecimal(amount), null, null)
-                .credit(AccountRole.SALES, new BigDecimal(amount), null, null);
+        return draft(key, date).add(AccountRole.ACCOUNTS_RECEIVABLE, new BigDecimal(amount), null, null)
+                .add(AccountRole.SALES, new BigDecimal(amount).negate(), null, null);
     }
 
     private BigDecimal balance(AccountRole role) {
