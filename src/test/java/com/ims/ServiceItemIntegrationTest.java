@@ -126,6 +126,25 @@ class ServiceItemIntegrationTest {
     }
 
     @Test
+    void goodsOnUnreceivedPurchaseOrderCannotConvertToService() throws Exception {
+        UUID goods = id(createGoods("GD-001", "Ordered"));
+        UUID supplier = id(call(post("/api/v1/companies"),
+                Map.of("name", "Supplier", "supplier", true, "currency", "USD"), 201));
+        UUID supplierPart = id(call(post("/api/v1/supplier-parts"),
+                Map.of("partId", goods, "supplierId", supplier, "sku", "S-1"), 201));
+        UUID order = id(call(post("/api/v1/purchase-orders"), Map.of("supplierId", supplier, "currency", "USD"), 201));
+        call(post("/api/v1/purchase-orders/" + order + "/lines"),
+                Map.of("supplierPartId", supplierPart, "quantity", 2, "unitPrice", 5), 201);
+
+        // Still PENDING, so nothing is counted as on order yet.
+        JsonNode rejected = call(put("/api/v1/parts/" + goods), Map.of("itemType", "SERVICE"), 422);
+        assertThat(rejected.toString()).contains("ITEM_HAS_OPEN_PURCHASE_ORDERS");
+
+        call(post("/api/v1/purchase-orders/" + order + "/cancel"), null, 200);
+        call(put("/api/v1/parts/" + goods), Map.of("itemType", "SERVICE"), 200);
+    }
+
+    @Test
     void mixedOrderCompletesOnlyWhenGoodsShippedAndServicesDeliveredInEitherSequence() throws Exception {
         UUID service = id(createService("HC-001", "Haircut"));
         UUID goods = id(createGoods("SH-001", "Shampoo"));

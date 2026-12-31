@@ -3,6 +3,7 @@ package com.ims.catalog.application;
 import com.ims.catalog.domain.model.*;
 import com.ims.catalog.domain.service.PartParameterValidator;
 import com.ims.catalog.infrastructure.persistence.*;
+import com.ims.catalog.spi.PartPurchaseUsagePort;
 import com.ims.shared.exception.*;
 
 import com.ims.collaboration.spi.ImportModels;
@@ -296,6 +297,7 @@ public class PartService {
     private final AuditRecorder auditRecorder;
     private final BomItemRepository bomItemRepository;
     private final StockReadPort stockReadPort;
+    private final PartPurchaseUsagePort partPurchaseUsagePort;
 
     public PartService(
             PartRepository partRepository,
@@ -310,7 +312,8 @@ public class PartService {
             TabularExportPort tabularExportPort,
             AuditRecorder auditRecorder,
             BomItemRepository bomItemRepository,
-            StockReadPort stockReadPort
+            StockReadPort stockReadPort,
+            PartPurchaseUsagePort partPurchaseUsagePort
     ) {
         this.partRepository = partRepository;
         this.categoryRepository = categoryRepository;
@@ -325,6 +328,7 @@ public class PartService {
         this.auditRecorder = auditRecorder;
         this.bomItemRepository = bomItemRepository;
         this.stockReadPort = stockReadPort;
+        this.partPurchaseUsagePort = partPurchaseUsagePort;
     }
 
     @Transactional(readOnly = true)
@@ -745,6 +749,11 @@ public class PartService {
         if (stockReadPort.hasOpenStockActivity(part.getId())) {
             throw new BusinessRuleException("ITEM_HAS_STOCK_ACTIVITY: '" + part.getIpn()
                     + "' has stock, allocations, or open orders and cannot be converted to a service");
+        }
+        // Pending orders are not yet counted as on order, but could no longer be received once the item is a service.
+        if (partPurchaseUsagePort.hasUnreceivedPurchaseLines(part.getId())) {
+            throw new BusinessRuleException("ITEM_HAS_OPEN_PURCHASE_ORDERS: '" + part.getIpn()
+                    + "' is on a purchase order that has not been fully received and cannot be converted to a service");
         }
         if (!bomItemRepository.findBySubPartIdOrderByCreatedAtAsc(part.getId()).isEmpty()) {
             throw new BusinessRuleException("ITEM_USED_IN_BOM: '" + part.getIpn()
