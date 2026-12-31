@@ -42,6 +42,6 @@ Practical step-by-step recipes for extending `ims-core-management` without tripp
 - Integration tests extend the Testcontainers PostgreSQL base setup and bind `TenantContext` during setup/assertions.
 - Always run the full verification suite after structural changes:
   ```bash
-  mvn clean test
+  mvn clean verify
   ```
 - Confirm **all** ArchUnit tests (`ArchitectureBoundaryTest`, `CleanArchitectureRulesTest`, `DataAccessRulesTest`) and Testcontainers specs pass with 0 failures.
