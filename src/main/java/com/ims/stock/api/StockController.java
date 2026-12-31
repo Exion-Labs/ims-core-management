@@ -46,19 +46,22 @@ public class StockController {
     private final PartQuickSummaryService quickSummaryService;
     private final BarcodeService barcodeService;
     private final StockReconciliationJob reconciliationJob;
+    private final StockValuationService valuationService;
 
     public StockController(
             StockLocationService locationService,
             StockService stockService,
             PartQuickSummaryService quickSummaryService,
             BarcodeService barcodeService,
-            StockReconciliationJob reconciliationJob
+            StockReconciliationJob reconciliationJob,
+            StockValuationService valuationService
     ) {
         this.locationService = locationService;
         this.stockService = stockService;
         this.quickSummaryService = quickSummaryService;
         this.barcodeService = barcodeService;
         this.reconciliationJob = reconciliationJob;
+        this.valuationService = valuationService;
     }
 
     // =========================================================================
@@ -310,6 +313,12 @@ public class StockController {
             @RequestBody BatchSummariesRequest request
     ) {
         return stockService.getStockSummariesForParts(request != null ? request.partIds() : List.of());
+    }
+
+    @GetMapping("/stock/valuation")
+    @PreAuthorize("hasAuthority('FINANCE:VIEW')")
+    public StockValuationService.StockValuationView stockValuation() {
+        return valuationService.currentValue();
     }
 
     @PostMapping("/stock/reconcile")

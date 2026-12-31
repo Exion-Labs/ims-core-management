@@ -80,4 +80,27 @@ public interface StockItemRepository extends JpaRepository<StockItem, UUID>, Jpa
             order by sum(s.quantity) desc
             """)
     List<Object[]> aggregateWarehouseLocationsByPartId(@Param("partId") UUID partId, Pageable pageable);
+
+    interface OwnedStockTotals {
+        BigDecimal getTotalValue();
+        BigDecimal getTotalUnits();
+        long getLotCount();
+        long getValuedLotCount();
+    }
+
+    /**
+     * Stock that the business owns, including quarantined and damaged lots. Components installed in an assembly and
+     * unfinished build outputs are not separate stock.
+     */
+    @Query("""
+            select sum(s.bookValue) as totalValue, sum(s.quantity) as totalUnits,
+                   count(s) as lotCount, count(s.bookValue) as valuedLotCount
+            from StockItem s
+            where s.quantity > 0
+              and s.customerId is null
+              and s.installedInId is null
+              and s.building = false
+              and s.status not in ('RETURNED', 'LOST', 'DESTROYED')
+            """)
+    OwnedStockTotals sumOwnedStock();
 }

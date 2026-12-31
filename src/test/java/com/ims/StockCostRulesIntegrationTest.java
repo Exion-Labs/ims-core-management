@@ -260,6 +260,38 @@ class StockCostRulesIntegrationTest {
     }
 
     @Test
+    void valuationCountsOwnedStockOnly() throws Exception {
+        UUID main = lot(10, "3.333333");
+        assertValuation("33.33", 1, 0);
+        UUID second = id(call(post("/api/v1/stock-locations"), Map.of("name", "Second"), 201));
+        call(post(STOCK + "/" + main + "/transfer"), Map.of("targetLocationId", second, "quantity", 3), 200);
+        call(post(STOCK + "/" + main + "/split"), Map.of("splitQuantity", 1), 200);
+        assertValuation("33.33", 3, 0);
+
+        UUID quarantined = lot(1, "50");
+        call(post(STOCK + "/" + quarantined + "/status"), Map.of("status", "QUARANTINED"), 200);
+        lot(4, null);
+        assertValuation("83.33", 5, 1);
+
+        UUID sold = lot(5, "40");
+        shippedOrder(sold);
+        UUID lost = lot(1, "70");
+        call(post(STOCK + "/" + lost + "/status"), Map.of("status", "LOST"), 200);
+        assertValuation("83.33", 5, 1);
+
+        callAs(clerk, get("/api/v1/stock/valuation"), null, 403);
+        callAs(tokenWith("FINANCE:VIEW"), get("/api/v1/stock/valuation"), null, 200);
+    }
+
+    private void assertValuation(String value, int lots, int withoutCost) throws Exception {
+        JsonNode valuation = call(get("/api/v1/stock/valuation"), null, 200);
+        assertThat(valuation.get("totalValue").decimalValue()).isEqualByComparingTo(value);
+        assertThat(valuation.get("lotCount").asInt()).isEqualTo(lots);
+        assertThat(valuation.get("lotsWithoutCost").asInt()).isEqualTo(withoutCost);
+        assertThat(valuation.get("currency").asText()).isEqualTo("USD");
+    }
+
+    @Test
     void importNeedsThePermissionsOfTheTargetScreen() throws Exception {
         String viewer = tokenWith("STOCK:VIEW", "PART:VIEW", "COMPANY:VIEW");
         for (String target : List.of("STOCK", "PART", "PART_PARAMETER", "BOM", "SUPPLIER_PART")) {
