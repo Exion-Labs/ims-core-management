@@ -110,6 +110,13 @@ public class TenantSettingsController {
         ));
     }
 
+    @PostMapping("/settings/users/{userId}/resend-invite")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasAuthority('ADMIN:CREATE')")
+    public void resendInvite(@PathVariable UUID userId) {
+        managementService.resendInvite(userId);
+    }
+
     @PutMapping("/settings/users/{userId}/roles")
     @PreAuthorize("hasAuthority('ADMIN:UPDATE')")
     public TenantManagementService.UserWithRolesView updateUserRoles(

@@ -10,6 +10,9 @@ import com.ims.common.audit.snapshot.IdentitySnapshots.OrganizationSnapshot;
 import com.ims.common.audit.snapshot.IdentitySnapshots.RoleSnapshot;
 import com.ims.common.audit.snapshot.IdentitySnapshots.TenantSettingSnapshot;
 import com.ims.common.audit.snapshot.IdentitySnapshots.UserSnapshot;
+import com.ims.common.email.EmailQueue;
+import com.ims.common.email.EmailTemplate;
+import com.ims.common.ratelimit.RequestRateLimiter;
 import com.ims.common.sequence.ReferenceSequence;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.config.security.JwtTokenService;
@@ -36,6 +39,7 @@ import com.ims.identity.infrastructure.persistence.UserAccountRepository;
 import com.ims.identity.infrastructure.persistence.UserRoleAssignmentRepository;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
+import com.ims.shared.exception.RateLimitedException;
 import com.ims.shared.exception.ResourceNotFoundException;
 import com.ims.shared.exception.ValidationException;
 import org.springframework.data.domain.Page;
@@ -44,6 +48,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -93,7 +98,7 @@ public class TenantManagementService {
 
     public record InviteUserCommand(String email, String fullName, List<UUID> roleIds) {}
 
-    public record InviteUserResult(UserWithRolesView user, String inviteToken) {}
+    public record InviteUserResult(UserWithRolesView user) {}
 
     public record CreateApiTokenCommand(String name, List<String> scopes, Instant expiresAt) {}
 
@@ -106,6 +111,9 @@ public class TenantManagementService {
             Instant expiresAt,
             Instant createdAt
     ) {}
+
+    private static final RequestRateLimiter.Limit RESEND_PER_MINUTE = new RequestRateLimiter.Limit(1, Duration.ofMinutes(1));
+    private static final RequestRateLimiter.Limit RESEND_PER_HOUR = new RequestRateLimiter.Limit(5, Duration.ofHours(1));
 
     private final TenantRepository tenantRepository;
     private final UserAccountRepository userAccountRepository;
@@ -121,6 +129,8 @@ public class TenantManagementService {
     private final TabularExportPort tabularExportPort;
     private final PasswordEncoder passwordEncoder;
     private final List<TenantUsageContributor> usageContributors;
+    private final EmailQueue emailQueue;
+    private final RequestRateLimiter rateLimiter;
 
     public TenantManagementService(
             TenantRepository tenantRepository,
@@ -136,7 +146,9 @@ public class TenantManagementService {
             AuditEventRepository auditEventRepository,
             TabularExportPort tabularExportPort,
             PasswordEncoder passwordEncoder,
-            List<TenantUsageContributor> usageContributors
+            List<TenantUsageContributor> usageContributors,
+            EmailQueue emailQueue,
+            RequestRateLimiter rateLimiter
     ) {
         this.tenantRepository = tenantRepository;
         this.userAccountRepository = userAccountRepository;
@@ -152,6 +164,8 @@ public class TenantManagementService {
         this.tabularExportPort = tabularExportPort;
         this.passwordEncoder = passwordEncoder;
         this.usageContributors = usageContributors;
+        this.emailQueue = emailQueue;
+        this.rateLimiter = rateLimiter;
     }
 
     @Transactional(readOnly = true)
@@ -303,14 +317,12 @@ public class TenantManagementService {
             }
         }
 
-        String inviteToken = JwtTokenService.generateRandomToken(24);
         UserAccount invited = new UserAccount();
         invited.setTenantId(tenantId);
         invited.setEmail(email);
         invited.setFullName(cmd.fullName().trim());
         invited.setPasswordHash(passwordEncoder.encode(UUID.randomUUID().toString()));
         invited.setStatus(UserAccount.Status.INVITED.name());
-        invited.setInviteToken(inviteToken);
         invited = userAccountRepository.save(invited);
 
         List<RoleSummary> assignedSummaries = new ArrayList<>();
@@ -326,14 +338,37 @@ public class TenantManagementService {
         auditRecorder.record(IdentityAuditEntry.inviteUser(new UserSnapshot(
                 invited.getId(), invited.getEmail(), invited.getFullName(), invited.getStatus(), roleNames
         )));
+        emailQueue.enqueue(EmailTemplate.USER_INVITE, tenantId, invited.getId());
 
         return new InviteUserResult(
                 new UserWithRolesView(
                         invited.getId(), invited.getEmail(), invited.getFullName(), invited.getStatus(),
                         invited.getLastLoginAt(), invited.getCreatedAt(), assignedSummaries
-                ),
-                inviteToken
+                )
         );
+    }
+
+    /** Sends a new invitation. Links in earlier invitation emails stop working once it is sent. */
+    @Transactional
+    public void resendInvite(UUID userId) {
+        UUID tenantId = TenantContext.require();
+        UserAccount user = userAccountRepository.findByTenantIdAndId(tenantId, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + userId));
+        if (!UserAccount.Status.INVITED.name().equals(user.getStatus())) {
+            throw new ConflictException("This user has already accepted the invitation or is disabled.");
+        }
+        if (!rateLimiter.tryAcquire("invite-resend:" + userId, RESEND_PER_MINUTE, RESEND_PER_HOUR)) {
+            throw new RateLimitedException("This invitation was sent recently. Please wait before sending it again.");
+        }
+        emailQueue.enqueue(EmailTemplate.USER_INVITE, tenantId, userId);
+        List<String> roleNames = userRoleAssignmentRepository.findByUserId(userId).stream()
+                .map(a -> roleRepository.findById(a.getRoleId()).map(Role::getName).orElse(null))
+                .filter(java.util.Objects::nonNull)
+                .sorted()
+                .toList();
+        auditRecorder.record(IdentityAuditEntry.inviteUser(new UserSnapshot(
+                user.getId(), user.getEmail(), user.getFullName(), user.getStatus(), roleNames
+        )));
     }
 
     @Transactional

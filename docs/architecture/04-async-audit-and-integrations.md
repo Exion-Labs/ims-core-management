@@ -30,6 +30,10 @@ sequenceDiagram
 
 ---
 
+### Email queue (`com.ims.common.email`)
+
+Account emails use the separate `email_outbox` table, because webhook and SSE handlers receive every `outbox_events` payload. `EmailDispatcher` claims rows in a short transaction, asks the owning module's `EmailComposer` to render the message, and sends it outside any transaction. Tokens are created at sending time and are never stored in plain text. Locally, messages are delivered to Mailpit at http://localhost:8025.
+
 ## 2. Automatic Hibernate Audit Trail (`com.ims.common.audit`)
 
 - Annotate any entity class with `@Audited`.

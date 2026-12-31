@@ -16,8 +16,8 @@ import java.util.UUID;
 public interface UserAccountRepository extends JpaRepository<UserAccount, UUID> {
     Optional<UserAccount> findByEmailIgnoreCase(String email);
     boolean existsByEmailIgnoreCase(String email);
-    Optional<UserAccount> findByInviteToken(String inviteToken);
-    Optional<UserAccount> findByResetToken(String resetToken);
+    Optional<UserAccount> findByInviteTokenHash(String inviteTokenHash);
+    Optional<UserAccount> findByResetTokenHash(String resetTokenHash);
     List<UserAccount> findByTenantIdOrderByCreatedAtAsc(UUID tenantId);
 
     @Query("select u from UserAccount u where u.tenantId = :tenantId and (:q is null or :q = '' or lower(u.email) like lower(concat('%', :q, '%')) or lower(coalesce(u.fullName, '')) like lower(concat('%', :q, '%'))) order by u.createdAt asc")

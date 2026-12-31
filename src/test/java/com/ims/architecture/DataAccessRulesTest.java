@@ -36,6 +36,7 @@ class DataAccessRulesTest {
             "RefreshToken",
             "ApiToken",
             "OutboxEvent",
+            "EmailOutboxMessage",
             "ExchangeRate",
             "PlatformUser",
             "Plan",

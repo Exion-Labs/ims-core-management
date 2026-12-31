@@ -3,6 +3,9 @@ package com.ims.identity.application;
 import com.ims.common.audit.AuditRecorder;
 import com.ims.common.audit.IdentityAuditEntry;
 import com.ims.common.audit.snapshot.IdentitySnapshots.UserSnapshot;
+import com.ims.common.email.EmailQueue;
+import com.ims.common.email.EmailTemplate;
+import com.ims.common.ratelimit.RequestRateLimiter;
 import com.ims.config.security.JwtTokenService;
 import com.ims.config.tenant.TenantContext;
 import com.ims.identity.domain.model.RefreshToken;
@@ -43,6 +46,8 @@ public class AuthenticationService {
 
     private static final Duration REFRESH_TOKEN_TTL = Duration.ofDays(14);
     private static final Duration ROTATION_GRACE_WINDOW = Duration.ofSeconds(60);
+    private static final RequestRateLimiter.Limit RESET_PER_MINUTE = new RequestRateLimiter.Limit(1, Duration.ofMinutes(1));
+    private static final RequestRateLimiter.Limit RESET_PER_HOUR = new RequestRateLimiter.Limit(5, Duration.ofHours(1));
 
     private final TenantRepository tenantRepository;
     private final UserAccountRepository userAccountRepository;
@@ -54,6 +59,8 @@ public class AuthenticationService {
     private final JwtTokenService jwtTokenService;
     private final PasswordEncoder passwordEncoder;
     private final TransactionTemplate transactionTemplate;
+    private final EmailQueue emailQueue;
+    private final RequestRateLimiter rateLimiter;
 
     public AuthenticationService(
             TenantRepository tenantRepository,
@@ -65,7 +72,9 @@ public class AuthenticationService {
             PlatformAuditRecorder platformAuditRecorder,
             JwtTokenService jwtTokenService,
             PasswordEncoder passwordEncoder,
-            TransactionTemplate transactionTemplate
+            TransactionTemplate transactionTemplate,
+            EmailQueue emailQueue,
+            RequestRateLimiter rateLimiter
     ) {
         this.tenantRepository = tenantRepository;
         this.userAccountRepository = userAccountRepository;
@@ -77,6 +86,8 @@ public class AuthenticationService {
         this.jwtTokenService = jwtTokenService;
         this.passwordEncoder = passwordEncoder;
         this.transactionTemplate = transactionTemplate;
+        this.emailQueue = emailQueue;
+        this.rateLimiter = rateLimiter;
     }
 
     public TenantProvisioningPort.AuthTokensResponse login(String email, String password) {
@@ -229,7 +240,9 @@ public class AuthenticationService {
     }
 
     public TenantProvisioningPort.AuthTokensResponse acceptInvite(String inviteToken, String fullName, String password) {
-        UserAccount user = userAccountRepository.findByInviteToken(inviteToken)
+        UserAccount user = userAccountRepository.findByInviteTokenHash(JwtTokenService.sha256Hex(inviteToken.trim()))
+                .filter(u -> UserAccount.Status.INVITED.name().equals(u.getStatus()))
+                .filter(u -> u.getInviteExpiresAt() != null && u.getInviteExpiresAt().isAfter(Instant.now()))
                 .orElseThrow(() -> new ResourceNotFoundException("Invalid or expired invitation token."));
         Tenant tenant = tenantRepository.findById(user.getTenantId())
                 .orElseThrow(() -> new ResourceNotFoundException("Tenant not found."));
@@ -238,7 +251,8 @@ public class AuthenticationService {
         user.setFullName(fullName.trim());
         user.setPasswordHash(passwordEncoder.encode(password));
         user.setStatus(UserAccount.Status.ACTIVE.name());
-        user.setInviteToken(null);
+        user.setInviteTokenHash(null);
+        user.setInviteExpiresAt(null);
         user.setLastLoginAt(Instant.now());
         user.setUpdatedAt(Instant.now());
         userAccountRepository.save(user);
@@ -252,36 +266,44 @@ public class AuthenticationService {
         return issueTokensForUser(user, tenant);
     }
 
+    /**
+     * Queues a reset email when the address belongs to an active account. Callers must respond identically in
+     * every case, so an unknown address or a repeated request is silently ignored.
+     */
     @Transactional
-    public String requestPasswordReset(String email) {
-        Optional<UserAccount> userOpt = userAccountRepository.findByEmailIgnoreCase(email.trim());
+    public void requestPasswordReset(String email) {
+        String normalizedEmail = email.trim().toLowerCase(Locale.ROOT);
+        if (!rateLimiter.tryAcquire("password-reset:" + normalizedEmail, RESET_PER_MINUTE, RESET_PER_HOUR)) {
+            return;
+        }
+        Optional<UserAccount> userOpt = userAccountRepository.findByEmailIgnoreCase(normalizedEmail);
         if (userOpt.isEmpty()) {
-            return null;
+            return;
         }
         UserAccount user = userOpt.get();
-        String token = JwtTokenService.generateRandomToken(24);
-        user.setResetToken(token);
-        user.setResetExpiresAt(Instant.now().plus(Duration.ofHours(1)));
-        userAccountRepository.save(user);
+        if (UserAccount.Status.ACTIVE.name().equals(user.getStatus())) {
+            emailQueue.enqueue(EmailTemplate.PASSWORD_RESET, user.getTenantId(), user.getId());
+        }
         auditRecorder.recordInNewTransactionForTenant(
                 user.getTenantId(),
                 IdentityAuditEntry.requestPasswordReset(user.getId(), user.getEmail())
         );
-        return token;
     }
 
     @Transactional
     public void resetPassword(String resetToken, String newPassword) {
-        UserAccount user = userAccountRepository.findByResetToken(resetToken)
+        UserAccount user = userAccountRepository.findByResetTokenHash(JwtTokenService.sha256Hex(resetToken.trim()))
                 .orElseThrow(() -> new ValidationException("Invalid password reset token."));
         if (user.getResetExpiresAt() == null || user.getResetExpiresAt().isBefore(Instant.now())) {
             throw new ValidationException("Password reset token has expired.");
         }
         user.setPasswordHash(passwordEncoder.encode(newPassword));
-        user.setResetToken(null);
+        user.setResetTokenHash(null);
         user.setResetExpiresAt(null);
         user.setUpdatedAt(Instant.now());
         userAccountRepository.save(user);
+        revokeAllActiveTokensForUser(user.getId());
+        emailQueue.enqueue(EmailTemplate.PASSWORD_CHANGED, user.getTenantId(), user.getId());
 
         UserSnapshot snap = toUserSnapshot(user, user.getTenantId());
         auditRecorder.recordInNewTransactionForTenant(

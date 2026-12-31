@@ -29,6 +29,7 @@ erDiagram
 
 ### 2.2 User Lifecycle & Session Security
 - **Invitations & Password Reset**: Admins invite users (`MAX_USERS` quota checked); invitees complete onboarding via `/api/v1/auth/accept-invite`. Self-service password reset uses `/api/v1/auth/forgot-password` and `/api/v1/auth/reset-password`.
+- **Account Emails**: Invitation links last 7 days and reset links last 1 hour. Both work once, and only token hashes are stored. Admins can call `POST /api/v1/settings/users/{userId}/resend-invite`. A password reset revokes all refresh tokens.
 - **Last-Admin Protection**: Users cannot deactivate or remove the admin role from the last active administrator of a tenant.
 - **Rotating Refresh Tokens**: 14-day `RefreshToken` rotates on every refresh; replay of a consumed token revokes the user's active refresh chain.
 

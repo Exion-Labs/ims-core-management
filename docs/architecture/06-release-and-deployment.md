@@ -38,6 +38,7 @@ hotfix/* ──────────(Merge Commit PR)────► release 
    - **SSH / VPS Secrets:** `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`
    - **Required App Secrets:** `DB_PASSWORD`, `IMS_JWT_SECRET`, `IMS_PROXY_SECRET`, `IMS_PLATFORM_ADMIN_PASSWORD`
    - **Optional S3 / App Secrets & Variables:** `IMS_PLATFORM_ADMIN_EMAIL`, `IMS_S3_ENDPOINT`, `IMS_S3_REGION`, `IMS_S3_BUCKET`, `IMS_S3_ACCESS_KEY`, `IMS_S3_SECRET_KEY`, `DB_URL`, `DB_USER`, `POSTGRES_DB`, `PORT`, `IMS_SIGNUP_ENABLED`
+   - **Email (required for invitations and password resets):** `SMTP_PASSWORD` (secret) and `IMS_PORTAL_BASE_URL`. Optional overrides: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_AUTH`, `SMTP_STARTTLS`, `IMS_MAIL_FROM`, `IMS_MAIL_FROM_NAME`, `IMS_MAIL_REPLY_TO`
    - *(Note: No `.env` file is stored on the VPS; `deploy-prod.yml` syncs `deploy/vps/*` and `scripts/seed_sample_data.sql` to `~/app/` and injects secrets directly into `docker compose` over SSH.)*
 4. **`Settings → Rules → Rulesets → New branch ruleset` (`release`):**
    - **Target branch:** `release`
