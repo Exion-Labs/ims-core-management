@@ -29,6 +29,7 @@ import com.ims.purchasing.infrastructure.persistence.PurchaseOrderRepository;
 import com.ims.purchasing.infrastructure.persistence.PurchaseReturnOrderRepository;
 import com.ims.purchasing.infrastructure.persistence.PurchaseReturnSettlementRepository;
 import com.ims.shared.HtmlDocumentBuilder;
+import com.ims.shared.Money;
 import com.ims.shared.OrderDiscountCalculator;
 import com.ims.shared.PaymentTermsUtils;
 import com.ims.shared.exception.BusinessRuleException;
@@ -303,7 +304,7 @@ public class PurchaseOrderService {
     public record RecordPurchaseOrderPaymentCommand(
             @NotNull(message = "amount is required")
             @Positive(message = "amount must be > 0")
-            @Digits(integer = 15, fraction = 4)
+            @Digits(integer = 15, fraction = 2)
             BigDecimal amount,
             @Size(max = 32) String paymentMethod,
             UUID sourceRtvSettlementId,
@@ -1074,7 +1075,7 @@ public class PurchaseOrderService {
         BigDecimal totalAmount = computeTotalAmount(computeBreakdown(po, lines), extras);
         BigDecimal netSettled = computeNetSettled(poId);
         BigDecimal balanceDue = HtmlDocumentBuilder.scaleMoney(totalAmount.subtract(netSettled).max(BigDecimal.ZERO));
-        BigDecimal amount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
+        BigDecimal amount = cmd.amount().setScale(Money.SCALE, Money.ROUNDING);
 
         if (balanceDue.compareTo(BigDecimal.ZERO) <= 0) {
             throw new BusinessRuleException("Purchase order is already paid in full");
@@ -1164,7 +1165,7 @@ public class PurchaseOrderService {
             PurchaseReturnSettlement settlement = rtvSettlementRepository.findByIdForUpdate(payment.getSourceRtvSettlementId())
                     .orElseThrow(() -> new ResourceNotFoundException("Source RTV supplier credit note not found"));
             BigDecimal rem = settlement.getRemainingCreditAmount() != null ? settlement.getRemainingCreditAmount() : BigDecimal.ZERO;
-            settlement.setRemainingCreditAmount(rem.add(payment.getAmount()).setScale(4, RoundingMode.HALF_UP));
+            settlement.setRemainingCreditAmount(rem.add(payment.getAmount()).setScale(Money.SCALE, Money.ROUNDING));
             rtvSettlementRepository.saveAndFlush(settlement);
         }
 
@@ -1227,10 +1228,10 @@ public class PurchaseOrderService {
             }
         }
 
-        BigDecimal openInSupp = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
-        BigDecimal overdueInSupp = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
-        BigDecimal openInBase = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
-        BigDecimal overdueInBase = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal openInSupp = Money.ZERO;
+        BigDecimal overdueInSupp = Money.ZERO;
+        BigDecimal openInBase = Money.ZERO;
+        BigDecimal overdueInBase = Money.ZERO;
         long openCount = 0;
         long overdueCount = 0;
 
@@ -1240,7 +1241,7 @@ public class PurchaseOrderService {
             List<PurchaseOrderPayment> payments = paymentsByPo.getOrDefault(po.getId(), List.of());
             BigDecimal total = computeTotalAmount(computeBreakdown(po, lines), extras);
             BigDecimal settled = sumNetSettled(payments);
-            BigDecimal balanceDue = total.subtract(settled).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+            BigDecimal balanceDue = total.subtract(settled).max(BigDecimal.ZERO).setScale(Money.SCALE, Money.ROUNDING);
             if (balanceDue.compareTo(BigDecimal.ZERO) <= 0) continue;
 
             openCount++;
@@ -1268,7 +1269,7 @@ public class PurchaseOrderService {
         }
 
         List<AvailableSupplierCreditItem> creditItems = new ArrayList<>();
-        BigDecimal totalCreditNoteInSupp = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal totalCreditNoteInSupp = Money.ZERO;
         for (PurchaseReturnSettlement s : creditNotes) {
             BigDecimal rem = s.getRemainingCreditAmount() != null ? s.getRemainingCreditAmount() : BigDecimal.ZERO;
             BigDecimal remInSupp = convertAmount(rem, s.getCurrency(), supplierCurrency);
@@ -1278,14 +1279,14 @@ public class PurchaseOrderService {
                     s.getPurchaseReturnOrderId(),
                     rtvRefsById.getOrDefault(s.getPurchaseReturnOrderId(), "RTV"),
                     s.getCurrency(),
-                    rem.setScale(4, RoundingMode.HALF_UP),
+                    rem.setScale(Money.SCALE, Money.ROUNDING),
                     remInSupp,
                     s.getSettledAt()
             ));
         }
         creditItems.sort(Comparator.comparing(AvailableSupplierCreditItem::settledAt).thenComparing(AvailableSupplierCreditItem::settlementId));
 
-        BigDecimal netPayable = openInSupp.subtract(totalCreditNoteInSupp).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal netPayable = openInSupp.subtract(totalCreditNoteInSupp).max(BigDecimal.ZERO).setScale(Money.SCALE, Money.ROUNDING);
 
         return new SupplierFinancialSummaryView(
                 supplier.id(),
@@ -1401,7 +1402,7 @@ public class PurchaseOrderService {
             if (amount.compareTo(avail) > 0) {
                 throw new BusinessRuleException("Requested amount (" + amount + ") exceeds remaining credit note balance (" + avail + ")");
             }
-            credit.setRemainingCreditAmount(avail.subtract(amount).setScale(4, RoundingMode.HALF_UP));
+            credit.setRemainingCreditAmount(avail.subtract(amount).setScale(Money.SCALE, Money.ROUNDING));
             rtvSettlementRepository.saveAndFlush(credit);
             saveCreditPayment(po, amount, credit.getId(), reference != null ? reference : rtv.getReference(), paidAt, notes);
             return;
@@ -1419,11 +1420,11 @@ public class PurchaseOrderService {
         for (PurchaseReturnSettlement credit : available) {
             if (rem.compareTo(BigDecimal.ZERO) <= 0) break;
             BigDecimal avail = credit.getRemainingCreditAmount();
-            BigDecimal take = rem.min(avail).setScale(4, RoundingMode.HALF_UP);
-            credit.setRemainingCreditAmount(avail.subtract(take).setScale(4, RoundingMode.HALF_UP));
+            BigDecimal take = rem.min(avail).setScale(Money.SCALE, Money.ROUNDING);
+            credit.setRemainingCreditAmount(avail.subtract(take).setScale(Money.SCALE, Money.ROUNDING));
             rtvSettlementRepository.saveAndFlush(credit);
             saveCreditPayment(po, take, credit.getId(), reference, paidAt, notes);
-            rem = rem.subtract(take).setScale(4, RoundingMode.HALF_UP);
+            rem = rem.subtract(take).setScale(Money.SCALE, Money.ROUNDING);
         }
     }
 
@@ -1473,11 +1474,11 @@ public class PurchaseOrderService {
             OrderDiscountCalculator.OrderBreakdown<UUID> breakdown,
             List<PurchaseOrderExtraLine> extras
     ) {
-        BigDecimal extraTotal = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal extraTotal = Money.ZERO;
         for (PurchaseOrderExtraLine ex : extras) {
-            extraTotal = extraTotal.add(ex.getQuantity().multiply(ex.getUnitPrice()).setScale(4, RoundingMode.HALF_UP));
+            extraTotal = extraTotal.add(ex.getQuantity().multiply(ex.getUnitPrice()).setScale(Money.SCALE, Money.ROUNDING));
         }
-        return breakdown.netMerchandiseTotal().add(extraTotal).setScale(4, RoundingMode.HALF_UP);
+        return breakdown.netMerchandiseTotal().add(extraTotal).setScale(Money.SCALE, Money.ROUNDING);
     }
 
     private static BigDecimal sumPaidAmount(List<PurchaseOrderPayment> payments) {
@@ -1485,7 +1486,7 @@ public class PurchaseOrderService {
                 .filter(p -> !p.isVoided() && !"RTV_OFFSET".equals(p.getPaymentMethod()))
                 .map(PurchaseOrderPayment::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(4, RoundingMode.HALF_UP);
+                .setScale(Money.SCALE, Money.ROUNDING);
     }
 
     private static BigDecimal sumDirectPaidAmount(List<PurchaseOrderPayment> payments) {
@@ -1495,7 +1496,7 @@ public class PurchaseOrderService {
                         && !"SUPPLIER_CREDIT_NOTE".equals(p.getPaymentMethod()))
                 .map(PurchaseOrderPayment::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(4, RoundingMode.HALF_UP);
+                .setScale(Money.SCALE, Money.ROUNDING);
     }
 
     private static BigDecimal sumRtvOffset(List<PurchaseOrderPayment> payments) {
@@ -1503,7 +1504,7 @@ public class PurchaseOrderService {
                 .filter(p -> !p.isVoided() && "RTV_OFFSET".equals(p.getPaymentMethod()))
                 .map(PurchaseOrderPayment::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(4, RoundingMode.HALF_UP);
+                .setScale(Money.SCALE, Money.ROUNDING);
     }
 
     private static BigDecimal sumSupplierCreditApplied(List<PurchaseOrderPayment> payments) {
@@ -1511,19 +1512,19 @@ public class PurchaseOrderService {
                 .filter(p -> !p.isVoided() && "SUPPLIER_CREDIT_NOTE".equals(p.getPaymentMethod()))
                 .map(PurchaseOrderPayment::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(4, RoundingMode.HALF_UP);
+                .setScale(Money.SCALE, Money.ROUNDING);
     }
 
     private static BigDecimal sumNetSettled(List<PurchaseOrderPayment> payments) {
-        return sumPaidAmount(payments).add(sumRtvOffset(payments)).setScale(4, RoundingMode.HALF_UP);
+        return sumPaidAmount(payments).add(sumRtvOffset(payments)).setScale(Money.SCALE, Money.ROUNDING);
     }
 
     private BigDecimal convertAmount(BigDecimal amount, String fromCurrency, String toCurrency) {
-        if (amount == null) return BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        if (amount == null) return Money.ZERO;
         if (fromCurrency == null || toCurrency == null || fromCurrency.equalsIgnoreCase(toCurrency)) {
-            return amount.setScale(4, RoundingMode.HALF_UP);
+            return amount.setScale(Money.SCALE, Money.ROUNDING);
         }
-        return currencyConversionPort.convert(amount, fromCurrency, toCurrency).setScale(4, RoundingMode.HALF_UP);
+        return currencyConversionPort.convert(amount, fromCurrency, toCurrency).setScale(Money.SCALE, Money.ROUNDING);
     }
 
     private PurchaseOrder requirePo(UUID id) {
@@ -1641,9 +1642,9 @@ public class PurchaseOrderService {
         }
 
         List<PurchaseOrderExtraLineView> extraViews = new ArrayList<>();
-        BigDecimal extraLinesTotal = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal extraLinesTotal = Money.ZERO;
         for (PurchaseOrderExtraLine ex : extrasByPo.getOrDefault(po.getId(), List.of())) {
-            BigDecimal exTotal = ex.getQuantity().multiply(ex.getUnitPrice()).setScale(4, RoundingMode.HALF_UP);
+            BigDecimal exTotal = ex.getQuantity().multiply(ex.getUnitPrice()).setScale(Money.SCALE, Money.ROUNDING);
             extraLinesTotal = extraLinesTotal.add(exTotal);
             extraViews.add(new PurchaseOrderExtraLineView(
                     ex.getId(),
@@ -1657,19 +1658,19 @@ public class PurchaseOrderService {
             ));
         }
 
-        BigDecimal total = breakdown.netMerchandiseTotal().add(extraLinesTotal).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal total = breakdown.netMerchandiseTotal().add(extraLinesTotal).setScale(Money.SCALE, Money.ROUNDING);
         BigDecimal totalInBase = baseCurrency != null ? currencyConversionPort.convert(total, po.getCurrency(), baseCurrency) : total;
 
         List<PurchaseOrderPayment> payments = paymentsByPo.getOrDefault(po.getId(), List.of());
         BigDecimal paidAmount = sumPaidAmount(payments);
         BigDecimal appliedRtvOffset = sumRtvOffset(payments);
         BigDecimal creditApplied = sumSupplierCreditApplied(payments);
-        BigDecimal netSettled = paidAmount.add(appliedRtvOffset).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal netSettled = paidAmount.add(appliedRtvOffset).setScale(Money.SCALE, Money.ROUNDING);
         BigDecimal balanceDue = PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())
                 ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
                 : HtmlDocumentBuilder.scaleMoney(total.subtract(netSettled).max(BigDecimal.ZERO));
         BigDecimal balanceDueInBase = PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())
-                ? BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP)
+                ? Money.ZERO
                 : (baseCurrency != null ? currencyConversionPort.convert(balanceDue, po.getCurrency(), baseCurrency) : balanceDue);
         String paymentStatus = PaymentTermsUtils.computePaymentStatus(po.getStatus(), !lines.isEmpty() || !extraViews.isEmpty(), total, netSettled);
         long daysOver = PaymentTermsUtils.daysOverdue(po.getStatus(), balanceDue, po.getDueDate(), businessDates.today());

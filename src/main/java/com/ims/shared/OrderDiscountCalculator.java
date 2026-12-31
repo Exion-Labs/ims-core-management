@@ -17,8 +17,9 @@ import java.util.Map;
 public final class OrderDiscountCalculator {
 
     private static final BigDecimal HUNDRED = new BigDecimal("100");
-    private static final int TOTAL_SCALE = 4;
-    private static final int PRICE_SCALE = 6;
+    private static final int TOTAL_SCALE = Money.SCALE;
+    private static final int PERCENT_SCALE = 4;
+    private static final int PRICE_SCALE = Money.UNIT_PRICE_SCALE;
     private static final int SHARE_SCALE = 10;
 
     private OrderDiscountCalculator() {
@@ -75,12 +76,12 @@ public final class OrderDiscountCalculator {
 
     public static BigDecimal normalizeDiscountPercent(BigDecimal rawPercent) {
         if (rawPercent == null) {
-            return BigDecimal.ZERO.setScale(TOTAL_SCALE, RoundingMode.HALF_UP);
+            return BigDecimal.ZERO.setScale(PERCENT_SCALE, RoundingMode.HALF_UP);
         }
         if (rawPercent.compareTo(BigDecimal.ZERO) < 0 || rawPercent.compareTo(HUNDRED) > 0) {
             throw new ValidationException("discountPercent must be between 0 and 100");
         }
-        return rawPercent.setScale(TOTAL_SCALE, RoundingMode.HALF_UP);
+        return rawPercent.setScale(PERCENT_SCALE, RoundingMode.HALF_UP);
     }
 
     public static NormalizedHeaderDiscount normalizeHeaderDiscount(String rawType, BigDecimal rawValue) {

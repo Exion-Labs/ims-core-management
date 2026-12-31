@@ -132,7 +132,7 @@ class BuildServiceTest {
 
         when(buildLineRepository.findByIdAndBuildOrderIdForUpdate(lineId, buildId)).thenReturn(java.util.Optional.of(line));
         when(stockOperationsPort.lockStockItemForUpdate(stockItemId)).thenReturn(
-                new StockReadPort.StockItemSnapshot(stockItemId, subPartId, null, null, new BigDecimal("20"), null, null, null, BigDecimal.ZERO, "OK", true, null, null, true)
+                new StockReadPort.StockItemSnapshot(stockItemId, subPartId, null, null, new BigDecimal("20"), null, null, null, BigDecimal.ZERO, BigDecimal.ZERO, "OK", true, null, null, true)
         );
         when(allocationRepository.sumUnconsumedAllocatedQuantity(stockItemId)).thenReturn(new BigDecimal("5"));
         when(allocationRepository.saveAndFlush(any(BuildAllocation.class))).thenAnswer(inv -> {

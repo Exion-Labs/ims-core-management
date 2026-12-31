@@ -2,6 +2,7 @@ package com.ims.stock.application;
 
 import com.ims.stock.domain.model.*;
 import com.ims.stock.infrastructure.persistence.*;
+import com.ims.shared.Money;
 import com.ims.shared.exception.*;
 
 import com.ims.catalog.spi.CatalogReadPort;
@@ -35,7 +36,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -556,12 +556,11 @@ public class StockService {
         StockItem item = new StockItem();
         item.setPartId(part.id());
         item.setLocationId(cmd.locationId());
-        item.setQuantity(cmd.quantity());
+        item.open(cmd.quantity(), cmd.purchasePrice());
         item.setSerialNumber(serial);
         item.setBatchCode(cmd.batchCode() != null && !cmd.batchCode().isBlank() ? cmd.batchCode().trim() : null);
         item.setStatus(cmd.status() != null && !cmd.status().isBlank() ? cmd.status().trim().toUpperCase(Locale.ROOT) : StockItem.Status.OK.name());
         item.setExpiryDate(cmd.expiryDate());
-        item.setPurchasePrice(cmd.purchasePrice());
         if (currencyConversionPort != null) {
             String resolvedCurrency = currencyConversionPort.requireTenantBaseCurrency(cmd.currency());
             item.setCurrency(cmd.purchasePrice() != null || (cmd.currency() != null && !cmd.currency().isBlank())
@@ -601,8 +600,13 @@ public class StockService {
 
         BigDecimal oldQty = item.getQuantity();
         BigDecimal delta = cmd.quantity().subtract(oldQty);
-        Optional<StockCostSnapshot> costBefore = applyCostOfAddedUnits(item, delta, cmd.unitCost());
-        item.setQuantity(cmd.quantity());
+        Optional<StockCostSnapshot> costBefore = Optional.empty();
+        if (delta.signum() > 0) {
+            costBefore = increase(item, delta, cmd.unitCost());
+        } else {
+            requireNoUnitCost(cmd);
+            item.deduct(delta.negate());
+        }
         StockItem saved = stockItemRepository.saveAndFlush(item);
 
         costBefore.ifPresent(before -> auditRecorder.record(StockCostAuditEntry.addedUnits(before, toCostSnapshot(saved), delta, cmd.unitCost())));
@@ -624,9 +628,8 @@ public class StockService {
             );
         }
 
-        BigDecimal newQty = item.getQuantity().add(cmd.quantity());
-        Optional<StockCostSnapshot> costBefore = applyCostOfAddedUnits(item, cmd.quantity(), cmd.unitCost());
-        item.setQuantity(newQty);
+        Optional<StockCostSnapshot> costBefore = increase(item, cmd.quantity(), cmd.unitCost());
+        BigDecimal newQty = item.getQuantity();
         StockItem saved = stockItemRepository.saveAndFlush(item);
 
         costBefore.ifPresent(before -> auditRecorder.record(StockCostAuditEntry.addedUnits(before, toCostSnapshot(saved), cmd.quantity(), cmd.unitCost())));
@@ -641,28 +644,25 @@ public class StockService {
      * Units added to a lot have the lot's own cost unless the user enters another one, which gives the lot
      * a weighted average. Returns the state before the change when the lot's cost changed.
      */
-    private Optional<StockCostSnapshot> applyCostOfAddedUnits(StockItem item, BigDecimal addedQuantity, BigDecimal unitCost) {
-        if (unitCost == null) {
-            return Optional.empty();
-        }
-        if (addedQuantity.signum() <= 0) {
-            throw new BusinessRuleException("A unit cost can be entered only when the quantity increases");
-        }
-        BigDecimal quantity = item.getQuantity();
-        BigDecimal current = item.getPurchasePrice();
-        if (quantity.signum() > 0 && current == null) {
+    private Optional<StockCostSnapshot> increase(StockItem item, BigDecimal units, BigDecimal unitCost) {
+        if (unitCost != null && item.getQuantity().signum() > 0 && item.getPurchasePrice() == null) {
             throw new BusinessRuleException("STOCK_COST_UNKNOWN: Enter the unit cost of the existing stock before adding units at a different cost");
         }
-        BigDecimal newCost = quantity.signum() > 0
-                ? quantity.multiply(current).add(addedQuantity.multiply(unitCost))
-                        .divide(quantity.add(addedQuantity), 6, RoundingMode.HALF_UP)
-                : unitCost;
-        if (current != null && current.compareTo(newCost) == 0) {
+        if (unitCost == null) {
+            item.increase(units, null);
             return Optional.empty();
         }
         StockCostSnapshot before = toCostSnapshot(item);
-        setCost(item, newCost);
-        return Optional.of(before);
+        item.increase(units, unitCost);
+        setCurrencyIfValued(item);
+        boolean changed = before.unitCost() == null || before.unitCost().compareTo(item.getPurchasePrice()) != 0;
+        return changed ? Optional.of(before) : Optional.empty();
+    }
+
+    private static void requireNoUnitCost(StockQuantityOperationCommand cmd) {
+        if (cmd.unitCost() != null) {
+            throw new BusinessRuleException("A unit cost can be entered only when the quantity increases");
+        }
     }
 
     @Transactional
@@ -671,16 +671,14 @@ public class StockService {
             throw new ValidationException("Removed quantity must be positive");
         }
         StockItem item = requireStockItemForUpdate(stockItemId);
-        if (cmd.unitCost() != null) {
-            throw new BusinessRuleException("A unit cost can be entered only when the quantity increases");
-        }
+        requireNoUnitCost(cmd);
         if (item.getQuantity().compareTo(cmd.quantity()) < 0) {
             throw new BusinessRuleException("INSUFFICIENT_STOCK_QUANTITY: Cannot remove " + cmd.quantity() + " from item with quantity " + item.getQuantity()
             );
         }
 
-        BigDecimal newQty = item.getQuantity().subtract(cmd.quantity());
-        item.setQuantity(newQty);
+        item.deduct(cmd.quantity());
+        BigDecimal newQty = item.getQuantity();
         StockItem saved = stockItemRepository.saveAndFlush(item);
 
         recordTracking(saved, "REMOVED", cmd.quantity().negate(), newQty, saved.getLocationId(), cmd.notes());
@@ -750,21 +748,18 @@ public class StockService {
             }
         }
 
-        BigDecimal remaining = parent.getQuantity().subtract(cmd.splitQuantity());
-        parent.setQuantity(remaining);
+        StockItem child = new StockItem();
+        child.takeFrom(parent, cmd.splitQuantity());
+        BigDecimal remaining = parent.getQuantity();
         stockItemRepository.saveAndFlush(parent);
         recordTracking(parent, "SPLIT_FROM", cmd.splitQuantity().negate(), remaining, parent.getLocationId(), cmd.notes());
 
-        StockItem child = new StockItem();
         child.setPartId(parent.getPartId());
         child.setLocationId(destLocationId);
         child.setParentItemId(parent.getId());
-        child.setQuantity(cmd.splitQuantity());
         child.setBatchCode(cmd.batchCode() != null && !cmd.batchCode().isBlank() ? cmd.batchCode().trim() : parent.getBatchCode());
         child.setStatus(parent.getStatus());
         child.setExpiryDate(parent.getExpiryDate());
-        child.setPurchasePrice(parent.getPurchasePrice());
-        child.setCurrency(parent.getCurrency());
         child.setPackaging(parent.getPackaging());
 
         StockItem savedChild = stockItemRepository.saveAndFlush(child);
@@ -799,7 +794,6 @@ public class StockService {
         UUID partId = primary.getPartId();
         requireMergeable(locked);
         StockCostSnapshot costBefore = toCostSnapshot(primary);
-        BigDecimal mergedCost = weightedAverageCost(locked);
 
         UUID destLocationId = cmd.targetLocationId() != null ? cmd.targetLocationId() : primary.getLocationId();
         if (destLocationId != null) {
@@ -811,11 +805,14 @@ public class StockService {
         }
 
         BigDecimal addedFromOthers = BigDecimal.ZERO;
+        BigDecimal addedValue = Money.ZERO;
+        BigDecimal addedCost = BigDecimal.ZERO;
         for (int i = 1; i < locked.size(); i++) {
             StockItem donor = locked.get(i);
             BigDecimal donorQty = donor.getQuantity();
             addedFromOthers = addedFromOthers.add(donorQty);
-            donor.setQuantity(BigDecimal.ZERO);
+            addedCost = addedCost.add(donorQty.multiply(donor.getPurchasePrice()));
+            addedValue = addedValue.add(donor.deduct(donorQty));
             stockItemRepository.save(donor);
             recordTracking(donor, "MERGED", donorQty.negate(), BigDecimal.ZERO, donor.getLocationId(),
                     "Merged into stock item " + primary.getId());
@@ -824,10 +821,9 @@ public class StockService {
             }
         }
 
-        BigDecimal newPrimaryQty = primary.getQuantity().add(addedFromOthers);
-        primary.setQuantity(newPrimaryQty);
+        primary.absorb(addedFromOthers, addedValue, addedCost);
+        BigDecimal newPrimaryQty = primary.getQuantity();
         primary.setLocationId(destLocationId);
-        primary.setPurchasePrice(mergedCost);
         primary.setCurrency(mergedCurrency(locked));
         StockItem savedPrimary = stockItemRepository.saveAndFlush(primary);
         recordTracking(savedPrimary, "MERGED", addedFromOthers, newPrimaryQty, destLocationId, cmd.notes());
@@ -835,7 +831,7 @@ public class StockService {
         if (savedPrimary.countsTowardInStock()) {
             deltaAccumulator.addInStockDelta(partId, addedFromOthers);
         }
-        if (costBefore.unitCost().compareTo(mergedCost) != 0) {
+        if (costBefore.unitCost().compareTo(savedPrimary.getPurchasePrice()) != 0) {
             auditRecorder.record(StockCostAuditEntry.mergeCost(costBefore, toCostSnapshot(savedPrimary),
                     locked.stream().map(StockItem::getId).toList()));
         }
@@ -878,17 +874,6 @@ public class StockService {
         if (reservationPorts.stream().anyMatch(p -> p.hasOpenReservation(ids))) {
             throw new BusinessRuleException("Cannot merge stock that is allocated to an open order, build, transfer, or supplier return");
         }
-    }
-
-    /** Total value divided by total quantity, so that merging does not change the value of the stock. */
-    private static BigDecimal weightedAverageCost(List<StockItem> items) {
-        BigDecimal quantity = BigDecimal.ZERO;
-        BigDecimal value = BigDecimal.ZERO;
-        for (StockItem item : items) {
-            quantity = quantity.add(item.getQuantity());
-            value = value.add(item.getQuantity().multiply(item.getPurchasePrice()));
-        }
-        return value.divide(quantity, 6, RoundingMode.HALF_UP);
     }
 
     private static String mergedCurrency(List<StockItem> items) {
@@ -941,13 +926,13 @@ public class StockService {
     }
 
     private StockItem saveCost(StockItem item, BigDecimal unitCost) {
-        setCost(item, unitCost);
+        item.changeUnitCost(unitCost);
+        setCurrencyIfValued(item);
         return stockItemRepository.saveAndFlush(item);
     }
 
-    private void setCost(StockItem item, BigDecimal unitCost) {
-        item.setPurchasePrice(unitCost);
-        if (item.getCurrency() == null && currencyConversionPort != null) {
+    private void setCurrencyIfValued(StockItem item) {
+        if (item.getPurchasePrice() != null && item.getCurrency() == null && currencyConversionPort != null) {
             item.setCurrency(currencyConversionPort.requireTenantBaseCurrency(null));
         }
     }
@@ -1013,29 +998,29 @@ public class StockService {
             }
         }
 
-        BigDecimal remaining = batch.getQuantity().subtract(countToSerialize);
-        batch.setQuantity(remaining);
+        List<StockItem> createdItems = new ArrayList<>(serials.size());
+        for (int i = 0; i < serials.size(); i++) {
+            StockItem serialized = new StockItem();
+            serialized.takeFrom(batch, BigDecimal.ONE);
+            createdItems.add(serialized);
+        }
+        BigDecimal remaining = batch.getQuantity();
         stockItemRepository.saveAndFlush(batch);
         recordTracking(batch, "SERIALIZED", countToSerialize.negate(), remaining, batch.getLocationId(), cmd.notes());
         if (batch.countsTowardInStock()) {
             deltaAccumulator.addInStockDelta(part.id(), countToSerialize.negate());
         }
 
-        List<StockItem> createdItems = new ArrayList<>(serials.size());
-        for (String sn : serials) {
-            StockItem serialized = new StockItem();
+        for (int i = 0; i < serials.size(); i++) {
+            StockItem serialized = createdItems.get(i);
             serialized.setPartId(part.id());
             serialized.setLocationId(destLocationId);
             serialized.setParentItemId(batch.getId());
-            serialized.setQuantity(BigDecimal.ONE);
-            serialized.setSerialNumber(sn);
+            serialized.setSerialNumber(serials.get(i));
             serialized.setBatchCode(batch.getBatchCode());
             serialized.setStatus(batch.getStatus());
             serialized.setExpiryDate(batch.getExpiryDate());
-            serialized.setPurchasePrice(batch.getPurchasePrice());
-            serialized.setCurrency(batch.getCurrency());
             serialized.setPackaging(batch.getPackaging());
-            createdItems.add(serialized);
         }
 
         List<StockItem> savedItems = stockItemRepository.saveAllAndFlush(createdItems);
@@ -1197,22 +1182,19 @@ public class StockService {
             return enrichSingleStockItem(saved);
         }
         // Partial shipment from an untracked lot: decrement source lot and create shipped child item
-        BigDecimal remaining = item.getQuantity().subtract(shipQty);
-        item.setQuantity(remaining);
+        StockItem shipped = new StockItem();
+        shipped.takeFrom(item, shipQty);
+        BigDecimal remaining = item.getQuantity();
         stockItemRepository.saveAndFlush(item);
         recordTracking(item, "SHIPPED_TO_CUSTOMER", shipQty.negate(), remaining, item.getLocationId(), notes);
 
-        StockItem shipped = new StockItem();
         shipped.setPartId(item.getPartId());
         shipped.setLocationId(null);
         shipped.setCustomerId(customerId);
         shipped.setParentItemId(item.getId());
-        shipped.setQuantity(shipQty);
         shipped.setBatchCode(item.getBatchCode());
         shipped.setStatus(item.getStatus());
         shipped.setExpiryDate(item.getExpiryDate());
-        shipped.setPurchasePrice(item.getPurchasePrice());
-        shipped.setCurrency(item.getCurrency());
         shipped.setPackaging(item.getPackaging());
         StockItem savedShipped = stockItemRepository.saveAndFlush(shipped);
         recordTracking(savedShipped, "SHIPPED_TO_CUSTOMER", shipQty, shipQty, null, notes);
@@ -1264,22 +1246,19 @@ public class StockService {
         }
 
         // Partial batch return: decrement customer-held lot and spawn returned warehouse child item
-        BigDecimal remaining = item.getQuantity().subtract(returnQty);
-        item.setQuantity(remaining);
+        StockItem returned = new StockItem();
+        returned.takeFrom(item, returnQty);
+        BigDecimal remaining = item.getQuantity();
         stockItemRepository.saveAndFlush(item);
         recordTracking(item, "RETURNED_FROM_CUSTOMER", returnQty.negate(), remaining, null, notes);
 
-        StockItem returned = new StockItem();
         returned.setPartId(item.getPartId());
         returned.setLocationId(quarantineLocationId);
         returned.setCustomerId(null);
         returned.setParentItemId(item.getId());
-        returned.setQuantity(returnQty);
         returned.setBatchCode(item.getBatchCode());
         returned.setStatus(targetStatus);
         returned.setExpiryDate(item.getExpiryDate());
-        returned.setPurchasePrice(item.getPurchasePrice());
-        returned.setCurrency(item.getCurrency());
         returned.setPackaging(item.getPackaging());
         StockItem savedReturned = stockItemRepository.saveAndFlush(returned);
         recordTracking(savedReturned, "RETURNED_FROM_CUSTOMER", returnQty, returnQty, quarantineLocationId, notes);
@@ -1321,22 +1300,19 @@ public class StockService {
         }
 
         // Partial lot return to supplier: decrement source lot and create RETURNED child record
-        BigDecimal remaining = item.getQuantity().subtract(returnQty);
-        item.setQuantity(remaining);
+        StockItem returned = new StockItem();
+        returned.takeFrom(item, returnQty);
+        BigDecimal remaining = item.getQuantity();
         stockItemRepository.saveAndFlush(item);
         recordTracking(item, "RETURNED_TO_SUPPLIER", returnQty.negate(), remaining, item.getLocationId(), trackingNote);
 
-        StockItem returned = new StockItem();
         returned.setPartId(item.getPartId());
         returned.setLocationId(null);
         returned.setCustomerId(null);
         returned.setParentItemId(item.getId());
-        returned.setQuantity(returnQty);
         returned.setBatchCode(item.getBatchCode());
         returned.setStatus(StockItem.Status.RETURNED.name());
         returned.setExpiryDate(item.getExpiryDate());
-        returned.setPurchasePrice(item.getPurchasePrice());
-        returned.setCurrency(item.getCurrency());
         returned.setPackaging(item.getPackaging());
         StockItem savedReturned = stockItemRepository.saveAndFlush(returned);
         recordTracking(savedReturned, "RETURNED_TO_SUPPLIER", returnQty, returnQty, null, trackingNote);

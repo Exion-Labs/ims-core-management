@@ -1,6 +1,7 @@
 package com.ims.stock.domain.model;
 
 import com.ims.common.VersionedTenantEntity;
+import com.ims.shared.Money;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -61,6 +62,10 @@ public class StockItem extends VersionedTenantEntity {
 
     @Column(name = "purchase_price", precision = 19, scale = 6)
     private BigDecimal purchasePrice;
+
+    /** What the lot's units cost in total. Null when the unit cost is unknown. */
+    @Column(name = "book_value", precision = 19, scale = 2)
+    private BigDecimal bookValue;
 
     @Column(name = "currency", length = 3)
     private String currency;
@@ -125,9 +130,6 @@ public class StockItem extends VersionedTenantEntity {
         return quantity;
     }
 
-    public void setQuantity(BigDecimal quantity) {
-        this.quantity = quantity;
-    }
 
     public String getSerialNumber() {
         return serialNumber;
@@ -165,8 +167,73 @@ public class StockItem extends VersionedTenantEntity {
         return purchasePrice;
     }
 
-    public void setPurchasePrice(BigDecimal purchasePrice) {
-        this.purchasePrice = purchasePrice;
+    public BigDecimal getBookValue() {
+        return bookValue;
+    }
+
+    /** Sets the quantity and unit cost of a new lot. A null cost means unknown. */
+    public void open(BigDecimal quantity, BigDecimal unitCost) {
+        this.quantity = quantity;
+        changeUnitCost(unitCost);
+    }
+
+    public void changeUnitCost(BigDecimal unitCost) {
+        this.purchasePrice = unitCost;
+        this.bookValue = unitCost == null ? null : Money.amount(quantity, unitCost);
+    }
+
+    /**
+     * Removes units and returns the value that leaves with them, or null when the cost is unknown.
+     * The lot keeps the rounded value of the remaining units, so cents are never lost or created
+     * however many times the lot is divided.
+     */
+    public BigDecimal deduct(BigDecimal units) {
+        BigDecimal remaining = quantity.subtract(units);
+        this.quantity = remaining;
+        if (bookValue == null) {
+            return null;
+        }
+        BigDecimal kept = remaining.signum() <= 0
+                ? Money.ZERO
+                : Money.amount(remaining, purchasePrice).min(bookValue);
+        BigDecimal value = bookValue.subtract(kept);
+        this.bookValue = kept;
+        return value;
+    }
+
+    /** Moves units and their value from another lot into this new lot. */
+    public void takeFrom(StockItem source, BigDecimal units) {
+        this.bookValue = source.deduct(units);
+        this.quantity = units;
+        this.purchasePrice = source.purchasePrice;
+        this.currency = source.currency;
+    }
+
+    /** Adds units at the given unit cost, or at the lot's own cost when it is null. */
+    public void increase(BigDecimal units, BigDecimal unitCost) {
+        if (unitCost != null && quantity.signum() == 0) {
+            open(units, unitCost);
+            return;
+        }
+        if (unitCost != null && unitCost.compareTo(purchasePrice) != 0) {
+            absorb(units, Money.amount(units, unitCost), units.multiply(unitCost));
+            return;
+        }
+        this.quantity = quantity.add(units);
+        if (bookValue != null) {
+            this.bookValue = bookValue.add(Money.amount(units, purchasePrice));
+        }
+    }
+
+    /**
+     * Adds units with a known cost to a lot with a known cost. The book values are added together. The unit cost
+     * becomes the weighted average, calculated from the unrounded cost so that low-priced items stay accurate.
+     */
+    public void absorb(BigDecimal units, BigDecimal value, BigDecimal unroundedCost) {
+        BigDecimal total = quantity.multiply(purchasePrice).add(unroundedCost);
+        this.quantity = quantity.add(units);
+        this.bookValue = bookValue.add(value);
+        this.purchasePrice = Money.unitPrice(total, quantity);
     }
 
     public String getCurrency() {

@@ -62,8 +62,9 @@ class OrderDiscountCalculatorTest {
 
         BigDecimal l1 = original.linesByKey().get("L1").allocatedOrderDiscount();
         assertThat(changed.linesByKey().get("L1").allocatedOrderDiscount()).isEqualByComparingTo(l1);
-        assertThat(changed.linesByKey().get("L2").effectiveUnitPrice())
-                .isCloseTo(original.linesByKey().get("L2").effectiveUnitPrice(), org.assertj.core.data.Offset.offset(new BigDecimal("0.0001")));
+        // The unit price is unchanged; the line total is rounded to whole cents.
+        assertThat(changed.linesByKey().get("L2").effectiveLineTotal())
+                .isEqualByComparingTo(Money.amount(new BigDecimal("2"), original.linesByKey().get("L2").effectiveUnitPrice()));
         assertThat(changed.linesByKey().get("L3").allocatedOrderDiscount()).isEqualByComparingTo("0");
         assertThat(changed.subtotal().subtract(changed.orderDiscountAmount())).isEqualByComparingTo(changed.netMerchandiseTotal());
         assertThat(changed.lines().stream().map(OrderDiscountCalculator.LineBreakdown::effectiveLineTotal)

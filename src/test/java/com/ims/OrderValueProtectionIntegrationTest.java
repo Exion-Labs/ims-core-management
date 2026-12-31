@@ -21,6 +21,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -235,6 +236,40 @@ class OrderValueProtectionIntegrationTest {
     }
 
     @Test
+    void shipmentsRecordRevenueAndCostThatAddUpToTheOrderTotal() throws Exception {
+        UUID costed = id(call(post("/api/v1/stock-items"),
+                Map.of("partId", partB, "locationId", location, "quantity", 3, "purchasePrice", 3.333333), 201));
+        UUID order = id(call(post("/api/v1/sales-orders"), Map.of("customerId", customer, "currency", "USD",
+                "discountType", "PERCENT", "discountValue", 7.5), 201));
+        UUID known = newestLine(call(post(SO + order + "/lines"), Map.of("partId", partB, "quantity", 3, "salePrice", 10.01), 201));
+        UUID unknown = newestLine(call(post(SO + order + "/lines"), Map.of("partId", partA, "quantity", 7, "salePrice", 0.333), 201));
+        for (int i = 0; i < 3; i++) {
+            ship(order, known, costed, 1);
+        }
+        ship(order, unknown, stockA, 4);
+        UUID added = newestLine(call(post(SO + order + "/lines"), Map.of("partId", partA, "quantity", 1, "salePrice", 0.15), 201));
+        ship(order, unknown, stockA, 3);
+        ship(order, added, stockA, 1);
+
+        JsonNode view = call(get(SO + order), null, 200);
+        assertThat(view.get("status").asText()).isEqualTo("SHIPPED");
+        BigDecimal total = view.get("totalAmount").decimalValue();
+        assertThat(total.scale()).isLessThanOrEqualTo(2);
+        String sums = "select coalesce(sum(a.%s), 0) from sales_order_allocations a "
+                + "join sales_order_line_items l on l.id = a.line_item_id where l.sales_order_id = ?";
+        assertThat(jdbc.queryForObject(sums.formatted("net_revenue"), BigDecimal.class, order)).isEqualByComparingTo(total);
+        assertThat(jdbc.queryForObject("select sum(delivered_revenue) from sales_order_line_items where sales_order_id = ?",
+                BigDecimal.class, order)).isEqualByComparingTo(total);
+        assertThat(jdbc.queryForObject(sums.formatted("cost_amount"), BigDecimal.class, order)).isEqualByComparingTo("10.00");
+        assertThat(jdbc.queryForObject("select count(*) from sales_order_allocations a where a.shipped and a.cost_amount is null "
+                + "and a.line_item_id in (?, ?)", Long.class, unknown, added)).isEqualTo(3L);
+
+        call(post(SO + order + "/payments"), Map.of("amount", 1.005, "paymentMethod", "CASH"), 400);
+        JsonNode paid = call(post(SO + order + "/payments"), Map.of("amount", total, "paymentMethod", "CASH"), 200, 201);
+        assertThat(paid.get("paymentStatus").asText()).isEqualTo("PAID");
+    }
+
+    @Test
     void onOrderStockFollowsPlacedOrdersOnly() throws Exception {
         UUID supplier = id(call(post("/api/v1/companies"), Map.of("name", "Seller", "supplier", true, "currency", "USD"), 201));
         UUID supplierPart = supplierPart(supplier, partA);
@@ -294,9 +329,13 @@ class OrderValueProtectionIntegrationTest {
     }
 
     private void ship(UUID order, UUID line, int quantity) throws Exception {
+        ship(order, line, stockA, quantity);
+    }
+
+    private void ship(UUID order, UUID line, UUID stock, int quantity) throws Exception {
         UUID shipment = id(call(post(SO + order + "/shipments"), Map.of("carrier", "Counter"), 201));
         call(post(SO + order + "/allocate"),
-                Map.of("lineItemId", line, "shipmentId", shipment, "stockItemId", stockA, "quantity", quantity), 201);
+                Map.of("lineItemId", line, "shipmentId", shipment, "stockItemId", stock, "quantity", quantity), 201);
         call(post(SO + order + "/shipments/" + shipment + "/complete"), Map.of(), 200);
     }
 

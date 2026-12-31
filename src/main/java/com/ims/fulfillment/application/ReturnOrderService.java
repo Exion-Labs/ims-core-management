@@ -31,6 +31,7 @@ import com.ims.partner.spi.CustomerProvisioningPort;
 import com.ims.partner.spi.PartnerReadPort;
 import com.ims.purchasing.spi.PurchaseReturnReadPort;
 import com.ims.shared.HtmlDocumentBuilder;
+import com.ims.shared.Money;
 import com.ims.shared.OrderDiscountCalculator;
 import com.ims.shared.PaymentTermsUtils;
 import com.ims.shared.exception.BusinessRuleException;
@@ -152,7 +153,7 @@ public class ReturnOrderService {
             @Size(max = 24) String resolutionType,
             @Size(min = 3, max = 3) String currency,
             @PositiveOrZero(message = "restockingFee must be >= 0")
-            @Digits(integer = 15, fraction = 4)
+            @Digits(integer = 15, fraction = 2)
             BigDecimal restockingFee,
             @Size(max = 500) String description,
             LocalDate targetDate,
@@ -162,7 +163,7 @@ public class ReturnOrderService {
     public record UpdateReturnOrderCommand(
             @Size(max = 24) String resolutionType,
             @PositiveOrZero(message = "restockingFee must be >= 0")
-            @Digits(integer = 15, fraction = 4)
+            @Digits(integer = 15, fraction = 2)
             BigDecimal restockingFee,
             @Size(max = 500) String description,
             LocalDate targetDate,
@@ -215,7 +216,7 @@ public class ReturnOrderService {
             @NotBlank(message = "settlementType is required") @Size(max = 32) String settlementType,
             @NotNull(message = "amount is required")
             @Positive(message = "amount must be > 0")
-            @Digits(integer = 15, fraction = 4)
+            @Digits(integer = 15, fraction = 2)
             BigDecimal amount,
             @Size(max = 32) String paymentMethod,
             @Size(max = 128) String reference,
@@ -364,7 +365,7 @@ public class ReturnOrderService {
         ro.setStatus("PENDING");
         ro.setCurrency(currency);
         ro.setResolutionType(normalizeResolution(cmd.resolutionType()));
-        ro.setRestockingFee(cmd.restockingFee() != null ? cmd.restockingFee().setScale(4, RoundingMode.HALF_UP) : BigDecimal.ZERO);
+        ro.setRestockingFee(cmd.restockingFee() != null ? cmd.restockingFee().setScale(Money.SCALE, Money.ROUNDING) : BigDecimal.ZERO);
         ro.setDescription(cmd.description());
         ro.setTargetDate(cmd.targetDate());
         ro.setNotes(cmd.notes());
@@ -384,7 +385,7 @@ public class ReturnOrderService {
         ReturnOrderSnapshot before = toRmaSnapshot(toView(ro, true));
         String resolutionType = cmd.resolutionType() != null ? normalizeResolution(cmd.resolutionType()) : ro.getResolutionType();
         BigDecimal restockingFee = cmd.restockingFee() != null
-                ? cmd.restockingFee().setScale(4, RoundingMode.HALF_UP) : ro.getRestockingFee();
+                ? cmd.restockingFee().setScale(Money.SCALE, Money.ROUNDING) : ro.getRestockingFee();
         if (!resolutionType.equals(ro.getResolutionType()) || restockingFee.compareTo(ro.getRestockingFee()) != 0) {
             assertCreditTermsEditable(ro);
         }
@@ -759,7 +760,7 @@ public class ReturnOrderService {
 
         ReturnOrderView current = toView(ro, true);
         BigDecimal remaining = current.remainingBalance();
-        BigDecimal amount = cmd.amount().setScale(4, RoundingMode.HALF_UP);
+        BigDecimal amount = cmd.amount().setScale(Money.SCALE, Money.ROUNDING);
 
         if ("CUSTOMER_PAYMENT".equals(settlementType)) {
             if (remaining.compareTo(BigDecimal.ZERO) <= 0) {
@@ -1110,12 +1111,12 @@ public class ReturnOrderService {
 
     private void syncSalesOrderPaymentStatus(SalesOrder so) {
         List<SalesOrderLineItem> soLines = salesOrderLineRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
-        BigDecimal total = computeSalesOrderBreakdown(so, soLines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+        BigDecimal total = computeSalesOrderBreakdown(so, soLines).netMerchandiseTotal().setScale(Money.SCALE, Money.ROUNDING);
         BigDecimal settled = salesOrderPaymentRepository.findBySalesOrderIdOrderByPaidAtAsc(so.getId()).stream()
                 .filter(p -> !p.isVoided())
                 .map(SalesOrderPayment::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(4, RoundingMode.HALF_UP);
+                .setScale(Money.SCALE, Money.ROUNDING);
         so.setPaymentStatus(PaymentTermsUtils.computePaymentStatus(so.getStatus(), !soLines.isEmpty(), total, settled));
         salesOrderRepository.saveAndFlush(so);
     }
@@ -1178,12 +1179,12 @@ public class ReturnOrderService {
             }
         }
 
-        BigDecimal creditSubtotal = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal creditSubtotal = Money.ZERO;
         Map<UUID, BigDecimal> lineTotals = new HashMap<>();
         for (ReturnOrderLineItem l : lines) {
             BigDecimal lineTotal;
             if ("REJECTED".equals(l.getOutcome())) {
-                lineTotal = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+                lineTotal = Money.ZERO;
             } else if (!l.isPriceOverridden() && l.getSalesOrderLineItemId() != null) {
                 SalesOrderLineItem sol = soLinesById.get(l.getSalesOrderLineItemId());
                 SalesOrder so = sol != null ? sosById.get(sol.getSalesOrderId()) : null;
@@ -1192,42 +1193,42 @@ public class ReturnOrderService {
                 if (sol != null && so != null && lb != null
                         && l.getQuantity().compareTo(sol.getQuantity()) == 0
                         && so.getCurrency().equalsIgnoreCase(ro.getCurrency())) {
-                    lineTotal = lb.effectiveLineTotal().setScale(4, RoundingMode.HALF_UP);
+                    lineTotal = lb.effectiveLineTotal().setScale(Money.SCALE, Money.ROUNDING);
                 } else {
-                    lineTotal = l.getQuantity().multiply(l.getUnitCreditPrice()).setScale(4, RoundingMode.HALF_UP);
+                    lineTotal = l.getQuantity().multiply(l.getUnitCreditPrice()).setScale(Money.SCALE, Money.ROUNDING);
                 }
             } else {
-                lineTotal = l.getQuantity().multiply(l.getUnitCreditPrice()).setScale(4, RoundingMode.HALF_UP);
+                lineTotal = l.getQuantity().multiply(l.getUnitCreditPrice()).setScale(Money.SCALE, Money.ROUNDING);
             }
             lineTotals.put(l.getId(), lineTotal);
             creditSubtotal = creditSubtotal.add(lineTotal);
         }
 
-        BigDecimal restockingFee = (ro.getRestockingFee() != null ? ro.getRestockingFee() : BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
-        BigDecimal returnCreditTotal = creditSubtotal.subtract(restockingFee).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal restockingFee = (ro.getRestockingFee() != null ? ro.getRestockingFee() : BigDecimal.ZERO).setScale(Money.SCALE, Money.ROUNDING);
+        BigDecimal returnCreditTotal = creditSubtotal.subtract(restockingFee).max(BigDecimal.ZERO).setScale(Money.SCALE, Money.ROUNDING);
 
-        BigDecimal replacementOrderTotal = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal replacementOrderTotal = Money.ZERO;
         if (replSo != null && !"CANCELLED".equals(replSo.getStatus())) {
             List<SalesOrderLineItem> replLines = salesOrderLineRepository.findBySalesOrderIdOrderByCreatedAtAsc(replSo.getId());
             BigDecimal replInSoCurrency = computeSalesOrderBreakdown(replSo, replLines).netMerchandiseTotal();
             replacementOrderTotal = replSo.getCurrency().equalsIgnoreCase(ro.getCurrency())
-                    ? replInSoCurrency.setScale(4, RoundingMode.HALF_UP)
-                    : currencyConversionPort.convert(replInSoCurrency, replSo.getCurrency(), ro.getCurrency()).setScale(4, RoundingMode.HALF_UP);
+                    ? replInSoCurrency.setScale(Money.SCALE, Money.ROUNDING)
+                    : currencyConversionPort.convert(replInSoCurrency, replSo.getCurrency(), ro.getCurrency()).setScale(Money.SCALE, Money.ROUNDING);
         }
 
-        BigDecimal netDelta = replacementOrderTotal.subtract(returnCreditTotal).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal netDelta = replacementOrderTotal.subtract(returnCreditTotal).setScale(Money.SCALE, Money.ROUNDING);
         BigDecimal collectedTopUp = settlements.stream()
                 .filter(s -> !s.isVoided() && "CUSTOMER_PAYMENT".equals(s.getSettlementType()))
                 .map(ReturnOrderSettlement::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(4, RoundingMode.HALF_UP);
+                .setScale(Money.SCALE, Money.ROUNDING);
         BigDecimal refundedOrCredited = settlements.stream()
                 .filter(s -> !s.isVoided() && ("CUSTOMER_REFUND".equals(s.getSettlementType())
                         || "STORE_CREDIT".equals(s.getSettlementType())
                         || "INVOICE_BALANCE_OFFSET".equals(s.getSettlementType())))
                 .map(ReturnOrderSettlement::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(4, RoundingMode.HALF_UP);
+                .setScale(Money.SCALE, Money.ROUNDING);
         BigDecimal remainingBalance = HtmlDocumentBuilder.scaleMoney(netDelta.subtract(collectedTopUp).add(refundedOrCredited));
 
         String settlementStatus;
@@ -1242,38 +1243,38 @@ public class ReturnOrderService {
         BigDecimal origSoTotal = null;
         BigDecimal origSoPaid = null;
         BigDecimal origSoBalanceDue = null;
-        BigDecimal maxInvoiceOffset = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal maxInvoiceOffset = Money.ZERO;
         BigDecimal maxRefundOrCredit = remainingBalance.compareTo(BigDecimal.ZERO) < 0
-                ? remainingBalance.abs().setScale(4, RoundingMode.HALF_UP)
-                : BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
+                ? remainingBalance.abs().setScale(Money.SCALE, Money.ROUNDING)
+                : Money.ZERO;
         BigDecimal customerOpenArBase = null;
 
         if (origSo != null && origSo.getCurrency().equalsIgnoreCase(ro.getCurrency())) {
             List<SalesOrderLineItem> origLines = salesOrderLineRepository.findBySalesOrderIdOrderByCreatedAtAsc(origSo.getId());
-            origSoTotal = computeSalesOrderBreakdown(origSo, origLines).netMerchandiseTotal().setScale(4, RoundingMode.HALF_UP);
+            origSoTotal = computeSalesOrderBreakdown(origSo, origLines).netMerchandiseTotal().setScale(Money.SCALE, Money.ROUNDING);
             List<SalesOrderPayment> origPayments = salesOrderPaymentRepository.findBySalesOrderIdOrderByPaidAtAsc(origSo.getId());
             origSoPaid = origPayments.stream()
                     .filter(p -> !p.isVoided() && !"RMA_OFFSET".equals(p.getPaymentMethod()))
                     .map(SalesOrderPayment::getAmount)
                     .reduce(BigDecimal.ZERO, BigDecimal::add)
-                    .setScale(4, RoundingMode.HALF_UP);
+                    .setScale(Money.SCALE, Money.ROUNDING);
             BigDecimal origRmaOffset = origPayments.stream()
                     .filter(p -> !p.isVoided() && "RMA_OFFSET".equals(p.getPaymentMethod()))
                     .map(SalesOrderPayment::getAmount)
                     .reduce(BigDecimal.ZERO, BigDecimal::add)
-                    .setScale(4, RoundingMode.HALF_UP);
-            origSoBalanceDue = origSoTotal.subtract(origSoPaid).subtract(origRmaOffset).max(BigDecimal.ZERO).setScale(4, RoundingMode.HALF_UP);
+                    .setScale(Money.SCALE, Money.ROUNDING);
+            origSoBalanceDue = origSoTotal.subtract(origSoPaid).subtract(origRmaOffset).max(BigDecimal.ZERO).setScale(Money.SCALE, Money.ROUNDING);
 
             if (remainingBalance.compareTo(BigDecimal.ZERO) < 0) {
                 BigDecimal creditDue = remainingBalance.abs();
-                maxInvoiceOffset = creditDue.min(origSoBalanceDue).setScale(4, RoundingMode.HALF_UP);
+                maxInvoiceOffset = creditDue.min(origSoBalanceDue).setScale(Money.SCALE, Money.ROUNDING);
                 BigDecimal priorPayouts = settlementRepository.findActiveByLinkedSalesOrderId(origSo.getId()).stream()
                         .filter(s -> "CUSTOMER_REFUND".equals(s.getSettlementType()) || "STORE_CREDIT".equals(s.getSettlementType()))
                         .map(ReturnOrderSettlement::getAmount)
                         .reduce(BigDecimal.ZERO, BigDecimal::add);
                 BigDecimal afterOffset = creditDue.subtract(origSoBalanceDue).max(BigDecimal.ZERO);
                 BigDecimal paidCap = origSoPaid.subtract(priorPayouts).max(BigDecimal.ZERO);
-                maxRefundOrCredit = creditDue.min(afterOffset).min(paidCap).setScale(4, RoundingMode.HALF_UP);
+                maxRefundOrCredit = creditDue.min(afterOffset).min(paidCap).setScale(Money.SCALE, Money.ROUNDING);
             }
         }
         if (includeLines && ro.getCustomerId() != null) {
