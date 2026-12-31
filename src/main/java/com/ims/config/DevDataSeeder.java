@@ -150,13 +150,6 @@ public class DevDataSeeder implements CommandLineRunner {
         } else {
             tenantReadPort.findBySlug("nordic-labs").ifPresent(t -> ensureBusinessSampleItems(t.id()));
         }
-
-        // Also seed sample appointments on any other existing tenant that has APPOINTMENTS enabled
-        for (TenantReadPort.TenantSummary t : tenantReadPort.findAll()) {
-            if (!"acme-robotics".equals(t.slug()) && !"nordic-labs".equals(t.slug()) && !"luxe-salon".equals(t.slug())) {
-                seedSampleAppointments(t.id());
-            }
-        }
     }
 
     private void seedSampleAppointments(UUID tenantId) {
