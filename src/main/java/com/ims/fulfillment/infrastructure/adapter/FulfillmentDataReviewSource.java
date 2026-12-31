@@ -112,7 +112,7 @@ public class FulfillmentDataReviewSource implements DataReviewSource {
 
     private static Details order(SalesOrderService.SalesOrderView view, BigDecimal amount) {
         return new Details(AuditCategory.FULFILLMENT, AuditEntityType.SALES_ORDER, view.id(), view.reference(),
-                view.customerName(), null, null, amount, view.currency());
+                view.billedTo(), null, null, amount, view.currency());
     }
 
     private Map<UUID, Details> describeLines(Collection<UUID> ids) {

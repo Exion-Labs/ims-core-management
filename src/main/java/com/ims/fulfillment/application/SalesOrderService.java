@@ -16,6 +16,7 @@ import com.ims.common.audit.snapshot.FulfillmentSnapshots.SoShipmentSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.common.time.BusinessDateService;
+import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.fulfillment.domain.model.CustomerPaymentReceipt;
@@ -45,6 +46,7 @@ import com.ims.shared.HtmlDocumentBuilder;
 import com.ims.shared.Money;
 import com.ims.shared.OrderDiscountCalculator;
 import com.ims.shared.PaymentTermsUtils;
+import com.ims.shared.WalkInGuest;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
 import com.ims.shared.exception.CreditLimitExceededException;
@@ -206,8 +208,15 @@ public class SalesOrderService {
             Instant createdAt,
             Instant updatedAt,
             LocalDate lastDeliveryDate,
-            CreditApprovalView creditApproval
-    ) {}
+            CreditApprovalView creditApproval,
+            String guestName,
+            String guestPhone
+    ) {
+        /** The name for documents and lists: the walk-in guest, or the registered customer. */
+        public String billedTo() {
+            return guestName != null ? guestName : customerName;
+        }
+    }
 
     /** The order may exceed the customer's credit limit while its unpaid balance is not above {@code amount}. */
     public record CreditApprovalView(BigDecimal amount, String approvedByName, Instant approvedAt, String reason) {}
@@ -361,8 +370,12 @@ public class SalesOrderService {
             List<AvailableCustomerCreditItem> availableCredits
     ) {}
 
+    /**
+     * Contains either a registered customer or the details of a walk-in guest. {@code saveAsCustomer} creates a
+     * customer from those details, and the order is then an ordinary order.
+     */
     public record CreateSalesOrderCommand(
-            @NotNull(message = "customerId is required") UUID customerId,
+            UUID customerId,
             @Size(max = 128) String customerReference,
             @Size(max = 500) String description,
             @Size(min = 3, max = 3) String currency,
@@ -373,8 +386,19 @@ public class SalesOrderService {
             @Digits(integer = 13, fraction = 6)
             BigDecimal discountValue,
             @Size(max = 24) String paymentTerms,
-            LocalDate dueDate
-    ) {}
+            LocalDate dueDate,
+            @Size(max = 150) String guestName,
+            @Size(max = 40) String guestPhone,
+            boolean saveAsCustomer
+    ) {
+        public CreateSalesOrderCommand(
+                UUID customerId, String customerReference, String description, String currency, LocalDate targetDate,
+                String notes, String discountType, BigDecimal discountValue, String paymentTerms, LocalDate dueDate
+        ) {
+            this(customerId, customerReference, description, currency, targetDate, notes, discountType, discountValue,
+                    paymentTerms, dueDate, null, null, false);
+        }
+    }
 
     public record UpdateSalesOrderPaymentTermsCommand(
             @Size(max = 24) String paymentTerms,
@@ -561,6 +585,7 @@ public class SalesOrderService {
     private final OutboxWriter outboxWriter;
     private final MoneyAccountPort moneyAccounts;
     private final SalesPostingPort ledger;
+    private final EntitlementFacade entitlementFacade;
 
     public SalesOrderService(
             SalesOrderRepository salesOrderRepository,
@@ -584,7 +609,8 @@ public class SalesOrderService {
             BusinessDateService businessDates,
             OutboxWriter outboxWriter,
             MoneyAccountPort moneyAccounts,
-            SalesPostingPort ledger
+            SalesPostingPort ledger,
+            EntitlementFacade entitlementFacade
     ) {
         this.salesOrderRepository = salesOrderRepository;
         this.lineItemRepository = lineItemRepository;
@@ -608,6 +634,7 @@ public class SalesOrderService {
         this.outboxWriter = outboxWriter;
         this.moneyAccounts = moneyAccounts;
         this.ledger = ledger;
+        this.entitlementFacade = entitlementFacade;
     }
 
     @Transactional(readOnly = true)
@@ -627,7 +654,9 @@ public class SalesOrderService {
                 predicates.add(cb.or(
                         cb.like(cb.lower(root.get("reference")), pattern),
                         cb.like(cb.lower(cb.coalesce(root.get("description"), "")), pattern),
-                        cb.like(cb.lower(cb.coalesce(root.get("customerReference"), "")), pattern)
+                        cb.like(cb.lower(cb.coalesce(root.get("customerReference"), "")), pattern),
+                        cb.like(cb.lower(cb.coalesce(root.get("guestName"), "")), pattern),
+                        cb.like(cb.coalesce(root.get("guestPhone"), ""), pattern)
                 ));
             }
             if (status != null && !status.isBlank()) {
@@ -686,10 +715,33 @@ public class SalesOrderService {
 
     @Transactional
     public SalesOrderView createSalesOrder(CreateSalesOrderCommand cmd) {
-        if (cmd.customerId() == null) {
-            throw new ValidationException("customerId is required");
+        WalkInGuest guest = WalkInGuest.fromRequest(
+                cmd.customerId(), cmd.guestName(), cmd.guestPhone(), cmd.saveAsCustomer(), "customer");
+        if (guest == null) {
+            PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(cmd.customerId());
+            if (customer.walkIn()) {
+                throw new ValidationException("Enter the name of the walk-in guest instead of selecting the shared record.");
+            }
+            return createOrder(customer, null, cmd);
         }
-        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(cmd.customerId());
+        entitlementFacade.requireFeature(Feature.WALK_IN);
+        if (cmd.saveAsCustomer()) {
+            UUID customerId = customerProvisioningPort.createCustomer(guest.name(), guest.phone());
+            return createOrder(partnerReadPort.requireCompanySummary(customerId), null, cmd);
+        }
+        return createWalkInOrder(guest, cmd);
+    }
+
+    /**
+     * Creates an order on the shared walk-in record. The switch is not checked here, so that a visit or a return that
+     * is already open can be completed after the switch is turned off.
+     */
+    @Transactional
+    public SalesOrderView createWalkInOrder(WalkInGuest guest, CreateSalesOrderCommand cmd) {
+        return createOrder(partnerReadPort.requireCompanySummary(customerProvisioningPort.ensureWalkInCustomer()), guest, cmd);
+    }
+
+    private SalesOrderView createOrder(PartnerReadPort.CompanySummary customer, WalkInGuest guest, CreateSalesOrderCommand cmd) {
         if (!customer.customer()) {
             throw new BusinessRuleException("Company is not marked as a customer");
         }
@@ -703,8 +755,8 @@ public class SalesOrderService {
 
         LocalDate orderDate = businessDates.today();
         PaymentTermsUtils.ResolvedTerms resolvedTerms = PaymentTermsUtils.resolveTermsAndDueDate(
-                cmd.paymentTerms(),
-                cmd.dueDate(),
+                guest != null ? PaymentTermsUtils.PaymentTerms.DUE_ON_RECEIPT.name() : cmd.paymentTerms(),
+                guest != null ? null : cmd.dueDate(),
                 customer.defaultPaymentTerms(),
                 orderDate,
                 null
@@ -715,6 +767,9 @@ public class SalesOrderService {
         SalesOrder so = new SalesOrder();
         so.setReference(sequenceService.nextReference("SO"));
         so.setCustomerId(customer.id());
+        if (guest != null) {
+            so.setGuest(guest);
+        }
         so.setCustomerReference(cmd.customerReference());
         so.setDescription(cmd.description());
         so.setStatus("PENDING");
@@ -738,6 +793,9 @@ public class SalesOrderService {
         SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         if ("CANCELLED".equals(so.getStatus())) {
             throw new ConflictException("Cannot update payment terms on a cancelled sales order");
+        }
+        if (so.isWalkIn()) {
+            throw new BusinessRuleException("WALK_IN_TERMS", "A walk-in order is always due on receipt.");
         }
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         LocalDate anchor = so.getOrderDate() != null ? so.getOrderDate() : businessDates.today();
@@ -1099,6 +1157,7 @@ public class SalesOrderService {
         }
         Set<UUID> shippingLineIds = allocations.stream().map(SalesOrderAllocation::getLineItemId).collect(Collectors.toSet());
         assertPriced(allLinesBeforeShip.stream().filter(l -> shippingLineIds.contains(l.getId())).toList(), "shipping");
+        requireWalkInPaid(so);
         if (creditLimitCheck == CreditLimitCheck.NOW) {
             enforceCreditLimit(so);
         }
@@ -1182,6 +1241,7 @@ public class SalesOrderService {
         }
         assertPriced(outstanding, "delivering services");
         enforceCreditHoldIfUnpaid(so, lines, "delivering services");
+        requireWalkInPaid(so);
         if (creditLimitCheck == CreditLimitCheck.NOW) {
             enforceCreditLimit(so);
         }
@@ -1555,6 +1615,10 @@ public class SalesOrderService {
                 : "CASH";
         if (!ALL_PAYMENT_METHODS.contains(method)) {
             throw new ValidationException("Invalid paymentMethod: " + method);
+        }
+        if (so.isWalkIn() && !DIRECT_PAYMENT_METHODS.contains(method)) {
+            throw new BusinessRuleException("WALK_IN_PAYMENT_METHOD",
+                    "Customer credit cannot be used for a walk-in guest because the record is shared.");
         }
 
         List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
@@ -2201,7 +2265,8 @@ public class SalesOrderService {
                 v.id(), v.reference(), v.customerId(), v.customerName(), v.status(), v.currency(),
                 v.paymentTerms(), v.orderDate(), v.targetDate(), v.dueDate(), v.discountType(),
                 v.discountValue(), v.subtotal(), v.totalAmount(), v.paidAmount(), v.balanceDue(),
-                v.paymentStatus(), v.customerReference(), v.notes(), lineSnaps, shipSnaps, paySnaps
+                v.paymentStatus(), v.customerReference(), v.notes(), lineSnaps, shipSnaps, paySnaps,
+                v.guestName(), v.guestPhone()
         );
     }
 
@@ -2675,7 +2740,7 @@ public class SalesOrderService {
                 <p style="margin:4px 0;color:#52525B">Customer: <strong>%s</strong></p>
                 """.formatted(
                 HtmlDocumentBuilder.escape(so.reference()),
-                HtmlDocumentBuilder.escape(so.customerName())
+                HtmlDocumentBuilder.escape(so.billedTo())
         );
         String rightHeaderHtml = """
                 <div>Status: <strong>%s</strong></div>
@@ -2760,6 +2825,19 @@ public class SalesOrderService {
     // =========================================================================
     // Internal Helpers
     // =========================================================================
+
+    /** The business has no record of a walk-in guest to collect from later, so nothing is handed over unpaid. */
+    private void requireWalkInPaid(SalesOrder so) {
+        if (!so.isWalkIn()) {
+            return;
+        }
+        BigDecimal balance = unpaidBalance(so);
+        if (balance.signum() > 0) {
+            throw new BusinessRuleException("WALK_IN_MUST_PAY_IN_FULL",
+                    "A walk-in guest must pay in full. The remaining balance is " + so.getCurrency() + " "
+                            + balance.toPlainString() + ".");
+        }
+    }
 
     private void enforceCreditHoldIfUnpaid(SalesOrder so, List<SalesOrderLineItem> lines, String action) {
         PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(so.getCustomerId());
@@ -3553,7 +3631,9 @@ public class SalesOrderService {
                 so.getCreditApprovedAmount() != null
                         ? new CreditApprovalView(so.getCreditApprovedAmount(), so.getCreditApprovedByName(),
                                 so.getCreditApprovedAt(), so.getCreditApprovalReason())
-                        : null
+                        : null,
+                so.getGuestName(),
+                so.getGuestPhone()
         );
     }
 

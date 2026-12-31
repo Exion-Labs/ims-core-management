@@ -28,7 +28,7 @@ public class SalesOrderReportDataProvider implements ReportDataProvider {
         Map<String, Object> model = new HashMap<>();
         model.put("id", so.id().toString());
         model.put("reference", so.reference());
-        model.put("customerName", so.customerName());
+        model.put("customerName", so.billedTo());
         model.put("status", so.status());
         model.put("currency", so.currency());
         model.put("subtotal", HtmlDocumentBuilder.scaleMoney(so.subtotal()));

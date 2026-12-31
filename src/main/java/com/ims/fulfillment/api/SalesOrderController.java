@@ -77,7 +77,7 @@ public class SalesOrderController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAuthority('ORDER:CREATE')")
+    @PreAuthorize("hasAuthority('ORDER:CREATE') and (!#cmd.saveAsCustomer() or hasAuthority('COMPANY:CREATE'))")
     public SalesOrderService.SalesOrderView create(@Valid @RequestBody SalesOrderService.CreateSalesOrderCommand cmd) {
         return salesOrderService.createSalesOrder(cmd);
     }

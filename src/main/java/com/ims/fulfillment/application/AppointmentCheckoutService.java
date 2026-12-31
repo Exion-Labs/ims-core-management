@@ -5,6 +5,7 @@ import com.ims.fulfillment.domain.model.Appointment;
 import com.ims.fulfillment.domain.model.SalesOrderAllocation;
 import com.ims.fulfillment.infrastructure.persistence.SalesOrderAllocationRepository;
 import com.ims.partner.spi.CustomerProvisioningPort;
+import com.ims.shared.WalkInGuest;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ResourceNotFoundException;
 import com.ims.shared.exception.ValidationException;
@@ -135,26 +136,20 @@ public class AppointmentCheckoutService {
 
         UUID orderId = createOrder(apt, customer, cmd);
         salesOrderService.issueSalesOrder(orderId, SalesOrderService.CreditLimitCheck.BY_CALLER);
+        // Payments come first because a walk-in order must be paid before anything is handed over.
+        for (CheckoutPayment payment : cmd.payments()) {
+            salesOrderService.recordPayment(orderId, new SalesOrderService.RecordSalesOrderPaymentCommand(
+                    payment.amount(), payment.method(), null, null, payment.reference(), null, null,
+                    payment.moneyAccountId()));
+        }
         if (!cmd.goods().isEmpty()) {
             shipGoods(orderId, parts);
         }
         if (!cmd.services().isEmpty()) {
             salesOrderService.deliverServices(orderId, SalesOrderService.CreditLimitCheck.BY_CALLER);
         }
-        for (CheckoutPayment payment : cmd.payments()) {
-            salesOrderService.recordPayment(orderId, new SalesOrderService.RecordSalesOrderPaymentCommand(
-                    payment.amount(), payment.method(), null, null, payment.reference(), null, null,
-                    payment.moneyAccountId()));
-        }
-
-        SalesOrderService.SalesOrderView order = salesOrderService.getSalesOrder(orderId);
-        if (customer.walkIn() && order.balanceDue().signum() > 0) {
-            throw new BusinessRuleException("WALK_IN_MUST_PAY_IN_FULL",
-                    "A walk-in guest must pay in full. The remaining balance is " + order.currency() + " "
-                            + order.balanceDue().toPlainString() + ".");
-        }
         salesOrderService.checkCreditLimit(orderId, cmd.creditApprovalReason());
-        order = salesOrderService.getSalesOrder(orderId);
+        SalesOrderService.SalesOrderView order = salesOrderService.getSalesOrder(orderId);
         return new CheckoutResult(
                 appointmentService.completeCheckout(apt, orderId, order.reference(), customer.walkIn() ? null : customer.id()),
                 order
@@ -234,16 +229,14 @@ public class AppointmentCheckoutService {
     }
 
     private UUID createOrder(Appointment apt, BillingCustomer customer, CheckoutCommand cmd) {
-        String reference = apt.getReference();
-        String description = "Appointment " + reference;
-        if (customer.walkIn() && apt.getGuestName() != null) {
-            reference += " (" + apt.getGuestName() + ")";
-            description += " for walk-in guest " + apt.getGuestName()
-                    + (apt.getGuestPhone() != null ? ", " + apt.getGuestPhone() : "");
-        }
-        UUID orderId = salesOrderService.createSalesOrder(new SalesOrderService.CreateSalesOrderCommand(
-                customer.id(), reference.substring(0, Math.min(reference.length(), 128)), description,
-                null, null, null, null, null, null, null)).id();
+        var order = new SalesOrderService.CreateSalesOrderCommand(
+                customer.walkIn() ? null : customer.id(), apt.getReference(), "Appointment " + apt.getReference(),
+                null, null, null, null, null, null, null);
+        // Earlier versions allowed the shared record on an appointment, and such a visit has no guest name.
+        UUID orderId = customer.walkIn()
+                ? salesOrderService.createWalkInOrder(new WalkInGuest(
+                        apt.getGuestName() != null ? apt.getGuestName() : "Walk-in guest", apt.getGuestPhone()), order).id()
+                : salesOrderService.createSalesOrder(order).id();
 
         for (CheckoutLine line : cmd.services()) {
             salesOrderService.addBookedServiceLine(orderId, toLineCommand(line));
