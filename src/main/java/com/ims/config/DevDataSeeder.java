@@ -165,7 +165,7 @@ public class DevDataSeeder implements CommandLineRunner {
             }
 
             List<CompanyService.CompanyView> customers = new ArrayList<>(
-                    companyService.searchCompanies(null, null, null, true, true, PageRequest.of(0, 20)).getContent()
+                    companyService.searchCompanies(null, null, null, true, true, false, PageRequest.of(0, 20)).getContent()
             );
 
             String[][] defaultCustomers = {
@@ -182,7 +182,7 @@ public class DevDataSeeder implements CommandLineRunner {
             if (customers.size() < 6) {
                 String baseCurrency = tenantReadPort.getCurrentTenantBaseCurrency();
                 for (String[] dc : defaultCustomers) {
-                    boolean exists = companyService.searchCompanies(dc[0], null, null, null, null, PageRequest.of(0, 5))
+                    boolean exists = companyService.searchCompanies(dc[0], null, null, null, null, null, PageRequest.of(0, 5))
                             .getContent().stream()
                             .anyMatch(c -> c.name().equalsIgnoreCase(dc[0]));
                     if (!exists) {
@@ -393,7 +393,7 @@ public class DevDataSeeder implements CommandLineRunner {
             };
             List<CompanyService.CompanyView> clients = new ArrayList<>();
             for (String[] sc : salonClients) {
-                var existing = companyService.searchCompanies(sc[0], null, null, null, null, PageRequest.of(0, 5))
+                var existing = companyService.searchCompanies(sc[0], null, null, null, null, null, PageRequest.of(0, 5))
                         .getContent().stream().filter(c -> c.name().equalsIgnoreCase(sc[0])).findFirst();
                 if (existing.isPresent()) {
                     clients.add(existing.get());
@@ -406,7 +406,7 @@ public class DevDataSeeder implements CommandLineRunner {
                 }
             }
 
-            boolean walkInEnabled = entitlementFacade.getEffectiveForTenant(tenantId).isEnabled(Feature.WALK_IN_BOOKINGS);
+            boolean walkInEnabled = entitlementFacade.getEffectiveForTenant(tenantId).isEnabled(Feature.WALK_IN);
             Instant now = Instant.now().truncatedTo(ChronoUnit.MINUTES);
             List<UUID> serviceIds = SALON_SERVICES.stream()
                     .map(s -> catalogReadPort.findFirstPartByIpn(s.sku()))

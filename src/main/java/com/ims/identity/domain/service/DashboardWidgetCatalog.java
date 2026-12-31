@@ -195,7 +195,7 @@ public final class DashboardWidgetCatalog {
                 map.put(Feature.PURCHASING, true);
                 map.put(Feature.IMPORT_EXPORT, true);
                 map.put(Feature.APPOINTMENTS, true);
-                map.put(Feature.WALK_IN_BOOKINGS, true);
+                map.put(Feature.WALK_IN, true);
                 map.put(Feature.RETURNS, true);
                 map.put(Feature.TRANSFERS, false);
                 map.put(Feature.BARCODES, false);
@@ -210,7 +210,7 @@ public final class DashboardWidgetCatalog {
                 map.put(Feature.TRANSFERS, true);
                 map.put(Feature.BARCODES, true);
                 map.put(Feature.APPOINTMENTS, false);
-                map.put(Feature.WALK_IN_BOOKINGS, false);
+                map.put(Feature.WALK_IN, false);
             }
         }
         return map;

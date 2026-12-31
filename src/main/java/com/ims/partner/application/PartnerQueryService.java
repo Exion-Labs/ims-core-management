@@ -149,7 +149,7 @@ public class PartnerQueryService implements PartnerReadPort {
                 c.isSupplier(), c.isManufacturer(), c.isCustomer(),
                 c.isInternalCompany(), c.isActive(),
                 c.getDefaultPaymentTerms(), c.getCreditLimit(),
-                c.isCreditHold(), c.getCreditHoldReason()
+                c.isCreditHold(), c.getCreditHoldReason(), c.isWalkIn()
         );
     }
 

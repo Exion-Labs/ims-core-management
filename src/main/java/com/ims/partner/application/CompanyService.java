@@ -78,7 +78,8 @@ public class CompanyService {
             boolean creditHold,
             String creditHoldReason,
             Instant createdAt,
-            Instant updatedAt
+            Instant updatedAt,
+            boolean walkIn
     ) {}
 
     public record ContactView(
@@ -304,6 +305,7 @@ public class CompanyService {
             Boolean manufacturer,
             Boolean customer,
             Boolean active,
+            Boolean walkIn,
             Pageable pageable
     ) {
         Specification<Company> spec = (root, query, cb) -> {
@@ -319,6 +321,7 @@ public class CompanyService {
             if (manufacturer != null) preds.add(cb.equal(root.get("manufacturer"), manufacturer));
             if (customer != null) preds.add(cb.equal(root.get("customer"), customer));
             if (active != null) preds.add(cb.equal(root.get("active"), active));
+            if (walkIn != null) preds.add(cb.equal(root.get("walkIn"), walkIn));
             return cb.and(preds.toArray(new Predicate[0]));
         };
         return companyRepository.findAll(spec, pageable).map(CompanyService::toCompanyView);
@@ -376,7 +379,7 @@ public class CompanyService {
 
     @Transactional
     public CompanyView updateCompany(UUID id, CreateCompanyCommand cmd) {
-        Company c = requireCompany(id);
+        Company c = requireEditableCompany(id);
         CompanySnapshot before = toCompanySnapshot(c);
         BigDecimal prevLimit = c.getCreditLimit();
         boolean prevHold = c.isCreditHold();
@@ -445,7 +448,7 @@ public class CompanyService {
 
     @Transactional
     public CompanyView clearCreditLimit(UUID id) {
-        Company c = requireCompany(id);
+        Company c = requireEditableCompany(id);
         CompanySnapshot before = toCompanySnapshot(c);
         c.setCreditLimit(null);
         Company saved = companyRepository.saveAndFlush(c);
@@ -455,7 +458,7 @@ public class CompanyService {
 
     @Transactional
     public void deleteCompany(UUID id) {
-        Company c = requireCompany(id);
+        Company c = requireEditableCompany(id);
         CompanySnapshot snap = toCompanySnapshot(c);
         companyRepository.delete(c);
         auditRecorder.record(PartnerAuditEntry.deleteCompany(snap));
@@ -471,7 +474,7 @@ public class CompanyService {
 
     @Transactional
     public ContactView createContact(UUID companyId, CreateContactCommand cmd) {
-        Company company = requireCompany(companyId);
+        Company company = requireEditableCompany(companyId);
         if (cmd.name() == null || cmd.name().isBlank()) {
             throw new ValidationException("Contact name is required");
         }
@@ -489,7 +492,7 @@ public class CompanyService {
 
     @Transactional
     public ContactView updateContact(UUID companyId, UUID contactId, CreateContactCommand cmd) {
-        Company company = requireCompany(companyId);
+        Company company = requireEditableCompany(companyId);
         if (cmd.name() == null || cmd.name().isBlank()) {
             throw new ValidationException("Contact name is required");
         }
@@ -511,7 +514,7 @@ public class CompanyService {
 
     @Transactional
     public void deleteContact(UUID companyId, UUID contactId) {
-        Company company = requireCompany(companyId);
+        Company company = requireEditableCompany(companyId);
         Contact c = contactRepository.findById(contactId)
                 .filter(ct -> ct.getCompanyId().equals(companyId))
                 .orElseThrow(() -> new ResourceNotFoundException("Contact not found"));
@@ -530,7 +533,7 @@ public class CompanyService {
 
     @Transactional
     public AddressView createAddress(UUID companyId, CreateAddressCommand cmd) {
-        Company company = requireCompany(companyId);
+        Company company = requireEditableCompany(companyId);
         if (cmd.label() == null || cmd.label().isBlank() || cmd.line1() == null || cmd.line1().isBlank()) {
             throw new ValidationException("Address label and line1 are required");
         }
@@ -552,7 +555,7 @@ public class CompanyService {
 
     @Transactional
     public AddressView updateAddress(UUID companyId, UUID addressId, CreateAddressCommand cmd) {
-        Company company = requireCompany(companyId);
+        Company company = requireEditableCompany(companyId);
         if (cmd.label() == null || cmd.label().isBlank() || cmd.line1() == null || cmd.line1().isBlank()) {
             throw new ValidationException("Address label and line1 are required");
         }
@@ -580,7 +583,7 @@ public class CompanyService {
 
     @Transactional
     public void deleteAddress(UUID companyId, UUID addressId) {
-        Company company = requireCompany(companyId);
+        Company company = requireEditableCompany(companyId);
         Address a = addressRepository.findById(addressId)
                 .filter(ad -> ad.getCompanyId().equals(companyId))
                 .orElseThrow(() -> new ResourceNotFoundException("Address not found"));
@@ -1085,6 +1088,16 @@ public class CompanyService {
     // Helpers
     // =========================================================================
 
+    /** The shared walk-in record holds the orders of unrelated people, so it is not a profile that users maintain. */
+    private Company requireEditableCompany(UUID id) {
+        Company c = requireCompany(id);
+        if (c.isWalkIn()) {
+            throw new BusinessRuleException("WALK_IN_RECORD_PROTECTED",
+                    "'" + c.getName() + "' is a system record for walk-in orders and cannot be changed or deleted.");
+        }
+        return c;
+    }
+
     @Transactional(readOnly = true)
     public Company requireCompany(UUID id) {
         return companyRepository.findById(id)
@@ -1223,7 +1236,8 @@ public class CompanyService {
                 c.isCreditHold(),
                 c.getCreditHoldReason(),
                 c.getCreatedAt(),
-                c.getUpdatedAt()
+                c.getUpdatedAt(),
+                c.isWalkIn()
         );
     }
 }

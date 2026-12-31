@@ -72,14 +72,14 @@ class SalesOrderServiceTest {
 
         UUID holdId = UUID.randomUUID();
         when(partnerReadPort.requireCompanySummary(holdId)).thenReturn(
-                new PartnerReadPort.CompanySummary(holdId, "Held Co", "HC", "USD", false, false, true, false, true, "NET_15", null, true, "Overdue")
+                new PartnerReadPort.CompanySummary(holdId, "Held Co", "HC", "USD", false, false, true, false, true, "NET_15", null, true, "Overdue", false)
         );
         assertThatThrownBy(() -> service.createSalesOrder(
                 new SalesOrderService.CreateSalesOrderCommand(holdId, null, null, null, null, null, null, null, null, null)))
                 .isInstanceOf(BusinessRuleException.class);
 
         UUID custId = UUID.randomUUID();
-        var cust = new PartnerReadPort.CompanySummary(custId, "Acme", "ACME", "USD", false, false, true, false, true, "NET_30", null, false, null);
+        var cust = new PartnerReadPort.CompanySummary(custId, "Acme", "ACME", "USD", false, false, true, false, true, "NET_30", null, false, null, false);
         when(partnerReadPort.requireCompanySummary(custId)).thenReturn(cust);
         when(sequenceService.nextReference("SO")).thenReturn("SO-0001");
         when(currencyConversionPort.getTenantBaseCurrency()).thenReturn("USD");

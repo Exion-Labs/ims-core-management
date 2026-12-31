@@ -1692,6 +1692,11 @@ public class SalesOrderService {
         if (!customer.customer()) {
             throw new BusinessRuleException("Company is not marked as a customer");
         }
+        if (customer.walkIn()) {
+            throw new BusinessRuleException("WALK_IN_RECEIPT",
+                    "A receipt cannot be recorded for walk-in guests, because it could settle the order of another guest. "
+                            + "Record the payment on the order.");
+        }
         String method = cmd.paymentMethod().trim().toUpperCase(Locale.ROOT);
         if (!DIRECT_PAYMENT_METHODS.contains(method)) {
             throw new ValidationException("Receipt paymentMethod must be CASH, CARD, BANK_TRANSFER, CHECK, or OTHER");
@@ -2502,6 +2507,10 @@ public class SalesOrderService {
     @Transactional(readOnly = true)
     public CustomerStatementView getCustomerStatement(UUID customerId) {
         PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(customerId);
+        if (customer.walkIn()) {
+            throw new BusinessRuleException("WALK_IN_STATEMENT",
+                    "A statement is not available for walk-in guests, because it would combine unrelated people.");
+        }
         String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
         String currency = customer.defaultCurrency() != null ? customer.defaultCurrency() : baseCurrency;
         LocalDate asOfDate = businessDates.today();
