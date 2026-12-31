@@ -105,7 +105,7 @@ class TenantSettingsControllerTest {
         );
         when(managementService.listUsers(any(), any())).thenReturn(new PageImpl<>(List.of(userView), PageRequest.of(0, 25), 1));
         when(managementService.inviteUser(any())).thenReturn(
-                new TenantManagementService.InviteUserResult(userView, "tok-inv")
+                new TenantManagementService.InviteUserResult(userView)
         );
         when(managementService.updateUserRoles(eq(userId), any())).thenReturn(userView);
 
@@ -150,6 +150,8 @@ class TenantSettingsControllerTest {
         mockMvc.perform(post("/api/v1/settings/users/invite").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"invite@acme.dev\",\"fullName\":\"Invite\",\"roleIds\":[]}"))
                 .andExpect(status().isCreated());
+        mockMvc.perform(post("/api/v1/settings/users/{id}/resend-invite", userId)).andExpect(status().isNoContent());
+        verify(managementService).resendInvite(userId);
         mockMvc.perform(put("/api/v1/settings/users/{id}/roles", userId).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"roleIds\":[]}"))
                 .andExpect(status().isOk());

@@ -1,7 +1,10 @@
 package com.ims.identity.api;
 
+import com.ims.common.audit.AuditContext;
+import com.ims.common.ratelimit.RequestRateLimiter;
 import com.ims.identity.application.AuthenticationService;
 import com.ims.identity.spi.TenantProvisioningPort;
+import com.ims.shared.exception.RateLimitedException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
@@ -14,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Duration;
 import java.util.Map;
 
 @RestController
@@ -35,17 +39,22 @@ public class AuthController {
     public record TokenRotationDto(@NotBlank String refreshToken) {}
     public record InviteCompletionDto(@NotBlank @Size(max = 128) String inviteToken, @NotBlank @Size(max = 200) String fullName, @NotBlank @Size(min = 8, max = 72) String password) {}
     public record RecoveryInitDto(@NotBlank @Email @Size(max = 255) String email) {}
-    public record RecoveryFinishDto(@NotBlank String resetToken, @NotBlank @Size(min = 8, max = 72) String newPassword) {}
+    public record RecoveryFinishDto(@NotBlank @Size(max = 128) String resetToken, @NotBlank @Size(min = 8, max = 72) String newPassword) {}
 
     private final TenantProvisioningPort tenantProvisioningPort;
     private final AuthenticationService authenticationService;
+    private final RequestRateLimiter rateLimiter;
+
+    private static final RequestRateLimiter.Limit RECOVERY_PER_IP = new RequestRateLimiter.Limit(20, Duration.ofHours(1));
 
     public AuthController(
             TenantProvisioningPort tenantProvisioningPort,
-            AuthenticationService authenticationService
+            AuthenticationService authenticationService,
+            RequestRateLimiter rateLimiter
     ) {
         this.tenantProvisioningPort = tenantProvisioningPort;
         this.authenticationService = authenticationService;
+        this.rateLimiter = rateLimiter;
     }
 
     @PostMapping("/register-tenant")
@@ -82,6 +91,9 @@ public class AuthController {
 
     @PostMapping("/forgot-password")
     public Map<String, String> initRecovery(@Valid @RequestBody RecoveryInitDto body) {
+        if (!rateLimiter.tryAcquire("password-reset-ip:" + AuditContext.capture().ip(), RECOVERY_PER_IP)) {
+            throw new RateLimitedException("Too many password reset requests. Please try again later.");
+        }
         authenticationService.requestPasswordReset(body.email());
         return Map.of("status", "RECOVERY_DISPATCHED");
     }
