@@ -7,6 +7,7 @@ import com.ims.entitlement.spi.FeatureNotEnabledException;
 import com.ims.entitlement.spi.LimitReachedException;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
+import com.ims.shared.exception.CreditLimitExceededException;
 import com.ims.shared.exception.ForbiddenException;
 import com.ims.shared.exception.MaintenanceModeException;
 import com.ims.shared.exception.RateLimitedException;
@@ -57,6 +58,16 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BusinessRuleException.class)
     public ResponseEntity<Map<String, Object>> handleBusinessRule(BusinessRuleException ex) {
         return errorBody(HttpStatus.UNPROCESSABLE_ENTITY, ex.getCode(), ex.getMessage());
+    }
+
+    @ExceptionHandler(CreditLimitExceededException.class)
+    public ResponseEntity<Map<String, Object>> handleCreditLimitExceeded(CreditLimitExceededException ex) {
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(Map.of(
+                "code", ex.getCode(),
+                "message", ex.getMessage(),
+                "details", ex.getDetails(),
+                "timestamp", Instant.now().toString()
+        ));
     }
 
     @ExceptionHandler(ValidationException.class)

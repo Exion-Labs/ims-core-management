@@ -183,7 +183,8 @@ public class PurchaseOrderService {
             List<PurchaseOrderExtraLineView> extraLines,
             List<PurchaseOrderPaymentView> payments,
             Instant createdAt,
-            Instant updatedAt
+            Instant updatedAt,
+            LocalDate lastDeliveryDate
     ) {}
 
     public record AvailableSupplierCreditItem(
@@ -524,7 +525,8 @@ public class PurchaseOrderService {
                 cmd.paymentTerms(),
                 cmd.dueDate(),
                 supplier.defaultPaymentTerms(),
-                businessDates.today()
+                businessDates.today(),
+                null
         );
 
         PurchaseOrder po = new PurchaseOrder();
@@ -537,8 +539,7 @@ public class PurchaseOrderService {
         po.setDiscountType(headerDiscount.type().name());
         po.setDiscountValue(headerDiscount.value());
         po.setPaymentStatus("UNPAID");
-        po.setPaymentTerms(resolvedTerms.terms().name());
-        po.setDueDate(resolvedTerms.dueDate());
+        po.applyTerms(resolvedTerms);
         po.setDestinationLocationId(cmd.destinationLocationId());
         po.setTargetDate(cmd.targetDate());
         po.setNotes(cmd.notes());
@@ -563,10 +564,10 @@ public class PurchaseOrderService {
                 cmd.paymentTerms(),
                 cmd.dueDate(),
                 null,
-                anchor
+                anchor,
+                po.getLastDeliveryDate()
         );
-        po.setPaymentTerms(resolved.terms().name());
-        po.setDueDate(resolved.dueDate());
+        po.applyTerms(resolved);
         PurchaseOrder saved = poRepository.saveAndFlush(po);
         PurchaseOrderView view = toPurchaseOrderView(saved);
         auditRecorder.record(PurchasingAuditEntry.editPo(before, toPoSnapshot(view)));
@@ -821,10 +822,8 @@ public class PurchaseOrderService {
         po.setStatus(PurchaseOrder.Status.PLACED.name());
         if (po.getIssueDate() == null) {
             po.setIssueDate(businessDates.today());
-            if (!PaymentTermsUtils.PaymentTerms.CUSTOM.name().equals(po.getPaymentTerms())) {
-                PaymentTermsUtils.ResolvedTerms resolved = PaymentTermsUtils.resolveTermsAndDueDate(
-                        po.getPaymentTerms(), null, null, po.getIssueDate());
-                po.setDueDate(resolved.dueDate());
+            if (PaymentTermsUtils.PaymentTerms.DUE_ON_RECEIPT.name().equals(po.getPaymentTerms())) {
+                po.setDueDate(po.getIssueDate());
             }
         }
         PurchaseOrder saved = poRepository.saveAndFlush(po);
@@ -1102,8 +1101,9 @@ public class PurchaseOrderService {
         return new ValidationException("unitPrice is required because no supplier price is available (enter 0 if the item is free)");
     }
 
+    /** {@code receivedOn} is the date on which the goods arrived; it defaults to today. */
     @Transactional
-    public ReceiveLineResult receiveLineItems(UUID poId, List<ReceiveLineRequest> requests) {
+    public ReceiveLineResult receiveLineItems(UUID poId, List<ReceiveLineRequest> requests, LocalDate receivedOn) {
         PurchaseOrder po = requirePoForUpdate(poId);
         if (!PurchaseOrder.Status.PLACED.name().equals(po.getStatus())
                 && !PurchaseOrder.Status.IN_PROGRESS.name().equals(po.getStatus())) {
@@ -1112,6 +1112,7 @@ public class PurchaseOrderService {
         if (requests == null || requests.isEmpty()) {
             throw new ValidationException("At least one receive line request is required");
         }
+        LocalDate receivedDate = businessDates.resolveDate(receivedOn, "receivedDate");
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
 
         List<PurchaseOrderLineItem> poLinesBeforeReceive = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
@@ -1185,16 +1186,17 @@ public class PurchaseOrderService {
 
         if (allComplete) {
             po.setStatus(PurchaseOrder.Status.COMPLETE.name());
-            po.setCompleteDate(businessDates.today());
+            po.setCompleteDate(receivedDate);
         } else {
             po.setStatus(PurchaseOrder.Status.IN_PROGRESS.name());
         }
+        po.recordDelivery(receivedDate);
         PurchaseOrder savedPo = poRepository.saveAndFlush(po);
 
         List<PurchaseOrderExtraLine> extras = extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
         BigDecimal extraCosts = extras.stream().map(PurchaseOrderExtraLine::charge).reduce(Money.ZERO, BigDecimal::add);
         extraLineRepository.saveAllAndFlush(extras);
-        ledger.goodsReceived(ledgerOrder(po), businessDates.today(), stockValue, extraCosts);
+        ledger.goodsReceived(ledgerOrder(po), receivedDate, stockValue, extraCosts);
 
         auditRecorder.record(PurchasingAuditEntry.poAction(
                 AuditAction.RECEIVE, before, toPoSnapshot(toPurchaseOrderView(savedPo)), null, null,
@@ -1551,7 +1553,7 @@ public class PurchaseOrderService {
                 escapeHtml(po.currency()),
                 po.issueDate() != null ? po.issueDate().toString() : "Draft",
                 escapeHtml(po.paymentTerms()),
-                po.dueDate() != null ? po.dueDate().toString() : "—"
+                escapeHtml(PaymentTermsUtils.describeDueDate(po.paymentTerms(), po.dueDate()))
         );
         List<HtmlDocumentBuilder.TableColumn> columns = List.of(
                 new HtmlDocumentBuilder.TableColumn("Vendor SKU", false),
@@ -1908,7 +1910,8 @@ public class PurchaseOrderService {
                 extraViews,
                 paymentViews,
                 po.getCreatedAt(),
-                po.getUpdatedAt()
+                po.getUpdatedAt(),
+                po.getLastDeliveryDate()
         );
     }
 

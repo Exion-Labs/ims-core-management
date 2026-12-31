@@ -34,6 +34,11 @@ public final class PaymentTermsUtils {
         public int days() {
             return days;
         }
+
+        /** The order is due a number of days after delivery. */
+        public boolean hasCreditDays() {
+            return days > 0;
+        }
     }
 
     public enum AgingBucket {
@@ -43,7 +48,8 @@ public final class PaymentTermsUtils {
         DAYS_61_PLUS
     }
 
-    public record ResolvedTerms(PaymentTerms terms, LocalDate dueDate) {}
+    /** {@code dueFromDelivery} means that each delivery sets the due date again; until the first one it is null. */
+    public record ResolvedTerms(PaymentTerms terms, LocalDate dueDate, boolean dueFromDelivery) {}
 
     public static PaymentTerms normalizeCompanyDefaultTerms(String raw) {
         if (raw == null || raw.isBlank()) {
@@ -73,16 +79,17 @@ public final class PaymentTermsUtils {
         }
     }
 
+    /** Credit days count from the latest delivery. A due date that is given explicitly stays fixed. */
     public static ResolvedTerms resolveTermsAndDueDate(
             String requestedTerms,
             LocalDate requestedDueDate,
             String partnerDefaultTerms,
-            LocalDate anchorDate
+            LocalDate orderDate,
+            LocalDate lastDeliveryDate
     ) {
-        LocalDate baseDate = anchorDate != null ? anchorDate : LocalDate.now();
 
         if ((requestedTerms == null || requestedTerms.isBlank()) && requestedDueDate != null) {
-            return new ResolvedTerms(PaymentTerms.CUSTOM, requestedDueDate);
+            return new ResolvedTerms(PaymentTerms.CUSTOM, requestedDueDate, false);
         }
 
         PaymentTerms fallback = normalizeCompanyDefaultTerms(partnerDefaultTerms);
@@ -92,13 +99,29 @@ public final class PaymentTermsUtils {
             if (requestedDueDate == null) {
                 throw new ValidationException("dueDate is required when paymentTerms is CUSTOM");
             }
-            return new ResolvedTerms(PaymentTerms.CUSTOM, requestedDueDate);
+            return new ResolvedTerms(PaymentTerms.CUSTOM, requestedDueDate, false);
         }
+        if (requestedDueDate != null) {
+            return new ResolvedTerms(terms, requestedDueDate, false);
+        }
+        return terms.hasCreditDays()
+                ? new ResolvedTerms(terms, dueAfterDelivery(terms.name(), lastDeliveryDate), true)
+                : new ResolvedTerms(terms, orderDate, false);
+    }
 
-        LocalDate dueDate = requestedDueDate != null
-                ? requestedDueDate
-                : baseDate.plusDays(terms.days());
-        return new ResolvedTerms(terms, dueDate);
+    public static LocalDate dueAfterDelivery(String terms, LocalDate lastDeliveryDate) {
+        return lastDeliveryDate != null
+                ? lastDeliveryDate.plusDays(PaymentTerms.valueOf(terms).days())
+                : null;
+    }
+
+    /** The due date for a printed document, or the credit period while nothing has been delivered. */
+    public static String describeDueDate(String terms, LocalDate dueDate) {
+        if (dueDate != null) {
+            return dueDate.toString();
+        }
+        PaymentTerms parsed = parseTermsOrDefault(terms, null);
+        return parsed.hasCreditDays() ? parsed.days() + " days after delivery" : "—";
     }
 
     public static String computePaymentStatus(

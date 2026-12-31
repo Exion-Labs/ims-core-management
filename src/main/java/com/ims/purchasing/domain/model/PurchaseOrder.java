@@ -1,6 +1,7 @@
 package com.ims.purchasing.domain.model;
 
 import com.ims.common.VersionedTenantEntity;
+import com.ims.shared.PaymentTermsUtils;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -70,6 +71,14 @@ public class PurchaseOrder extends VersionedTenantEntity {
 
     @Column(name = "due_date")
     private LocalDate dueDate;
+
+    /** Date of the latest shipment, service delivery or receipt. */
+    @Column(name = "last_delivery_date")
+    private LocalDate lastDeliveryDate;
+
+    /** The due date is set from the latest delivery. False when the date was entered or the order has no credit days. */
+    @Column(name = "due_from_delivery", nullable = false)
+    private boolean dueFromDelivery;
 
     @Column(name = "notes", columnDefinition = "text")
     private String notes;
@@ -192,6 +201,30 @@ public class PurchaseOrder extends VersionedTenantEntity {
 
     public void setDueDate(LocalDate dueDate) {
         this.dueDate = dueDate;
+    }
+
+    public void applyTerms(PaymentTermsUtils.ResolvedTerms resolved) {
+        paymentTerms = resolved.terms().name();
+        dueDate = resolved.dueDate();
+        dueFromDelivery = resolved.dueFromDelivery();
+    }
+
+    /** A delivery entered late does not move the date back. */
+    public void recordDelivery(LocalDate deliveredOn) {
+        if (lastDeliveryDate == null || deliveredOn.isAfter(lastDeliveryDate)) {
+            resetLastDelivery(deliveredOn);
+        }
+    }
+
+    private void resetLastDelivery(LocalDate deliveredOn) {
+        lastDeliveryDate = deliveredOn;
+        if (dueFromDelivery) {
+            dueDate = PaymentTermsUtils.dueAfterDelivery(paymentTerms, deliveredOn);
+        }
+    }
+
+    public LocalDate getLastDeliveryDate() {
+        return lastDeliveryDate;
     }
 
     public String getNotes() {

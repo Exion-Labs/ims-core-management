@@ -70,18 +70,18 @@ class OrderPaymentsAndCreditsIntegrationTest {
     }
 
     @Test
-    void creditTermsCreditLimitSoftWarningAndCreditHoldHardBlock() throws Exception {
+    void creditTermsCreditLimitAndCreditHold() throws Exception {
         UUID bin = createLocation("Main-Bin");
         UUID partId = createPart("CRD-001", "Controller Board", true, true);
         UUID stockId = createStock(partId, bin, 20);
 
         UUID customerId = createCompany("Apex Credit Co", true, false, "NET_30", new BigDecimal("1000"), false, null);
 
-        // Create $1,500 SO: succeeds even though > $1,000 credit limit (soft warning)
+        // A draft may exceed the $1,000 credit limit; its credit days have not started
         JsonNode so = createSalesOrder(customerId, null, null);
         UUID soId = UUID.fromString(so.get("id").asText());
         assertThat(so.get("paymentTerms").asText()).isEqualTo("NET_30");
-        assertThat(so.get("dueDate").asText()).isEqualTo(LocalDate.now().plusDays(30).toString());
+        assertThat(so.get("dueDate").isNull()).isTrue();
 
         JsonNode line = addSalesOrderLine(soId, partId, 15, 100);
         UUID lineId = UUID.fromString(line.get("id").asText());
@@ -108,8 +108,19 @@ class OrderPaymentsAndCreditsIntegrationTest {
                         .content("{}"))
                 .andExpect(status().isUnprocessableEntity());
 
-        // Lift creditHold -> shipment succeeds while UNPAID
+        // Lift creditHold -> the credit limit still applies until the credit is approved
         updateCompanyCredit(customerId, "Apex Credit Co", "NET_30", new BigDecimal("1000"), false, null);
+        mockMvc.perform(post("/api/v1/sales-orders/{id}/shipments/{shpId}/complete", soId, shipmentId)
+                        .headers(authHeaders())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("CREDIT_LIMIT_EXCEEDED"));
+        mockMvc.perform(post("/api/v1/sales-orders/{id}/credit-approval", soId)
+                        .headers(authHeaders())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("reason", "Approved by the owner"))))
+                .andExpect(status().isOk());
         mockMvc.perform(post("/api/v1/sales-orders/{id}/shipments/{shpId}/complete", soId, shipmentId)
                         .headers(authHeaders())
                         .contentType(MediaType.APPLICATION_JSON)

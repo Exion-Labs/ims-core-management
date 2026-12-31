@@ -35,6 +35,11 @@ stateDiagram-v2
 - Stock is reserved via `SalesOrderAllocation` (incrementing `PartStockSummary.allocatedToSales`) and grouped into `SalesOrderShipment`s.
 - **Dispatch & Partial Lot Split**: Shipping a `SalesOrderShipment` deducts stock (auto-splitting a batch `StockItem` if only part of the lot is allocated), assigns `customerId` on shipped serialized/split items, releases `allocatedToSales`, and generates Packing List PDFs.
 
+- **Credit Days**: `NET_15`, `NET_30`, and `NET_60` count from the latest shipment or service delivery (`lastDeliveryDate`). The due date is empty until then. Undoing a service delivery restores the previous date. A due date that is sent together with `NET` terms stays fixed. Orders created before migration `V41` keep their due dates until their terms are edited.
+- **Credit Limit**: The amount used is the unpaid balance of all issued orders, including the current order, less the available customer credit. It is compared with `Company.creditLimit` in the currency of the customer. Drafts are excluded, a customer without a limit is not checked, and a limit of zero permits no credit.
+- The check runs when an order is issued, when the total of an issued order increases, when a shipment is completed, and when services are delivered. Appointment checkout runs it once, after recording the payments. The customer record is locked during the check.
+- Above the limit, the API returns status 422 with the code `CREDIT_LIMIT_EXCEEDED` and the amounts in `details`. A user with `ORDER:CREDIT_APPROVE` can call `POST /api/v1/sales-orders/{id}/credit-approval` with a reason. The approval covers that order up to the approved amount and is recorded in the audit log. Credit Hold cannot be approved in this way.
+
 ### 2.2 Return Orders (`ReturnOrder` — RMA)
 - Gated by `Feature.RETURNS` (requires `Feature.SALES`).
 - Linked to a `customer` (and optionally original `SalesOrder`).

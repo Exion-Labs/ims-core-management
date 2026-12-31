@@ -65,7 +65,10 @@ public class AppointmentCheckoutService {
             UUID moneyAccountId
     ) {}
 
-    /** {@code customerId} and {@code saveAsClient} apply only to a walk-in appointment. */
+    /**
+     * {@code customerId} and {@code saveAsClient} apply only to a walk-in appointment. {@code creditApprovalReason}
+     * lets a user with the approval permission put the unpaid balance above the client's credit limit.
+     */
     public record CheckoutCommand(
             UUID customerId,
             boolean saveAsClient,
@@ -73,7 +76,8 @@ public class AppointmentCheckoutService {
             @Size(max = 50) List<@NotNull @Valid CheckoutLine> goods,
             @Size(max = 16) String discountType,
             @PositiveOrZero @Digits(integer = 13, fraction = 6) BigDecimal discountValue,
-            @Size(max = 10) List<@NotNull @Valid CheckoutPayment> payments
+            @Size(max = 10) List<@NotNull @Valid CheckoutPayment> payments,
+            @Size(max = 500) String creditApprovalReason
     ) {
         public CheckoutCommand {
             services = services != null ? services : List.of();
@@ -125,15 +129,17 @@ public class AppointmentCheckoutService {
         BillingCustomer customer = resolveCustomer(apt, cmd);
         if (customer.walkIn()) {
             requireDirectPayments(cmd.payments());
+        } else {
+            salesOrderService.lockCustomerCredit(customer.id());
         }
 
         UUID orderId = createOrder(apt, customer, cmd);
-        salesOrderService.issueSalesOrder(orderId);
+        salesOrderService.issueSalesOrder(orderId, SalesOrderService.CreditLimitCheck.BY_CALLER);
         if (!cmd.goods().isEmpty()) {
             shipGoods(orderId, parts);
         }
         if (!cmd.services().isEmpty()) {
-            salesOrderService.deliverServices(orderId);
+            salesOrderService.deliverServices(orderId, SalesOrderService.CreditLimitCheck.BY_CALLER);
         }
         for (CheckoutPayment payment : cmd.payments()) {
             salesOrderService.recordPayment(orderId, new SalesOrderService.RecordSalesOrderPaymentCommand(
@@ -147,6 +153,8 @@ public class AppointmentCheckoutService {
                     "A walk-in guest must pay in full. The remaining balance is " + order.currency() + " "
                             + order.balanceDue().toPlainString() + ".");
         }
+        salesOrderService.checkCreditLimit(orderId, cmd.creditApprovalReason());
+        order = salesOrderService.getSalesOrder(orderId);
         return new CheckoutResult(
                 appointmentService.completeCheckout(apt, orderId, order.reference(), customer.walkIn() ? null : customer.id()),
                 order
@@ -266,7 +274,7 @@ public class AppointmentCheckoutService {
 
         UUID shipmentId = salesOrderService.createShipment(orderId, null).id();
         linesByPart.forEach((partId, lines) -> allocateFifo(orderId, shipmentId, parts.get(partId), lines));
-        salesOrderService.completeShipment(orderId, shipmentId, null);
+        salesOrderService.completeShipment(orderId, shipmentId, null, SalesOrderService.CreditLimitCheck.BY_CALLER);
     }
 
     private void allocateFifo(

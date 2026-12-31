@@ -126,6 +126,15 @@ public class SalesOrderController {
         return salesOrderService.issueSalesOrder(id);
     }
 
+    @PostMapping("/{id}/credit-approval")
+    @PreAuthorize("hasAuthority('ORDER:CREDIT_APPROVE')")
+    public SalesOrderService.SalesOrderView approveCredit(
+            @PathVariable UUID id,
+            @Valid @RequestBody SalesOrderService.ApproveCreditCommand cmd
+    ) {
+        return salesOrderService.approveCredit(id, cmd);
+    }
+
     @PostMapping("/{id}/shipments")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('ORDER:UPDATE')")
