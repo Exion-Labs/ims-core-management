@@ -194,6 +194,7 @@ public class TenantQueryService implements TenantReadPort {
                 t.getStatus(),
                 t.getBaseCurrency(),
                 t.getTimezone(),
+                t.getBusinessVertical(),
                 t.getCreatedAt()
         );
     }

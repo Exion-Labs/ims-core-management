@@ -6,6 +6,7 @@ import com.ims.common.idempotency.IdempotencyExempt;
 import com.ims.common.outbox.OutboxEvent;
 import com.ims.config.security.JwtTokenService;
 import com.ims.entitlement.spi.EntitlementAdminPort;
+import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.identity.spi.TenantProvisioningPort;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
@@ -47,8 +48,22 @@ public class PlatformController {
             @NotBlank @Size(min = 8, max = 72) String adminPassword,
             @Size(min = 3, max = 3) String baseCurrency,
             @Size(max = 64) String timezone,
-            @Size(max = 32) String planCode
-    ) {}
+            @Size(max = 32) String planCode,
+            @Size(max = 32) String businessVertical
+    ) {
+        public CreateTenantPayload(
+                String tenantName,
+                String tenantSlug,
+                String adminEmail,
+                String adminFullName,
+                String adminPassword,
+                String baseCurrency,
+                String timezone,
+                String planCode
+        ) {
+            this(tenantName, tenantSlug, adminEmail, adminFullName, adminPassword, baseCurrency, timezone, planCode, null);
+        }
+    }
 
     private final PlatformService platformService;
     private final PlatformAuditQueryService platformAuditQueryService;
@@ -91,7 +106,8 @@ public class PlatformController {
                         payload.adminPassword(),
                         payload.baseCurrency(),
                         payload.timezone(),
-                        payload.planCode() != null && !payload.planCode().isBlank() ? payload.planCode() : "TRIAL"
+                        payload.planCode() != null && !payload.planCode().isBlank() ? payload.planCode() : "PRO",
+                        payload.businessVertical() != null && !payload.businessVertical().isBlank() ? payload.businessVertical() : "TRADE_SPAREPARTS"
                 )
         );
     }
@@ -112,6 +128,11 @@ public class PlatformController {
             @RequestBody PlanChangePayload payload
     ) {
         return platformService.changeTenantPlan(principal(auth), tenantId, payload.planCode());
+    }
+
+    @GetMapping("/tenants/{tenantId}/features")
+    public List<EntitlementFacade.EffectiveFeature> listTenantFeatures(@PathVariable UUID tenantId) {
+        return platformService.listTenantFeatures(tenantId);
     }
 
     @PutMapping("/tenants/{tenantId}/features/{featureKey}")

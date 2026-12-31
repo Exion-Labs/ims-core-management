@@ -134,6 +134,7 @@ public class PartController {
             @RequestParam(required = false) String paramMax,
             @RequestParam(required = false) String paramValueText,
             @RequestParam(required = false) Boolean lowStock,
+            @RequestParam(required = false) String itemType,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "25") int size,
             @RequestParam(required = false) String sort
@@ -141,7 +142,7 @@ public class PartController {
         PartService.PartSearchFilter filter = new PartService.PartSearchFilter(
                 q, categoryId, includeSubcategories, active, assembly, component,
                 trackable, purchaseable, salable, virtual, variantOfId, revisionOfId,
-                paramTemplateId, paramMin, paramMax, paramValueText, lowStock
+                paramTemplateId, paramMin, paramMax, paramValueText, lowStock, itemType
         );
         return partService.searchParts(
                 filter,

@@ -96,6 +96,23 @@ public class CatalogQueryService implements CatalogReadPort {
         });
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, ServiceBookingInfo> getServiceBookingInfos(Collection<UUID> partIds) {
+        Map<UUID, ServiceBookingInfo> result = new HashMap<>();
+        for (Part p : partRepository.findAllById(partIds)) {
+            BigDecimal price = readMetaDecimal(p.getMetadata(), "sellingPrice");
+            result.put(p.getId(), new ServiceBookingInfo(
+                    p.getId(), p.getName(), p.isService(), p.isActive(), p.isSalable(),
+                    p.getServiceDurationMins(), p.getServiceBufferMins(),
+                    price != null && price.signum() >= 0 ? price : null,
+                    p.getMetadata() != null && p.getMetadata().get("currency") instanceof String c && !c.isBlank()
+                            ? c.trim() : null
+            ));
+        }
+        return result;
+    }
+
     private static BigDecimal readMetaDecimal(Map<String, Object> meta, String key) {
         if (meta == null) return null;
         Object raw = meta.get(key);

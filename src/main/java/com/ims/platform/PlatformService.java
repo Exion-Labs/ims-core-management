@@ -8,6 +8,7 @@ import com.ims.common.audit.AuditSource;
 import com.ims.common.audit.IdentityAuditEntry;
 import com.ims.common.audit.snapshot.IdentitySnapshots.SupportSessionSnapshot;
 import com.ims.entitlement.spi.EntitlementAdminPort;
+import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.common.outbox.OutboxEvent;
 import com.ims.common.outbox.OutboxEventRepository;
 import com.ims.config.security.JwtTokenService;
@@ -46,11 +47,26 @@ public class PlatformService implements ApplicationRunner {
             String slug,
             String status,
             String baseCurrency,
+            String businessVertical,
             String planCode,
             String planName,
             long userCount,
             Instant createdAt
-    ) {}
+    ) {
+        public TenantSummaryView(
+                UUID id,
+                String name,
+                String slug,
+                String status,
+                String baseCurrency,
+                String planCode,
+                String planName,
+                long userCount,
+                Instant createdAt
+        ) {
+            this(id, name, slug, status, baseCurrency, "TRADE_SPAREPARTS", planCode, planName, userCount, createdAt);
+        }
+    }
 
     public record PlanFeatureView(String featureKey, boolean enabled, Long limitValue) {}
     public record PlanView(UUID id, String code, String name, String description, List<PlanFeatureView> features) {}
@@ -71,6 +87,7 @@ public class PlatformService implements ApplicationRunner {
     private final PlatformAuditRecorder platformAuditRecorder;
     private final TenantReadPort tenantReadPort;
     private final EntitlementAdminPort entitlementAdminPort;
+    private final EntitlementFacade entitlementFacade;
     private final OutboxEventRepository outboxEventRepository;
     private final AuditRecorder auditRecorder;
     private final CatalogReadPort catalogReadPort;
@@ -89,6 +106,7 @@ public class PlatformService implements ApplicationRunner {
             PlatformAuditRecorder platformAuditRecorder,
             TenantReadPort tenantReadPort,
             EntitlementAdminPort entitlementAdminPort,
+            EntitlementFacade entitlementFacade,
             OutboxEventRepository outboxEventRepository,
             AuditRecorder auditRecorder,
             CatalogReadPort catalogReadPort,
@@ -106,6 +124,7 @@ public class PlatformService implements ApplicationRunner {
         this.platformAuditRecorder = platformAuditRecorder;
         this.tenantReadPort = tenantReadPort;
         this.entitlementAdminPort = entitlementAdminPort;
+        this.entitlementFacade = entitlementFacade;
         this.outboxEventRepository = outboxEventRepository;
         this.auditRecorder = auditRecorder;
         this.catalogReadPort = catalogReadPort;
@@ -167,7 +186,8 @@ public class PlatformService implements ApplicationRunner {
         List<UUID> ids = page.getContent().stream().map(TenantReadPort.TenantSummary::id).toList();
         if (ids.isEmpty()) {
             return page.map(t -> new TenantSummaryView(
-                    t.id(), t.name(), t.slug(), t.status(), t.baseCurrency(), "NONE", "None", 0L, t.createdAt()
+                    t.id(), t.name(), t.slug(), t.status(), t.baseCurrency(),
+                    t.businessVertical(), "NONE", "None", 0L, t.createdAt()
             ));
         }
         Map<UUID, EntitlementAdminPort.TenantPlanSummary> plans = entitlementAdminPort.getTenantPlanSummaries(ids);
@@ -195,6 +215,7 @@ public class PlatformService implements ApplicationRunner {
                 t.slug(),
                 t.status(),
                 t.baseCurrency(),
+                t.businessVertical(),
                 plan != null ? plan.planCode() : "NONE",
                 plan != null ? plan.planName() : "None",
                 userCount,
@@ -228,6 +249,13 @@ public class PlatformService implements ApplicationRunner {
         entitlementAdminPort.changeTenantPlan(tenantId, planCode);
         platformAuditRecorder.record(PlatformAuditEntry.tenantPlanChanged(actor, tenantId, existing.slug(), planCode.trim().toUpperCase()));
         return getTenantSummary(tenantId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<EntitlementFacade.EffectiveFeature> listTenantFeatures(UUID tenantId) {
+        tenantReadPort.findById(tenantId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Tenant not found"));
+        return List.copyOf(entitlementFacade.getEffectiveForTenant(tenantId).features().values());
     }
 
     @Transactional

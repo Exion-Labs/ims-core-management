@@ -47,12 +47,16 @@ public class UserAccount {
     private String status = Status.ACTIVE.name();
 
     @JsonIgnore
-    @Column(name = "invite_token", length = 128)
-    private String inviteToken;
+    @Column(name = "invite_token_hash", length = 128)
+    private String inviteTokenHash;
 
     @JsonIgnore
-    @Column(name = "reset_token", length = 128)
-    private String resetToken;
+    @Column(name = "invite_expires_at")
+    private Instant inviteExpiresAt;
+
+    @JsonIgnore
+    @Column(name = "reset_token_hash", length = 128)
+    private String resetTokenHash;
 
     @JsonIgnore
     @Column(name = "reset_expires_at")
@@ -115,20 +119,28 @@ public class UserAccount {
         this.status = status;
     }
 
-    public String getInviteToken() {
-        return inviteToken;
+    public String getInviteTokenHash() {
+        return inviteTokenHash;
     }
 
-    public void setInviteToken(String inviteToken) {
-        this.inviteToken = inviteToken;
+    public void setInviteTokenHash(String inviteTokenHash) {
+        this.inviteTokenHash = inviteTokenHash;
     }
 
-    public String getResetToken() {
-        return resetToken;
+    public Instant getInviteExpiresAt() {
+        return inviteExpiresAt;
     }
 
-    public void setResetToken(String resetToken) {
-        this.resetToken = resetToken;
+    public void setInviteExpiresAt(Instant inviteExpiresAt) {
+        this.inviteExpiresAt = inviteExpiresAt;
+    }
+
+    public String getResetTokenHash() {
+        return resetTokenHash;
+    }
+
+    public void setResetTokenHash(String resetTokenHash) {
+        this.resetTokenHash = resetTokenHash;
     }
 
     public Instant getResetExpiresAt() {

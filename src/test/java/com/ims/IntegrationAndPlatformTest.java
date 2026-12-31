@@ -66,13 +66,11 @@ class IntegrationAndPlatformTest {
                 "UTC",
                 "ENTERPRISE"
         ), true);
-        entitlementAdminPort.setFeatureOverride(
-                tenant.tenantId(),
-                "MANUFACTURING",
-                true,
-                null,
-                "Integration test BOM pricing rollup"
-        );
+        // Plans no longer include MANUFACTURING, which also leaves the dependent PRICING_ROLLUP disabled.
+        for (String feature : List.of("MANUFACTURING", "PRICING_ROLLUP")) {
+            entitlementAdminPort.setFeatureOverride(
+                    tenant.tenantId(), feature, true, null, "Integration test BOM pricing rollup");
+        }
     }
 
     @Test

@@ -5,6 +5,7 @@ import com.ims.common.audit.AuditRecorder;
 import com.ims.common.outbox.OutboxEventRepository;
 import com.ims.config.security.JwtTokenService;
 import com.ims.entitlement.spi.EntitlementAdminPort;
+import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.identity.spi.TenantProvisioningPort;
 import com.ims.identity.spi.TenantReadPort;
 import com.ims.stock.spi.StockReadPort;
@@ -41,6 +42,7 @@ class PlatformServiceTest {
     @Mock private PlatformAuditRecorder platformAuditRecorder;
     @Mock private TenantReadPort tenantReadPort;
     @Mock private EntitlementAdminPort entitlementAdminPort;
+    @Mock private EntitlementFacade entitlementFacade;
     @Mock private OutboxEventRepository outboxEventRepository;
     @Mock private AuditRecorder auditRecorder;
     @Mock private CatalogReadPort catalogReadPort;
@@ -61,6 +63,7 @@ class PlatformServiceTest {
                 platformAuditRecorder,
                 tenantReadPort,
                 entitlementAdminPort,
+                entitlementFacade,
                 outboxEventRepository,
                 auditRecorder,
                 catalogReadPort,
@@ -136,6 +139,7 @@ class PlatformServiceTest {
                 platformAuditRecorder,
                 tenantReadPort,
                 entitlementAdminPort,
+                entitlementFacade,
                 outboxEventRepository,
                 auditRecorder,
                 catalogReadPort,

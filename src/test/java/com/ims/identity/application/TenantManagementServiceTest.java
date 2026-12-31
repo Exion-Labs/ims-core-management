@@ -3,6 +3,8 @@ package com.ims.identity.application;
 import com.ims.collaboration.spi.TabularExportPort;
 import com.ims.common.audit.AuditEventRepository;
 import com.ims.common.audit.AuditRecorder;
+import com.ims.common.email.EmailQueue;
+import com.ims.common.ratelimit.RequestRateLimiter;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.config.security.TenantUserPrincipal;
 import com.ims.config.tenant.TenantContext;
@@ -60,17 +62,21 @@ class TenantManagementServiceTest {
     @Mock private TenantSettingRepository tenantSettingRepository;
     @Mock private ReferenceSequenceService referenceSequenceService;
     @Mock private EntitlementFacade entitlementFacade;
+    @Mock private DashboardService dashboardService;
     @Mock private AuditRecorder auditRecorder;
     @Mock private AuditEventRepository auditEventRepository;
     @Mock private TabularExportPort tabularExportPort;
     @Mock private PasswordEncoder passwordEncoder;
+    @Mock private EmailQueue emailQueue;
+    @Mock private RequestRateLimiter rateLimiter;
 
     @Test
     void getMeAndUpdateOrganizationReturnTenantSummaryAndRecordAudit() {
         TenantManagementService service = new TenantManagementService(
                 tenantRepository, userAccountRepository, roleRepository, userRoleAssignmentRepository,
                 apiTokenRepository, tenantSettingRepository, referenceSequenceService, entitlementFacade,
-                auditRecorder, auditEventRepository, tabularExportPort, passwordEncoder, List.of()
+                dashboardService, auditRecorder, auditEventRepository, tabularExportPort, passwordEncoder, List.of(),
+                emailQueue, rateLimiter
         );
 
         UUID tenantId = UUID.randomUUID();
@@ -128,7 +134,8 @@ class TenantManagementServiceTest {
         TenantManagementService service = new TenantManagementService(
                 tenantRepository, userAccountRepository, roleRepository, userRoleAssignmentRepository,
                 apiTokenRepository, tenantSettingRepository, referenceSequenceService, entitlementFacade,
-                auditRecorder, auditEventRepository, tabularExportPort, passwordEncoder, List.of()
+                dashboardService, auditRecorder, auditEventRepository, tabularExportPort, passwordEncoder, List.of(),
+                emailQueue, rateLimiter
         );
 
         UUID tenantId = UUID.randomUUID();

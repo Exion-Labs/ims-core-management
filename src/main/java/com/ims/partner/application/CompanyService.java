@@ -12,6 +12,7 @@ import com.ims.common.audit.snapshot.PartnerSnapshots.SupplierPriceBreakSnapshot
 import com.ims.partner.domain.model.*;
 import com.ims.partner.infrastructure.persistence.*;
 import com.ims.partner.spi.SupplierPartUsagePort;
+import com.ims.shared.Money;
 import com.ims.shared.PaymentTermsUtils;
 import com.ims.shared.exception.*;
 
@@ -363,7 +364,7 @@ public class CompanyService {
             if (cmd.creditLimit().compareTo(BigDecimal.ZERO) < 0) {
                 throw new ValidationException("creditLimit must be >= 0");
             }
-            c.setCreditLimit(cmd.creditLimit().setScale(4, RoundingMode.HALF_UP));
+            c.setCreditLimit(Money.round(cmd.creditLimit()));
         }
         c.setCreditHold(Boolean.TRUE.equals(cmd.creditHold()));
         c.setCreditHoldReason(cmd.creditHoldReason() != null && !cmd.creditHoldReason().isBlank() ? cmd.creditHoldReason().trim() : null);
@@ -411,7 +412,7 @@ public class CompanyService {
             if (cmd.creditLimit().compareTo(BigDecimal.ZERO) < 0) {
                 throw new ValidationException("creditLimit must be >= 0");
             }
-            c.setCreditLimit(cmd.creditLimit().setScale(4, RoundingMode.HALF_UP));
+            c.setCreditLimit(Money.round(cmd.creditLimit()));
         }
         if (cmd.creditHold() != null) {
             c.setCreditHold(cmd.creditHold());
@@ -785,6 +786,9 @@ public class CompanyService {
             throw new ValidationException("partId, supplierId, and sku are required");
         }
         CatalogReadPort.PartSummary part = catalogReadPort.requirePartSummary(cmd.partId());
+        if (part.isService()) {
+            throw new BusinessRuleException("SERVICE_NOT_PURCHASEABLE: '" + part.ipn() + "' is a service and cannot have suppliers");
+        }
         Company supplier = requireCompany(cmd.supplierId());
         if (!supplier.isSupplier()) {
             throw new BusinessRuleException("COMPANY_NOT_A_SUPPLIER: Company '" + supplier.getName() + "' does not have the supplier role flag enabled"

@@ -3,6 +3,7 @@ package com.ims.catalog.application;
 import com.ims.catalog.domain.model.*;
 import com.ims.catalog.domain.service.PartParameterValidator;
 import com.ims.catalog.infrastructure.persistence.*;
+import com.ims.catalog.spi.PartPurchaseUsagePort;
 import com.ims.shared.exception.*;
 
 import com.ims.collaboration.spi.ImportModels;
@@ -19,10 +20,13 @@ import com.ims.common.events.PartCreatedEvent;
 import com.ims.common.events.PartThresholdUpdatedEvent;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.config.tenant.TenantContext;
+import com.ims.stock.spi.StockReadPort;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PositiveOrZero;
@@ -131,7 +135,10 @@ public class PartService {
             Map<String, Object> metadata,
             List<PartParameterView> parameters,
             Instant createdAt,
-            Instant updatedAt
+            Instant updatedAt,
+            String itemType,
+            Integer serviceDurationMins,
+            int serviceBufferMins
     ) {}
 
     public record InitialParameterInput(
@@ -160,8 +167,23 @@ public class PartService {
             Boolean salable,
             Boolean virtual,
             Map<String, Object> metadata,
-            List<InitialParameterInput> parameters
-    ) {}
+            List<InitialParameterInput> parameters,
+            String itemType,
+            @Min(5) @Max(1440) Integer serviceDurationMins,
+            @Min(0) @Max(240) Integer serviceBufferMins
+    ) {
+        public CreatePartCommand(
+                String ipn, String name, String description, UUID categoryId, String revision,
+                UUID revisionOfId, UUID variantOfId, String unit, BigDecimal minimumStock,
+                Boolean active, Boolean locked, Boolean assembly, Boolean component, Boolean trackable,
+                Boolean purchaseable, Boolean salable, Boolean virtual,
+                Map<String, Object> metadata, List<InitialParameterInput> parameters
+        ) {
+            this(ipn, name, description, categoryId, revision, revisionOfId, variantOfId, unit, minimumStock,
+                    active, locked, assembly, component, trackable, purchaseable, salable, virtual,
+                    metadata, parameters, null, null, null);
+        }
+    }
 
     public record UpdatePartCommand(
             @Size(max = 100) String ipn,
@@ -183,8 +205,22 @@ public class PartService {
             Boolean purchaseable,
             Boolean salable,
             Boolean virtual,
-            Map<String, Object> metadata
-    ) {}
+            Map<String, Object> metadata,
+            String itemType,
+            @Min(5) @Max(1440) Integer serviceDurationMins,
+            @Min(0) @Max(240) Integer serviceBufferMins
+    ) {
+        public UpdatePartCommand(
+                String ipn, String name, String description, UUID categoryId, String revision,
+                UUID revisionOfId, UUID variantOfId, String unit, BigDecimal minimumStock,
+                Boolean active, Boolean locked, Boolean assembly, Boolean component, Boolean trackable,
+                Boolean purchaseable, Boolean salable, Boolean virtual, Map<String, Object> metadata
+        ) {
+            this(ipn, name, description, categoryId, revision, revisionOfId, variantOfId, unit, minimumStock,
+                    active, locked, assembly, component, trackable, purchaseable, salable, virtual,
+                    metadata, null, null, null);
+        }
+    }
 
     public record CreateParameterTemplateCommand(
             @NotBlank(message = "name is required") @Size(max = 150) String name,
@@ -222,7 +258,8 @@ public class PartService {
             String paramMin,
             String paramMax,
             String paramValueText,
-            Boolean lowStock
+            Boolean lowStock,
+            String itemType
     ) {
         public PartSearchFilter(
                 String q,
@@ -243,7 +280,7 @@ public class PartService {
                 String paramValueText
         ) {
             this(q, categoryId, includeSubcategories, active, assembly, component, trackable, purchaseable, salable, virtual,
-                    variantOfId, revisionOfId, paramTemplateId, paramMin, paramMax, paramValueText, null);
+                    variantOfId, revisionOfId, paramTemplateId, paramMin, paramMax, paramValueText, null, null);
         }
     }
 
@@ -258,6 +295,9 @@ public class PartService {
     private final ApplicationEventPublisher eventPublisher;
     private final TabularExportPort tabularExportPort;
     private final AuditRecorder auditRecorder;
+    private final BomItemRepository bomItemRepository;
+    private final StockReadPort stockReadPort;
+    private final PartPurchaseUsagePort partPurchaseUsagePort;
 
     public PartService(
             PartRepository partRepository,
@@ -270,7 +310,10 @@ public class PartService {
             OutboxWriter outboxWriter,
             ApplicationEventPublisher eventPublisher,
             TabularExportPort tabularExportPort,
-            AuditRecorder auditRecorder
+            AuditRecorder auditRecorder,
+            BomItemRepository bomItemRepository,
+            StockReadPort stockReadPort,
+            PartPurchaseUsagePort partPurchaseUsagePort
     ) {
         this.partRepository = partRepository;
         this.categoryRepository = categoryRepository;
@@ -283,6 +326,9 @@ public class PartService {
         this.eventPublisher = eventPublisher;
         this.tabularExportPort = tabularExportPort;
         this.auditRecorder = auditRecorder;
+        this.bomItemRepository = bomItemRepository;
+        this.stockReadPort = stockReadPort;
+        this.partPurchaseUsagePort = partPurchaseUsagePort;
     }
 
     @Transactional(readOnly = true)
@@ -311,9 +357,14 @@ public class PartService {
             maxSi = null;
         }
 
+        final ItemType itemTypeFilter = parseItemType(filter.itemType());
+
         Specification<Part> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
 
+            if (itemTypeFilter != null) {
+                predicates.add(cb.equal(root.get("itemType"), itemTypeFilter));
+            }
             if (filter.q() != null && !filter.q().isBlank()) {
                 String pattern = "%" + filter.q().trim().toLowerCase(Locale.ROOT) + "%";
                 predicates.add(cb.or(
@@ -389,6 +440,7 @@ public class PartService {
             }
 
             if (Boolean.TRUE.equals(filter.lowStock()) && query != null) {
+                predicates.add(cb.equal(root.get("itemType"), ItemType.GOODS));
                 Subquery<UUID> anySummarySub = query.subquery(UUID.class);
                 Root<com.ims.stock.domain.model.PartStockSummary> anySummaryRoot =
                         anySummarySub.from(com.ims.stock.domain.model.PartStockSummary.class);
@@ -453,14 +505,9 @@ public class PartService {
         String name = cmd.name().trim();
         String revision = normalizeRevision(cmd.revision());
 
-        boolean isVirtual = Boolean.TRUE.equals(cmd.virtual());
-        boolean isPurchaseable = cmd.purchaseable() != null ? cmd.purchaseable() : !isVirtual;
-
-        // Domain Rule: Parts with virtual = true cannot have purchaseable = true
-        if (isVirtual && isPurchaseable) {
-            throw new BusinessRuleException("VIRTUAL_PART_CANNOT_BE_PURCHASEABLE: Virtual parts cannot be marked as purchaseable"
-            );
-        }
+        ItemType itemType = resolveItemType(cmd.itemType(), cmd.virtual(), ItemType.GOODS);
+        boolean isService = itemType == ItemType.SERVICE;
+        validateTypeSpecificFields(isService, cmd.purchaseable(), cmd.trackable(), cmd.serviceDurationMins(), cmd.serviceBufferMins());
 
         // Domain Rule: Categories with structural = true reject direct part assignments
         if (cmd.categoryId() != null) {
@@ -492,16 +539,18 @@ public class PartService {
         part.setRevision(revision);
         part.setRevisionOfId(cmd.revisionOfId());
         part.setVariantOfId(cmd.variantOfId());
-        part.setUnit(cmd.unit() != null && !cmd.unit().isBlank() ? cmd.unit().trim() : "pcs");
-        part.setMinimumStock(cmd.minimumStock() != null ? cmd.minimumStock() : BigDecimal.ZERO);
+        part.setUnit(cmd.unit() != null && !cmd.unit().isBlank() ? cmd.unit().trim() : (isService ? "service" : "pcs"));
+        part.setMinimumStock(!isService && cmd.minimumStock() != null ? cmd.minimumStock() : BigDecimal.ZERO);
         part.setActive(cmd.active() != null ? cmd.active() : true);
         part.setLocked(Boolean.TRUE.equals(cmd.locked()));
         part.setAssembly(Boolean.TRUE.equals(cmd.assembly()));
-        part.setComponent(cmd.component() != null ? cmd.component() : true);
+        part.setComponent(!isService && (cmd.component() != null ? cmd.component() : true));
         part.setTrackable(Boolean.TRUE.equals(cmd.trackable()));
-        part.setPurchaseable(isPurchaseable);
+        part.setPurchaseable(!isService && (cmd.purchaseable() != null ? cmd.purchaseable() : true));
         part.setSalable(Boolean.TRUE.equals(cmd.salable()));
-        part.setVirtual(isVirtual);
+        part.setItemType(itemType);
+        part.setServiceDurationMins(cmd.serviceDurationMins());
+        part.setServiceBufferMins(cmd.serviceBufferMins() != null ? cmd.serviceBufferMins() : 0);
         if (cmd.metadata() != null) {
             part.setMetadata(new HashMap<>(cmd.metadata()));
         }
@@ -553,11 +602,11 @@ public class PartService {
             );
         }
 
-        boolean nextVirtual = cmd.virtual() != null ? cmd.virtual() : part.isVirtual();
-        boolean nextPurchaseable = cmd.purchaseable() != null ? cmd.purchaseable() : part.isPurchaseable();
-        if (nextVirtual && nextPurchaseable) {
-            throw new BusinessRuleException("VIRTUAL_PART_CANNOT_BE_PURCHASEABLE: Virtual parts cannot be marked as purchaseable"
-            );
+        ItemType nextType = resolveItemType(cmd.itemType(), cmd.virtual(), part.getItemType());
+        boolean nextService = nextType == ItemType.SERVICE;
+        validateTypeSpecificFields(nextService, cmd.purchaseable(), cmd.trackable(), cmd.serviceDurationMins(), cmd.serviceBufferMins());
+        if (nextType != part.getItemType()) {
+            requireTypeChangeAllowed(part, nextType);
         }
 
         if (cmd.categoryId() != null) {
@@ -624,11 +673,25 @@ public class PartService {
         if (cmd.trackable() != null) {
             part.setTrackable(cmd.trackable());
         }
-        part.setPurchaseable(nextPurchaseable);
+        if (cmd.purchaseable() != null) {
+            part.setPurchaseable(cmd.purchaseable());
+        }
         if (cmd.salable() != null) {
             part.setSalable(cmd.salable());
         }
-        part.setVirtual(nextVirtual);
+        part.setItemType(nextType);
+        if (cmd.serviceDurationMins() != null) {
+            part.setServiceDurationMins(cmd.serviceDurationMins());
+        }
+        if (cmd.serviceBufferMins() != null) {
+            part.setServiceBufferMins(cmd.serviceBufferMins());
+        }
+        if (nextService) {
+            part.setPurchaseable(false);
+            part.setTrackable(false);
+            part.setComponent(false);
+            part.setMinimumStock(BigDecimal.ZERO);
+        }
         if (cmd.metadata() != null) {
             part.setMetadata(new HashMap<>(cmd.metadata()));
         }
@@ -637,6 +700,65 @@ public class PartService {
         auditRecorder.record(CatalogAuditEntry.editPart(before, toPartSnapshot(saved)));
         enqueueThresholdAlertIfCrossed(saved, prevMinimumStock, wasActive);
         return enrichSinglePart(saved);
+    }
+
+    private static ItemType parseItemType(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return ItemType.valueOf(raw.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            throw new ValidationException("itemType must be GOODS or SERVICE");
+        }
+    }
+
+    /** Resolves the type from itemType, falling back to the legacy virtual flag, then to the given default. */
+    private static ItemType resolveItemType(String rawItemType, Boolean virtual, ItemType fallback) {
+        ItemType explicit = parseItemType(rawItemType);
+        ItemType legacy = virtual == null ? null : (virtual ? ItemType.SERVICE : ItemType.GOODS);
+        if (explicit != null && legacy != null && explicit != legacy) {
+            throw new ValidationException("itemType " + explicit + " conflicts with virtual = " + virtual);
+        }
+        if (explicit != null) {
+            return explicit;
+        }
+        return legacy != null ? legacy : fallback;
+    }
+
+    private static void validateTypeSpecificFields(
+            boolean service, Boolean purchaseable, Boolean trackable, Integer durationMins, Integer bufferMins
+    ) {
+        if (service) {
+            if (Boolean.TRUE.equals(purchaseable)) {
+                throw new BusinessRuleException("VIRTUAL_PART_CANNOT_BE_PURCHASEABLE: Services cannot be marked as purchaseable");
+            }
+            if (Boolean.TRUE.equals(trackable)) {
+                throw new BusinessRuleException("SERVICE_CANNOT_BE_TRACKABLE: Services cannot use serial number tracking");
+            }
+        } else if (durationMins != null || (bufferMins != null && bufferMins > 0)) {
+            throw new ValidationException("Service duration and buffer apply only to items of type SERVICE");
+        }
+    }
+
+    private void requireTypeChangeAllowed(Part part, ItemType nextType) {
+        if (nextType == ItemType.GOODS) {
+            throw new BusinessRuleException("SERVICE_CANNOT_BECOME_GOODS: '" + part.getIpn()
+                    + "' is a service and cannot be converted to goods; create a new item instead");
+        }
+        if (stockReadPort.hasOpenStockActivity(part.getId())) {
+            throw new BusinessRuleException("ITEM_HAS_STOCK_ACTIVITY: '" + part.getIpn()
+                    + "' has stock, allocations, or open orders and cannot be converted to a service");
+        }
+        // Pending orders are not yet counted as on order, but could no longer be received once the item is a service.
+        if (partPurchaseUsagePort.hasUnreceivedPurchaseLines(part.getId())) {
+            throw new BusinessRuleException("ITEM_HAS_OPEN_PURCHASE_ORDERS: '" + part.getIpn()
+                    + "' is on a purchase order that has not been fully received and cannot be converted to a service");
+        }
+        if (!bomItemRepository.findBySubPartIdOrderByCreatedAtAsc(part.getId()).isEmpty()) {
+            throw new BusinessRuleException("ITEM_USED_IN_BOM: '" + part.getIpn()
+                    + "' is used in a bill of materials and cannot be converted to a service");
+        }
     }
 
     private void enqueueThresholdAlertIfCrossed(Part saved, BigDecimal prevMinimumStock, boolean wasActive) {
@@ -889,7 +1011,8 @@ public class PartService {
                 p.getId(), p.getIpn(), p.getRevision(), p.getName(), p.getDescription(),
                 p.getCategoryId(), catName, p.getUnit(), p.getMinimumStock(),
                 p.isActive(), p.isAssembly(), p.isComponent(), p.isTrackable(),
-                p.isPurchaseable(), p.isSalable(), p.isVirtual(), null, null
+                p.isPurchaseable(), p.isSalable(), p.isVirtual(), null, null,
+                p.getItemType().name(), p.getServiceDurationMins(), p.getServiceBufferMins()
         );
     }
 
@@ -916,9 +1039,20 @@ public class PartService {
         List<ImportModels.RowValidationError> errors = new ArrayList<>();
         String ipn = mappedRow.getOrDefault("ipn", "").trim();
         String name = mappedRow.getOrDefault("name", "").trim();
-        boolean virtual = Boolean.parseBoolean(mappedRow.getOrDefault("virtual", "false").trim());
-        String purchaseableStr = mappedRow.getOrDefault("purchaseable", "").trim();
-        boolean purchaseable = purchaseableStr.isEmpty() ? !virtual : Boolean.parseBoolean(purchaseableStr);
+        boolean purchaseable = Boolean.parseBoolean(mappedRow.getOrDefault("purchaseable", "").trim());
+        boolean trackable = Boolean.parseBoolean(mappedRow.getOrDefault("trackable", "").trim());
+        ItemType itemType = null;
+        try {
+            itemType = importedItemType(mappedRow);
+        } catch (ValidationException ex) {
+            errors.add(new ImportModels.RowValidationError(0, "itemType", ex.getMessage()));
+        }
+        boolean service = itemType == ItemType.SERVICE;
+        validateImportedMinutes(mappedRow, "serviceDurationMins", 5, 1440, errors);
+        validateImportedMinutes(mappedRow, "serviceBufferMins", 0, 240, errors);
+        if (itemType == ItemType.GOODS && !mappedRow.getOrDefault("serviceDurationMins", "").isBlank()) {
+            errors.add(new ImportModels.RowValidationError(0, "serviceDurationMins", "Duration applies only to services"));
+        }
 
         if (ipn.isEmpty()) {
             errors.add(new ImportModels.RowValidationError(0, "ipn", "IPN is required"));
@@ -928,8 +1062,11 @@ public class PartService {
         if (name.isEmpty()) {
             errors.add(new ImportModels.RowValidationError(0, "name", "Part name is required"));
         }
-        if (virtual && purchaseable) {
-            errors.add(new ImportModels.RowValidationError(0, "purchaseable", "Virtual parts cannot be purchaseable"));
+        if (service && purchaseable) {
+            errors.add(new ImportModels.RowValidationError(0, "purchaseable", "Services cannot be purchaseable"));
+        }
+        if (service && trackable) {
+            errors.add(new ImportModels.RowValidationError(0, "trackable", "Services cannot use serial number tracking"));
         }
         String categoryIdStr = mappedRow.getOrDefault("categoryId", "").trim();
         if (!categoryIdStr.isEmpty()) {
@@ -948,6 +1085,35 @@ public class PartService {
         return errors;
     }
 
+    /** Returns null when the row states neither itemType nor virtual. */
+    private static ItemType importedItemType(Map<String, String> row) {
+        String virtualStr = row.getOrDefault("virtual", "").trim();
+        Boolean virtual = virtualStr.isEmpty() ? null : Boolean.valueOf(virtualStr);
+        return resolveItemType(row.get("itemType"), virtual, null);
+    }
+
+    private static void validateImportedMinutes(
+            Map<String, String> row, String field, int min, int max, List<ImportModels.RowValidationError> errors
+    ) {
+        String raw = row.getOrDefault(field, "").trim();
+        if (raw.isEmpty()) {
+            return;
+        }
+        try {
+            int value = Integer.parseInt(raw);
+            if (value < min || value > max) {
+                errors.add(new ImportModels.RowValidationError(0, field, field + " must be between " + min + " and " + max));
+            }
+        } catch (NumberFormatException ex) {
+            errors.add(new ImportModels.RowValidationError(0, field, field + " must be a whole number of minutes"));
+        }
+    }
+
+    private static Integer importedMinutes(Map<String, String> row, String field) {
+        String raw = row.getOrDefault(field, "").trim();
+        return raw.isEmpty() ? null : Integer.valueOf(raw);
+    }
+
     @Transactional
     public boolean commitImportedPartRow(Map<String, String> mappedRow) {
         String rawIpn = mappedRow.getOrDefault("ipn", "").trim();
@@ -958,9 +1124,14 @@ public class PartService {
         String ipn = normalizeAndValidateIpn(rawIpn);
         String revision = normalizeRevision(mappedRow.getOrDefault("revision", "A"));
         String description = mappedRow.getOrDefault("description", "").trim();
-        String unit = mappedRow.getOrDefault("unit", "pcs").trim();
+        Optional<Part> existing = partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase(ipn, revision);
+        // A row that does not state a type keeps the type of an existing item; new items default to goods.
+        ItemType statedType = importedItemType(mappedRow);
+        ItemType itemType = statedType != null ? statedType : existing.map(Part::getItemType).orElse(ItemType.GOODS);
+        boolean service = itemType == ItemType.SERVICE;
+        String unit = mappedRow.getOrDefault("unit", "").trim();
         if (unit.isEmpty()) {
-            unit = "pcs";
+            unit = service ? "service" : "pcs";
         }
         BigDecimal minStock = BigDecimal.ZERO;
         String minStockStr = mappedRow.getOrDefault("minimumStock", "0").trim();
@@ -988,25 +1159,28 @@ public class PartService {
             }
         }
 
-        boolean virtual = Boolean.parseBoolean(mappedRow.getOrDefault("virtual", "false").trim());
         String purchaseableStr = mappedRow.getOrDefault("purchaseable", "").trim();
-        boolean purchaseable = purchaseableStr.isEmpty() ? !virtual : Boolean.parseBoolean(purchaseableStr);
+        boolean purchaseable = purchaseableStr.isEmpty() ? !service : Boolean.parseBoolean(purchaseableStr);
         boolean assembly = Boolean.parseBoolean(mappedRow.getOrDefault("assembly", "false").trim());
         String componentStr = mappedRow.getOrDefault("component", "").trim();
         boolean component = componentStr.isEmpty() || Boolean.parseBoolean(componentStr);
         boolean trackable = Boolean.parseBoolean(mappedRow.getOrDefault("trackable", "false").trim());
-        boolean salable = Boolean.parseBoolean(mappedRow.getOrDefault("salable", "false").trim());
+        String salableStr = mappedRow.getOrDefault("salable", "").trim();
+        boolean salable = salableStr.isEmpty() ? service : Boolean.parseBoolean(salableStr);
+        Integer durationMins = importedMinutes(mappedRow, "serviceDurationMins");
+        Integer bufferMins = importedMinutes(mappedRow, "serviceBufferMins");
 
-        Optional<Part> existing = partRepository.findFirstByIpnIgnoreCaseAndRevisionIgnoreCase(ipn, revision);
         if (existing.isPresent()) {
             updatePart(existing.get().getId(), new UpdatePartCommand(
                     ipn, name, description, categoryId, revision, null, null,
-                    unit, minStock, true, null, assembly, component, trackable, purchaseable, salable, virtual, null
+                    unit, minStock, true, null, assembly, component, trackable, purchaseable, salable, null, null,
+                    itemType.name(), durationMins, bufferMins
             ));
         } else {
             createPart(new CreatePartCommand(
                     ipn, name, description, categoryId, revision, null, null,
-                    unit, minStock, true, false, assembly, component, trackable, purchaseable, salable, virtual, null, null
+                    unit, minStock, true, false, assembly, component, trackable, purchaseable, salable, null, null, null,
+                    itemType.name(), durationMins, bufferMins
             ));
         }
         return true;
@@ -1044,7 +1218,8 @@ public class PartService {
 
         List<String> headers = List.of(
                 "ipn", "revision", "name", "description", "category", "unit", "minimumStock",
-                "active", "assembly", "component", "trackable", "purchaseable", "salable", "virtual"
+                "active", "assembly", "component", "trackable", "purchaseable", "salable", "virtual",
+                "itemType", "serviceDurationMins", "serviceBufferMins"
         );
         List<List<String>> rows = new ArrayList<>();
         int pageNum = 0;
@@ -1068,7 +1243,10 @@ public class PartService {
                         String.valueOf(p.isTrackable()),
                         String.valueOf(p.isPurchaseable()),
                         String.valueOf(p.isSalable()),
-                        String.valueOf(p.isVirtual())
+                        String.valueOf(p.isVirtual()),
+                        p.getItemType().name(),
+                        p.getServiceDurationMins() != null ? p.getServiceDurationMins().toString() : "",
+                        p.isService() ? String.valueOf(p.getServiceBufferMins()) : ""
                 ));
             }
             pageNum++;
@@ -1192,7 +1370,10 @@ public class PartService {
                 p.getMetadata(),
                 params,
                 p.getCreatedAt(),
-                p.getUpdatedAt()
+                p.getUpdatedAt(),
+                p.getItemType().name(),
+                p.getServiceDurationMins(),
+                p.getServiceBufferMins()
         );
     }
 

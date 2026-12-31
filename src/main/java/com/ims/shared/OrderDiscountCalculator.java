@@ -17,8 +17,10 @@ import java.util.Map;
 public final class OrderDiscountCalculator {
 
     private static final BigDecimal HUNDRED = new BigDecimal("100");
-    private static final int TOTAL_SCALE = 4;
-    private static final int PRICE_SCALE = 6;
+    private static final int TOTAL_SCALE = Money.SCALE;
+    private static final int PERCENT_SCALE = 4;
+    private static final int PRICE_SCALE = Money.UNIT_PRICE_SCALE;
+    private static final int SHARE_SCALE = 10;
 
     private OrderDiscountCalculator() {
     }
@@ -35,8 +37,17 @@ public final class OrderDiscountCalculator {
             T key,
             BigDecimal quantity,
             BigDecimal unitPrice,
-            BigDecimal discountPercent
-    ) {}
+            BigDecimal discountPercent,
+            BigDecimal fixedDiscountPerUnit,
+            BigDecimal fixedDiscountUnits
+    ) {
+        public LineInput(T key, BigDecimal quantity, BigDecimal unitPrice, BigDecimal discountPercent) {
+            this(key, quantity, unitPrice, discountPercent, null, null);
+        }
+    }
+
+    /** A line's share of a fixed order discount, saved once goods on the order have moved. */
+    public record DiscountShare(BigDecimal perUnit, BigDecimal units) {}
 
     public record LineBreakdown<T>(
             T key,
@@ -65,12 +76,12 @@ public final class OrderDiscountCalculator {
 
     public static BigDecimal normalizeDiscountPercent(BigDecimal rawPercent) {
         if (rawPercent == null) {
-            return BigDecimal.ZERO.setScale(TOTAL_SCALE, RoundingMode.HALF_UP);
+            return BigDecimal.ZERO.setScale(PERCENT_SCALE, RoundingMode.HALF_UP);
         }
         if (rawPercent.compareTo(BigDecimal.ZERO) < 0 || rawPercent.compareTo(HUNDRED) > 0) {
             throw new ValidationException("discountPercent must be between 0 and 100");
         }
-        return rawPercent.setScale(TOTAL_SCALE, RoundingMode.HALF_UP);
+        return rawPercent.setScale(PERCENT_SCALE, RoundingMode.HALF_UP);
     }
 
     public static NormalizedHeaderDiscount normalizeHeaderDiscount(String rawType, BigDecimal rawValue) {
@@ -108,6 +119,13 @@ public final class OrderDiscountCalculator {
             }
             case FIXED -> new NormalizedHeaderDiscount(DiscountType.FIXED, val.setScale(PRICE_SCALE, RoundingMode.HALF_UP));
         };
+    }
+
+    public static DiscountShare discountShare(LineBreakdown<?> line, BigDecimal quantity) {
+        BigDecimal perUnit = quantity.signum() > 0
+                ? line.allocatedOrderDiscount().divide(quantity, SHARE_SCALE, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
+        return new DiscountShare(perUnit, quantity);
     }
 
     public static void validateFixedDiscountWithinSubtotal(
@@ -188,6 +206,27 @@ public final class OrderDiscountCalculator {
             prelim.add(new PreliminaryLine<>(in.key(), qty, in.unitPrice(), pct, gross, lineDisc, netUnit, lineTotal));
         }
 
+        // Once shares are saved, each line keeps its own and lines or units added later receive none.
+        boolean sharesSaved = header.type() == DiscountType.FIXED
+                && safeInputs.stream().anyMatch(in -> in.fixedDiscountPerUnit() != null);
+        List<BigDecimal> savedShares = new ArrayList<>();
+        if (sharesSaved) {
+            BigDecimal totalShare = BigDecimal.ZERO.setScale(PRICE_SCALE, RoundingMode.HALF_UP);
+            for (int i = 0; i < safeInputs.size(); i++) {
+                LineInput<T> in = safeInputs.get(i);
+                BigDecimal share = BigDecimal.ZERO;
+                if (in.fixedDiscountPerUnit() != null) {
+                    share = in.fixedDiscountPerUnit()
+                            .multiply(prelim.get(i).quantity().min(in.fixedDiscountUnits()))
+                            .min(prelim.get(i).lineTotal());
+                }
+                share = share.setScale(TOTAL_SCALE, RoundingMode.HALF_UP);
+                savedShares.add(share);
+                totalShare = totalShare.add(share);
+            }
+            header = new NormalizedHeaderDiscount(DiscountType.FIXED, totalShare);
+        }
+
         BigDecimal orderDiscountAmount = switch (header.type()) {
             case NONE -> BigDecimal.ZERO.setScale(TOTAL_SCALE, RoundingMode.HALF_UP);
             case PERCENT -> subtotal.multiply(header.value()).divide(HUNDRED, TOTAL_SCALE, RoundingMode.HALF_UP);
@@ -204,7 +243,9 @@ public final class OrderDiscountCalculator {
         for (int i = 0; i < prelim.size(); i++) {
             PreliminaryLine<T> p = prelim.get(i);
             BigDecimal allocated;
-            if (orderDiscountAmount.compareTo(BigDecimal.ZERO) == 0
+            if (sharesSaved) {
+                allocated = savedShares.get(i);
+            } else if (orderDiscountAmount.compareTo(BigDecimal.ZERO) == 0
                     || subtotal.compareTo(BigDecimal.ZERO) <= 0
                     || p.lineTotal().compareTo(BigDecimal.ZERO) <= 0) {
                 allocated = BigDecimal.ZERO.setScale(TOTAL_SCALE, RoundingMode.HALF_UP);

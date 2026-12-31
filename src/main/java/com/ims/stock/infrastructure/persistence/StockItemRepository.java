@@ -34,6 +34,8 @@ public interface StockItemRepository extends JpaRepository<StockItem, UUID>, Jpa
     @Query("select s.locationId, count(s) from StockItem s where s.locationId is not null group by s.locationId")
     List<Object[]> countItemsGroupedByLocation();
 
+    boolean existsByPartIdAndCustomerIdIsNullAndQuantityGreaterThan(UUID partId, BigDecimal quantity);
+
     boolean existsByLocationId(UUID locationId);
 
     long countByLocationId(UUID locationId);
@@ -78,4 +80,56 @@ public interface StockItemRepository extends JpaRepository<StockItem, UUID>, Jpa
             order by sum(s.quantity) desc
             """)
     List<Object[]> aggregateWarehouseLocationsByPartId(@Param("partId") UUID partId, Pageable pageable);
+
+    interface OwnedStockTotals {
+        BigDecimal getTotalValue();
+        BigDecimal getTotalUnits();
+        long getLotCount();
+        long getValuedLotCount();
+    }
+
+    /**
+     * Stock that the business owns, including quarantined and damaged lots. Components installed in an assembly and
+     * unfinished build outputs are not separate stock.
+     */
+    @Query("""
+            select sum(s.bookValue) as totalValue, sum(s.quantity) as totalUnits,
+                   count(s) as lotCount, count(s.bookValue) as valuedLotCount
+            from StockItem s
+            where s.quantity > 0
+              and s.customerId is null
+              and s.installedInId is null
+              and s.building = false
+              and s.status not in ('RETURNED', 'LOST', 'DESTROYED')
+            """)
+    OwnedStockTotals sumOwnedStock();
+
+    record PartStockValue(UUID partId, BigDecimal units, BigDecimal value, long lotCount, long valuedLotCount) {
+    }
+
+    /** The same stock as sumOwnedStock, for each item. */
+    @Query("""
+            select new com.ims.stock.infrastructure.persistence.StockItemRepository$PartStockValue(
+                s.partId, sum(s.quantity), sum(s.bookValue), count(s), count(s.bookValue))
+            from StockItem s
+            where s.quantity > 0
+              and s.customerId is null
+              and s.installedInId is null
+              and s.building = false
+              and s.status not in ('RETURNED', 'LOST', 'DESTROYED')
+            group by s.partId
+            """)
+    List<PartStockValue> sumOwnedStockByPart();
+
+    @Query("""
+            select s from StockItem s
+            where s.id in :ids
+              and s.quantity > 0
+              and s.customerId is null
+              and s.installedInId is null
+              and s.building = false
+              and s.status not in ('RETURNED', 'LOST', 'DESTROYED')
+            order by s.partId, s.createdAt
+            """)
+    List<StockItem> findOwnedByIdIn(@Param("ids") Collection<UUID> ids);
 }

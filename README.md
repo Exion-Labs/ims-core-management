@@ -7,7 +7,7 @@ Multi-tenant Inventory Management System (IMS) backend built with **Java 21**, *
 ## Tech Stack
 
 - **Runtime**: Java 21 (Virtual Threads enabled via `spring.threads.virtual.enabled=true`), Spring Boot 3.5.0
-- **Database**: PostgreSQL 17 (`ltree`, `pg_trgm`), Flyway (`V1`–`V8`), Hibernate 6 with `@TenantId`
+- **Database**: PostgreSQL 17 (`ltree`, `pg_trgm`), Flyway (`V1`–`V39`), Hibernate 6 with `@TenantId`
 - **Security**: Spring Security 6 stateless filter chains, JJWT (`0.12.6`), BCrypt, BFF `X-Proxy-Secret`, rotating refresh tokens, `ims_pat_*` API tokens
 - **Caching & Async**: Caffeine (`@EnableCaching`), Transactional Outbox (`FOR UPDATE SKIP LOCKED`), Server-Sent Events (SSE)
 - **Domain Utilities**: Indriya (JSR-385 SI unit normalization), ZXing (QR/DataMatrix/Code128 barcodes), Jackson CSV + FastExcel (`0.18.4`), Handlebars + OpenHTMLToPDF, AWS SDK S3 Presigner
@@ -25,15 +25,16 @@ Multi-tenant Inventory Management System (IMS) backend built with **Java 21**, *
 
 ### Run Locally
 ```bash
+docker compose up -d postgres mailpit
 mvn spring-boot:run
 ```
 Swagger / OpenAPI UI is exposed at `http://localhost:8080/swagger-ui.html` and raw OpenAPI JSON at `http://localhost:8080/v3/api-docs`.
 
 ### Run Full Verification Suite (ArchUnit + Testcontainers)
 ```bash
-mvn clean test
+mvn clean verify
 ```
-> **Note for IDE users**: If your IDE compiles classes in the background with a newer JDK (e.g., JDK 25), always run `mvn clean test` so Maven Surefire executes bytecode compiled for Java 21.
+> **Note for IDE users**: If your IDE compiles classes in the background with a newer JDK (e.g., JDK 25), always run `mvn clean verify` so Maven recompiles and executes the bytecode with Java 21.
 
 ---
 

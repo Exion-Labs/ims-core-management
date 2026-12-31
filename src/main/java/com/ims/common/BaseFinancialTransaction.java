@@ -29,6 +29,10 @@ public abstract class BaseFinancialTransaction extends BaseTenantEntity {
     @Column(name = "notes", length = 500)
     private String notes;
 
+    /** The cash or bank account used. Null when no money moved, and on payments from before the books started. */
+    @Column(name = "money_account_id")
+    private UUID moneyAccountId;
+
     @Column(name = "voided", nullable = false)
     private boolean voided = false;
 
@@ -86,6 +90,14 @@ public abstract class BaseFinancialTransaction extends BaseTenantEntity {
 
     public void setNotes(String notes) {
         this.notes = notes;
+    }
+
+    public UUID getMoneyAccountId() {
+        return moneyAccountId;
+    }
+
+    public void setMoneyAccountId(UUID moneyAccountId) {
+        this.moneyAccountId = moneyAccountId;
     }
 
     public boolean isVoided() {

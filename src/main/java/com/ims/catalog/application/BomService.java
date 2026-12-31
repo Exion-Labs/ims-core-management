@@ -200,6 +200,8 @@ public class BomService {
             throw new ValidationException("BOM quantity must be positive");
         }
 
+        requireGoods(subPart);
+
         // Cycle Detection: Prevent A -> A or A -> B -> ... -> A
         ensureNoBomCycle(partId, subPart.getId());
 
@@ -240,6 +242,7 @@ public class BomService {
         BomItem item = bomItemRepository.findById(bomItemId)
                 .orElseThrow(() -> new ResourceNotFoundException("BOM item not found"));
         Part sub = partService.requirePart(substitutePartId);
+        requireGoods(sub);
         if (substitutePartId.equals(item.getPartId())) {
             throw new BusinessRuleException("Assembly cannot be its own BOM substitute");
         }
@@ -295,6 +298,12 @@ public class BomService {
                 false, false, true, false, mappedRow.getOrDefault("notes", "").trim()
         ));
         return true;
+    }
+
+    private static void requireGoods(Part component) {
+        if (component.isService()) {
+            throw new BusinessRuleException("SERVICE_NOT_ALLOWED_IN_BOM: '" + component.getIpn() + "' is a service and cannot be a BOM component");
+        }
     }
 
     private void ensureNoBomCycle(UUID assemblyId, UUID proposedSubPartId) {

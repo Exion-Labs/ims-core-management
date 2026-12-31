@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Component
 public class PartCollaborationAdapter implements SearchContributor {
@@ -61,6 +62,11 @@ public class PartCollaborationAdapter implements SearchContributor {
         }
 
         @Override
+        public Set<String> requiredPermissions() {
+            return Set.of("PART:CREATE", "PART:UPDATE");
+        }
+
+        @Override
         public List<ImportModels.RowValidationError> validateRow(Map<String, String> mappedRow) {
             return partService.validatePartImportRow(mappedRow);
         }
@@ -85,6 +91,11 @@ public class PartCollaborationAdapter implements SearchContributor {
         }
 
         @Override
+        public Set<String> requiredPermissions() {
+            return Set.of("PART:UPDATE");
+        }
+
+        @Override
         public boolean commitRow(Map<String, String> mappedRow) {
             return partService.commitImportedPartParameterRow(mappedRow);
         }
@@ -101,6 +112,11 @@ public class PartCollaborationAdapter implements SearchContributor {
         @Override
         public boolean supports(String targetType) {
             return "BOM".equalsIgnoreCase(targetType) || "BOM_ITEM".equalsIgnoreCase(targetType);
+        }
+
+        @Override
+        public Set<String> requiredPermissions() {
+            return Set.of("PART:UPDATE");
         }
 
         @Override

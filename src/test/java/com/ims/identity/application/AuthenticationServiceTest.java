@@ -1,6 +1,9 @@
 package com.ims.identity.application;
 
 import com.ims.common.audit.AuditRecorder;
+import com.ims.common.email.EmailQueue;
+import com.ims.common.email.EmailTemplate;
+import com.ims.common.ratelimit.RequestRateLimiter;
 import com.ims.config.security.JwtTokenService;
 import com.ims.identity.domain.model.RefreshToken;
 import com.ims.identity.domain.model.Role;
@@ -42,6 +45,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -78,6 +82,12 @@ class AuthenticationServiceTest {
 
     @Mock
     private TransactionTemplate transactionTemplate;
+
+    @Mock
+    private EmailQueue emailQueue;
+
+    @Mock
+    private RequestRateLimiter rateLimiter;
 
     @InjectMocks
     private AuthenticationService service;
@@ -187,14 +197,27 @@ class AuthenticationServiceTest {
         service.logout("raw-rt");
         assertThat(storedRefresh.isRevoked()).isTrue();
 
-        assertThat(service.requestPasswordReset("missing@ims.dev")).isNull();
-        String resetTok = service.requestPasswordReset("bob@ims.dev");
-        assertThat(resetTok).isNotBlank();
-        when(userAccountRepository.findByResetToken(resetTok)).thenReturn(Optional.of(activeUser));
-        service.resetPassword(resetTok, "NewPass123!");
-        assertThat(activeUser.getResetToken()).isNull();
+        service.requestPasswordReset("bob@ims.dev");
+        verify(emailQueue, never()).enqueue(any(), any(), any());
 
-        when(userAccountRepository.findByResetToken("bad-tok")).thenReturn(Optional.empty());
+        when(rateLimiter.tryAcquire(anyString(), any(RequestRateLimiter.Limit[].class))).thenReturn(true);
+        service.requestPasswordReset("missing@ims.dev");
+        verify(emailQueue, never()).enqueue(any(), any(), any());
+        service.requestPasswordReset("bob@ims.dev");
+        verify(emailQueue).enqueue(EmailTemplate.PASSWORD_RESET, tenantId, userId);
+
+        String resetTok = "raw-reset-token";
+        activeUser.setResetTokenHash(JwtTokenService.sha256Hex(resetTok));
+        activeUser.setResetExpiresAt(Instant.now().plusSeconds(60));
+        when(userAccountRepository.findByResetTokenHash(JwtTokenService.sha256Hex(resetTok)))
+                .thenReturn(Optional.of(activeUser));
+        RefreshToken otherSession = new RefreshToken();
+        when(refreshTokenRepository.findByUserIdAndExplicitlyRevokedFalse(userId)).thenReturn(List.of(otherSession));
+        service.resetPassword(resetTok, "NewPass123!");
+        assertThat(activeUser.getResetTokenHash()).isNull();
+        assertThat(otherSession.isExplicitlyRevoked()).isTrue();
+        verify(emailQueue).enqueue(EmailTemplate.PASSWORD_CHANGED, tenantId, userId);
+
         assertThatThrownBy(() -> service.resetPassword("bad-tok", "NewPass123!"))
                 .isInstanceOf(ValidationException.class);
     }

@@ -20,6 +20,20 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  # Defaults target the local Mailpit container, so development never sends real email.
+  mail:
+    host: ${SMTP_HOST:localhost}
+    port: ${SMTP_PORT:1025}
+    username: ${SMTP_USERNAME:}
+    password: ${SMTP_PASSWORD:}
+    default-encoding: UTF-8
+    properties:
+      "[mail.smtp.auth]": ${SMTP_AUTH:false}
+      "[mail.smtp.starttls.enable]": ${SMTP_STARTTLS:false}
+      "[mail.smtp.starttls.required]": ${SMTP_STARTTLS:false}
+      "[mail.smtp.connectiontimeout]": 5000
+      "[mail.smtp.timeout]": 10000
+      "[mail.smtp.writetimeout]": 10000
   data:
     web:
       pageable:
@@ -37,6 +51,9 @@ management:
   endpoint:
     health:
       show-details: when_authorized
+  health:
+    mail:
+      enabled: false   # /actuator/health gates deployments; an SMTP outage must not fail them
   metrics:
     tags:
       application: inventory-api
@@ -51,6 +68,12 @@ ims:
     admin-email: ${IMS_PLATFORM_ADMIN_EMAIL:platform@ims.dev}
     admin-password: ${IMS_PLATFORM_ADMIN_PASSWORD:Password123!}
   outbox:
+    poll-interval-ms: 2000
+  mail:
+    from: ${IMS_MAIL_FROM:no-reply@notify.exionlabs.dev}
+    from-name: ${IMS_MAIL_FROM_NAME:ERP}
+    reply-to: ${IMS_MAIL_REPLY_TO:}
+    portal-base-url: ${IMS_PORTAL_BASE_URL:http://localhost:3000}
     poll-interval-ms: 2000
   idempotency:
     enabled: true

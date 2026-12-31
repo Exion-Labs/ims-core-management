@@ -27,6 +27,14 @@ public class SalesOrderAllocation extends BaseTenantEntity {
     @Column(nullable = false)
     private boolean shipped = false;
 
+    /** Sale value of the shipped units after discounts. Fixed when the shipment is completed. */
+    @Column(name = "net_revenue", precision = 19, scale = 2)
+    private BigDecimal netRevenue;
+
+    /** Book value of the shipped units. Null when their cost was unknown at shipment. */
+    @Column(name = "cost_amount", precision = 19, scale = 2)
+    private BigDecimal costAmount;
+
     public UUID getLineItemId() { return lineItemId; }
     public void setLineItemId(UUID lineItemId) { this.lineItemId = lineItemId; }
     public UUID getShipmentId() { return shipmentId; }
@@ -37,4 +45,8 @@ public class SalesOrderAllocation extends BaseTenantEntity {
     public void setQuantity(BigDecimal quantity) { this.quantity = quantity; }
     public boolean isShipped() { return shipped; }
     public void setShipped(boolean shipped) { this.shipped = shipped; }
+    public BigDecimal getNetRevenue() { return netRevenue; }
+    public void setNetRevenue(BigDecimal netRevenue) { this.netRevenue = netRevenue; }
+    public BigDecimal getCostAmount() { return costAmount; }
+    public void setCostAmount(BigDecimal costAmount) { this.costAmount = costAmount; }
 }

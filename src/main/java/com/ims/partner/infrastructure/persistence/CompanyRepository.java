@@ -15,5 +15,7 @@ public interface CompanyRepository extends JpaRepository<Company, UUID>, JpaSpec
 
     Optional<Company> findByNameIgnoreCase(String name);
 
+    Optional<Company> findByWalkInTrue();
+
     boolean existsByNameIgnoreCase(String name);
 }

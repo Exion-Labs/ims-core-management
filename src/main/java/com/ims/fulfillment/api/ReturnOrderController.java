@@ -110,7 +110,7 @@ public class ReturnOrderController {
     }
 
     @PostMapping("/{id}/lines/{lineId}/receive")
-    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE') and (#cmd.unitCost() == null or hasAuthority('STOCK:COST'))")
     public ReturnOrderService.ReturnOrderView receiveLine(
             @PathVariable UUID id,
             @PathVariable UUID lineId,

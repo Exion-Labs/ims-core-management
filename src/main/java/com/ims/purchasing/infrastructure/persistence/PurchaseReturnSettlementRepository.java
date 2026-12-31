@@ -1,6 +1,7 @@
 package com.ims.purchasing.infrastructure.persistence;
 
 import com.ims.purchasing.domain.model.PurchaseReturnSettlement;
+import com.ims.shared.AmountById;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -59,6 +60,15 @@ public interface PurchaseReturnSettlementRepository extends JpaRepository<Purcha
               and s.voided = false
             """)
     List<PurchaseReturnSettlement> findActiveByLinkedPurchaseOrderId(@Param("purchaseOrderId") UUID purchaseOrderId);
+
+    /** How settlements changed the credit of each return. A credit note counts only as far as it has been used. */
+    @Query("""
+            select new com.ims.shared.AmountById(s.purchaseReturnOrderId, sum(case s.settlementType
+                when 'SUPPLIER_CREDIT_NOTE' then coalesce(s.remainingCreditAmount, 0) - s.amount
+                else -s.amount end))
+            from PurchaseReturnSettlement s where s.voided = false group by s.purchaseReturnOrderId
+            """)
+    List<AmountById> sumCreditChangeByReturn();
 
     @Query("""
             select rtv.purchaseOrderId, s from PurchaseReturnSettlement s, PurchaseReturnOrder rtv

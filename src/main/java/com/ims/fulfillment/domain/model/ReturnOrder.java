@@ -44,6 +44,10 @@ public class ReturnOrder extends VersionedTenantEntity {
     @Column(name = "restocking_fee", nullable = false, precision = 19, scale = 4)
     private BigDecimal restockingFee = BigDecimal.ZERO;
 
+    /** The fee already recorded as income. Null on returns completed or settled by earlier versions. */
+    @Column(name = "recognized_fee", precision = 19, scale = 2)
+    private BigDecimal recognizedFee = BigDecimal.ZERO;
+
     @Column(length = 500)
     private String description;
 
@@ -80,4 +84,7 @@ public class ReturnOrder extends VersionedTenantEntity {
     public void setCompletionDate(LocalDate completionDate) { this.completionDate = completionDate; }
     public String getNotes() { return notes; }
     public void setNotes(String notes) { this.notes = notes; }
+
+    public BigDecimal getRecognizedFee() { return recognizedFee; }
+    public void setRecognizedFee(BigDecimal recognizedFee) { this.recognizedFee = recognizedFee; }
 }

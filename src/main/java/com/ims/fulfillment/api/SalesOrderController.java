@@ -165,6 +165,27 @@ public class SalesOrderController {
         return salesOrderService.completeShipment(id, shipmentId, cmd);
     }
 
+    @PostMapping("/{id}/deliver-services")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public SalesOrderService.SalesOrderView deliverServices(@PathVariable UUID id) {
+        return salesOrderService.deliverServices(id);
+    }
+
+    @PostMapping("/{id}/undo-service-delivery")
+    @PreAuthorize("hasAuthority('ADMIN:UPDATE')")
+    public SalesOrderService.SalesOrderView undoServiceDelivery(
+            @PathVariable UUID id,
+            @Valid @RequestBody SalesOrderService.UndoServiceDeliveryCommand cmd
+    ) {
+        return salesOrderService.undoServiceDelivery(id, cmd);
+    }
+
+    @PostMapping("/{id}/close-remaining")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public SalesOrderService.SalesOrderView closeRemaining(@PathVariable UUID id) {
+        return salesOrderService.closeRemaining(id);
+    }
+
     @PostMapping("/{id}/cancel")
     @PreAuthorize("hasAuthority('ORDER:UPDATE')")
     public SalesOrderService.SalesOrderView cancel(@PathVariable UUID id) {
@@ -228,6 +249,47 @@ public class SalesOrderController {
                         ),
                         Sort.by(Sort.Direction.DESC, "receivedAt"))
         );
+    }
+
+    /** Pays unused credit back to the customer. */
+    @PostMapping("/customer-receipts/{receiptId}/refunds")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public SalesOrderService.CustomerPaymentReceiptView refundCustomerReceipt(
+            @PathVariable UUID receiptId,
+            @Valid @RequestBody SalesOrderService.RefundReceiptCommand cmd
+    ) {
+        return salesOrderService.refundReceipt(receiptId, cmd);
+    }
+
+    @PostMapping("/customer-receipts/{receiptId}/refunds/{refundId}/void")
+    @PreAuthorize("hasAuthority('ORDER:UPDATE')")
+    public SalesOrderService.CustomerPaymentReceiptView voidCustomerReceiptRefund(
+            @PathVariable UUID receiptId,
+            @PathVariable UUID refundId,
+            @Valid @RequestBody(required = false) SalesOrderService.VoidPaymentCommand cmd
+    ) {
+        return salesOrderService.voidReceiptRefund(receiptId, refundId, cmd);
+    }
+
+    /** Only the business owner approves a price reduction, so an administrator permission is needed. */
+    @PostMapping("/{id}/credit-notes")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAuthority('FINANCE:ADMIN')")
+    public SalesOrderService.CustomerPaymentReceiptView issueCreditNote(
+            @PathVariable UUID id,
+            @Valid @RequestBody SalesOrderService.IssueCreditNoteCommand cmd
+    ) {
+        return salesOrderService.issueCreditNote(id, cmd);
+    }
+
+    @PostMapping("/credit-notes/{creditNoteId}/void")
+    @PreAuthorize("hasAuthority('FINANCE:ADMIN')")
+    public SalesOrderService.CustomerPaymentReceiptView voidCreditNote(
+            @PathVariable UUID creditNoteId,
+            @Valid @RequestBody(required = false) SalesOrderService.VoidPaymentCommand cmd
+    ) {
+        return salesOrderService.voidCreditNote(creditNoteId, cmd);
     }
 
     @PostMapping("/customer-receipts/{receiptId}/void")

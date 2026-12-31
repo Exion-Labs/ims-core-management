@@ -89,6 +89,16 @@ jobs:
           IMS_PLATFORM_ADMIN_PASSWORD: ${{ secrets.IMS_PLATFORM_ADMIN_PASSWORD }}
           IMS_JWT_SECRET: ${{ secrets.IMS_JWT_SECRET }}
           IMS_PROXY_SECRET: ${{ secrets.IMS_PROXY_SECRET }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST || vars.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT || vars.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME || vars.SMTP_USERNAME }}
+          SMTP_AUTH: ${{ secrets.SMTP_AUTH || vars.SMTP_AUTH }}
+          SMTP_STARTTLS: ${{ secrets.SMTP_STARTTLS || vars.SMTP_STARTTLS }}
+          IMS_MAIL_FROM: ${{ secrets.IMS_MAIL_FROM || vars.IMS_MAIL_FROM }}
+          IMS_MAIL_FROM_NAME: ${{ secrets.IMS_MAIL_FROM_NAME || vars.IMS_MAIL_FROM_NAME }}
+          IMS_MAIL_REPLY_TO: ${{ secrets.IMS_MAIL_REPLY_TO || vars.IMS_MAIL_REPLY_TO }}
+          IMS_PORTAL_BASE_URL: ${{ secrets.IMS_PORTAL_BASE_URL || vars.IMS_PORTAL_BASE_URL }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           IMS_S3_ENDPOINT: ${{ secrets.IMS_S3_ENDPOINT || vars.IMS_S3_ENDPOINT }}
           IMS_S3_REGION: ${{ secrets.IMS_S3_REGION || vars.IMS_S3_REGION }}
           IMS_S3_BUCKET: ${{ secrets.IMS_S3_BUCKET || vars.IMS_S3_BUCKET }}
@@ -99,12 +109,15 @@ jobs:
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           command_timeout: 15m
-          envs: PORT,POSTGRES_DB,DB_USER,DB_URL,DB_PASSWORD,IMS_SIGNUP_ENABLED,IMS_PLATFORM_ADMIN_EMAIL,IMS_PLATFORM_ADMIN_PASSWORD,IMS_JWT_SECRET,IMS_PROXY_SECRET,IMS_S3_ENDPOINT,IMS_S3_REGION,IMS_S3_BUCKET,IMS_S3_ACCESS_KEY,IMS_S3_SECRET_KEY
+          envs: PORT,POSTGRES_DB,DB_USER,DB_URL,DB_PASSWORD,IMS_SIGNUP_ENABLED,IMS_PLATFORM_ADMIN_EMAIL,IMS_PLATFORM_ADMIN_PASSWORD,IMS_JWT_SECRET,IMS_PROXY_SECRET,SMTP_HOST,SMTP_PORT,SMTP_USERNAME,SMTP_AUTH,SMTP_STARTTLS,IMS_MAIL_FROM,IMS_MAIL_FROM_NAME,IMS_MAIL_REPLY_TO,IMS_PORTAL_BASE_URL,SMTP_PASSWORD,IMS_S3_ENDPOINT,IMS_S3_REGION,IMS_S3_BUCKET,IMS_S3_ACCESS_KEY,IMS_S3_SECRET_KEY
           script: |
             set -e
             if [ -z "$DB_PASSWORD" ] || [ -z "$IMS_JWT_SECRET" ] || [ -z "$IMS_PROXY_SECRET" ] || [ -z "$IMS_PLATFORM_ADMIN_PASSWORD" ]; then
               echo "ERROR: Missing required GitHub Secrets (DB_PASSWORD, IMS_JWT_SECRET, IMS_PROXY_SECRET, or IMS_PLATFORM_ADMIN_PASSWORD)" >&2
               exit 1
+            fi
+            if [ -z "$SMTP_PASSWORD" ] || [ -z "$IMS_PORTAL_BASE_URL" ]; then
+              echo "WARNING: SMTP_PASSWORD or IMS_PORTAL_BASE_URL is not set. Invitation and password reset emails will not work." >&2
             fi
             cd ~/app
             chmod +x ~/app/backup/scripts/*.sh 2>/dev/null || true
