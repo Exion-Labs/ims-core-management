@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * In-memory copy of the open maintenance window, so that request handling never queries the database.
@@ -36,6 +37,8 @@ public class MaintenanceState {
 
     private final MaintenanceWindowRepository repository;
     private final AtomicInteger writesInProgress = new AtomicInteger();
+    // Not "synchronized": on Java 21 that pins the carrier thread while a virtual thread waits for the database.
+    private final ReentrantLock refreshLock = new ReentrantLock();
     private volatile Window window;
 
     public MaintenanceState(MaintenanceWindowRepository repository) {
@@ -53,8 +56,13 @@ public class MaintenanceState {
         }
     }
 
-    public synchronized void refresh() {
-        this.window = load();
+    public void refresh() {
+        refreshLock.lock();
+        try {
+            this.window = load();
+        } finally {
+            refreshLock.unlock();
+        }
     }
 
     public boolean isActive() {
