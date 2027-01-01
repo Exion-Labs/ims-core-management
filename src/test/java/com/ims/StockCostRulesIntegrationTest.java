@@ -168,6 +168,86 @@ class StockCostRulesIntegrationTest {
     }
 
     @Test
+    void missingCostsAreEnteredForManyLotsAtOnce() throws Exception {
+        String url = "/api/v1/stock/missing-costs";
+        UUID first = lot(10, null);
+        UUID second = lot(5, null);
+        UUID sold = lot(5, null);
+        shippedOrder(sold);
+        UUID known = lot(3, "7");
+        UUID lost = lot(1, null);
+        call(post(STOCK + "/" + lost + "/status"), Map.of("status", "LOST"), 200);
+        UUID priced = id(call(post("/api/v1/parts"), Map.of("ipn", "B-001", "name", "B",
+                "metadata", Map.of("costPrice", 12.5, "sellingPrice", 20, "currency", "USD")), 201));
+        UUID pricedLot = id(call(post(STOCK), Map.of("partId", priced, "locationId", location, "quantity", 2), 201));
+
+        callAs(clerk, get(url), null, 403);
+        JsonNode list = call(get(url), null, 200);
+        assertThat(list).hasSize(2);
+        JsonNode a = list.get(0);
+        assertThat(a.get("partIpn").asText()).isEqualTo("A-001");
+        assertThat(a.get("costPrice").isNull()).isTrue();
+        assertThat(a.get("priceCurrency").asText()).isEqualTo("USD");
+        assertThat(a.get("unitsInStock").decimalValue()).isEqualByComparingTo("15");
+        assertThat(a.get("unitsSold").decimalValue()).isEqualByComparingTo("5");
+        assertThat(a.get("stockItemIds")).hasSize(3);
+        assertThat(list.get(1).get("costPrice").decimalValue()).isEqualByComparingTo("12.5");
+        assertThat(list.get(1).get("sellingPrice").decimalValue()).isEqualByComparingTo("20");
+
+        Map<String, Object> costA = Map.of("partId", part, "unitCost", 40, "stockItemIds", List.of(first, second, sold, known, lost));
+        Map<String, Object> costB = Map.of("partId", priced, "unitCost", 13, "stockItemIds", List.of(pricedLot));
+        Map<String, Object> wrongPart = Map.of("partId", part, "unitCost", 13, "stockItemIds", List.of(pricedLot));
+        Map<String, Object> negative = Map.of("partId", priced, "unitCost", -1, "stockItemIds", List.of(pricedLot));
+        callAs(clerk, post(url), Map.of("costs", List.of(costA), "reason", "Starting stock"), 403);
+        call(post(url), Map.of("costs", List.of(costA), "reason", " "), 400);
+        call(post(url), Map.of("costs", List.of(costA, negative), "reason", "Starting stock"), 400);
+        call(post(url), Map.of("costs", List.of(costA, wrongPart), "reason", "Starting stock"), 400);
+        call(post(url), Map.of("costs", List.of(costA, costA), "reason", "Starting stock"), 400);
+        assertThat(call(get(url), null, 200)).hasSize(2);
+
+        JsonNode result = call(post(url), Map.of("costs", List.of(costA, costB), "reason", "Starting stock"), 200);
+        assertThat(result.get("saved").asInt()).isEqualTo(4);
+        assertThat(result.get("skipped").asInt()).isEqualTo(2);
+        assertThat(result.get("partPricesSaved").asInt()).isEqualTo(1);
+        for (UUID lot : List.of(first, second, sold)) {
+            assertCost(call(get(STOCK + "/" + lot), null, 200), "40");
+        }
+        assertCost(call(get(STOCK + "/" + known), null, 200), "7");
+        assertCost(call(get(STOCK + "/" + pricedLot), null, 200), "13");
+        assertThat(call(get(url), null, 200)).isEmpty();
+        assertThat(costPrice(part)).isEqualByComparingTo("40");
+        assertThat(costPrice(priced)).isEqualByComparingTo("12.5");
+        assertThat(jdbc.queryForObject("select count(*) from audit_event where action = 'CORRECT_COST' and reason = 'Starting stock' "
+                + "and entity_id in (?, ?, ?, ?)", Long.class, first, second, sold, pricedLot)).isEqualTo(4L);
+    }
+
+    @Test
+    void missingCostsLeaveThePartPriceAloneWhenItShouldNotChange() throws Exception {
+        String url = "/api/v1/stock/missing-costs";
+        UUID lot = lot(1, null);
+        Map<String, Object> free = Map.of("costs", List.of(Map.of("partId", part, "unitCost", 0, "stockItemIds", List.of(lot))), "reason", "Free");
+        assertThat(call(post(url), free, 200).get("partPricesSaved").asInt()).isZero();
+        assertCost(call(get(STOCK + "/" + lot), null, 200), "0");
+
+        UUID next = lot(1, null);
+        Map<String, Object> paid = Map.of("costs", List.of(Map.of("partId", part, "unitCost", 9, "stockItemIds", List.of(next))), "reason", "Bill");
+        JsonNode result = callAs(tokenWith("STOCK:VIEW", "STOCK:COST"), post(url), paid, 200);
+        assertThat(result.get("saved").asInt()).isEqualTo(1);
+        assertThat(result.get("partPricesSaved").asInt()).isZero();
+        assertThat(call(get("/api/v1/parts/" + part), null, 200).get("metadata").has("costPrice")).isFalse();
+
+        UUID foreign = id(call(post("/api/v1/parts"), Map.of("ipn", "C-001", "name", "C", "metadata", Map.of("currency", "EUR")), 201));
+        UUID foreignLot = id(call(post(STOCK), Map.of("partId", foreign, "locationId", location, "quantity", 1), 201));
+        assertThat(call(get(url), null, 200).get(0).get("priceCurrency").asText()).isEqualTo("EUR");
+        assertThat(call(post(url), Map.of("costs", List.of(Map.of("partId", foreign, "unitCost", 9, "stockItemIds", List.of(foreignLot))),
+                "reason", "Bill"), 200).get("partPricesSaved").asInt()).isZero();
+    }
+
+    private BigDecimal costPrice(UUID partId) throws Exception {
+        return call(get("/api/v1/parts/" + partId), null, 200).get("metadata").get("costPrice").decimalValue();
+    }
+
+    @Test
     void usersWithoutCostPermissionCanSaveStockButNeverSeeOrEnterACost() throws Exception {
         Map<String, Object> body = new HashMap<>(Map.of("partId", part, "locationId", location, "quantity", 5));
         UUID unknown = id(callAs(clerk, post(STOCK), body, 201));

@@ -27,6 +27,9 @@ public interface StockItemRepository extends JpaRepository<StockItem, UUID>, Jpa
     @Query("select s from StockItem s where s.id in :ids order by s.id asc")
     List<StockItem> findAllByIdInForUpdateOrderByIdAsc(@Param("ids") Collection<UUID> ids);
 
+    @Query("select s from StockItem s where s.purchasePrice is null and s.quantity > 0 order by s.createdAt asc, s.id asc")
+    List<StockItem> findWithoutCost();
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from StockItem s where s.partId = :partId and s.status in ('OK', 'ATTENTION') and s.building = false and s.customerId is null and s.installedInId is null and s.quantity > 0 order by s.createdAt asc, s.id asc")
     List<StockItem> findAvailableFifoByPartIdForUpdate(@Param("partId") UUID partId, Pageable pageable);

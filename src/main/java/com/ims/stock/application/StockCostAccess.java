@@ -23,6 +23,10 @@ public final class StockCostAccess {
         return has(COST);
     }
 
+    public static boolean canEditParts() {
+        return has("PART:UPDATE");
+    }
+
     /** Removes the cost from a lot that is about to be returned to a user who may not see it. */
     public static StockService.StockItemView forCurrentUser(StockService.StockItemView v) {
         if (v == null || canView()) {

@@ -48,6 +48,7 @@ public class StockController {
     private final BarcodeService barcodeService;
     private final StockReconciliationJob reconciliationJob;
     private final StockValuationService valuationService;
+    private final MissingStockCostService missingCostService;
 
     public StockController(
             StockLocationService locationService,
@@ -55,7 +56,8 @@ public class StockController {
             PartQuickSummaryService quickSummaryService,
             BarcodeService barcodeService,
             StockReconciliationJob reconciliationJob,
-            StockValuationService valuationService
+            StockValuationService valuationService,
+            MissingStockCostService missingCostService
     ) {
         this.locationService = locationService;
         this.stockService = stockService;
@@ -63,6 +65,7 @@ public class StockController {
         this.barcodeService = barcodeService;
         this.reconciliationJob = reconciliationJob;
         this.valuationService = valuationService;
+        this.missingCostService = missingCostService;
     }
 
     // =========================================================================
@@ -239,6 +242,20 @@ public class StockController {
             @Valid @RequestBody StockService.ChangeStockCostCommand command
     ) {
         return stockService.correctCost(id, command);
+    }
+
+    @GetMapping("/stock/missing-costs")
+    @PreAuthorize("hasAuthority('STOCK:COST')")
+    public List<MissingStockCostService.MissingCostPartView> listMissingCosts() {
+        return missingCostService.listMissingCosts();
+    }
+
+    @PostMapping("/stock/missing-costs")
+    @PreAuthorize("hasAuthority('STOCK:COST')")
+    public MissingStockCostService.EnterMissingCostsResult enterMissingCosts(
+            @Valid @RequestBody MissingStockCostService.EnterMissingCostsCommand command
+    ) {
+        return missingCostService.enterMissingCosts(command, StockCostAccess.canEditParts());
     }
 
     @PostMapping("/stock-items/{id}/write-down")

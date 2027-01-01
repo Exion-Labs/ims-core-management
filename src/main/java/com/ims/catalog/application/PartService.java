@@ -1007,6 +1007,10 @@ public class PartService {
         String catName = p.getCategoryId() != null
                 ? categoryRepository.findById(p.getCategoryId()).map(PartCategory::getPathString).orElse(null)
                 : null;
+        return toPartSnapshot(p, catName);
+    }
+
+    static PartSnapshot toPartSnapshot(Part p, String catName) {
         return new PartSnapshot(
                 p.getId(), p.getIpn(), p.getRevision(), p.getName(), p.getDescription(),
                 p.getCategoryId(), catName, p.getUnit(), p.getMinimumStock(),
