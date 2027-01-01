@@ -39,6 +39,7 @@ import com.ims.identity.infrastructure.persistence.UserAccountRepository;
 import com.ims.identity.infrastructure.persistence.UserRoleAssignmentRepository;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
+import com.ims.shared.exception.ForbiddenException;
 import com.ims.shared.exception.RateLimitedException;
 import com.ims.shared.exception.ResourceNotFoundException;
 import com.ims.shared.exception.ValidationException;
@@ -251,15 +252,15 @@ public class TenantManagementService {
         if (logoUrl != null) {
             tenant.setLogoUrl(logoUrl.trim());
         }
-        BusinessVertical targetVertical = null;
-        if (businessVertical != null && !businessVertical.isBlank()) {
-            targetVertical = BusinessVertical.fromString(businessVertical);
-            tenant.setBusinessVertical(targetVertical.name());
+        if (businessVertical != null && !businessVertical.isBlank() && !businessVertical.trim().equalsIgnoreCase(tenant.getBusinessVertical())) {
+            throw new BusinessRuleException(
+                    "Business type is locked to " + tenant.getBusinessVertical() + " and cannot be changed after tenant creation"
+            );
         }
         tenant.setUpdatedAt(Instant.now());
         Tenant saved = tenantRepository.save(tenant);
-        if (applyDashboardPreset && targetVertical != null) {
-            dashboardService.applyTenantPreset(targetVertical);
+        if (applyDashboardPreset) {
+            dashboardService.applyTenantPreset(BusinessVertical.fromString(saved.getBusinessVertical()));
         }
         auditRecorder.record(IdentityAuditEntry.editOrganization(before, toOrganizationSnapshot(saved)));
         return saved;
@@ -372,7 +373,10 @@ public class TenantManagementService {
     }
 
     @Transactional
-    public UserWithRolesView updateUserRoles(UUID userId, List<UUID> roleIds) {
+    public UserWithRolesView updateUserRoles(UUID actorUserId, UUID userId, List<UUID> roleIds) {
+        if (userId.equals(actorUserId)) {
+            throw new ForbiddenException("You cannot change your own role. Ask another administrator to change it.");
+        }
         UUID tenantId = TenantContext.require();
         UserAccount user = userAccountRepository.findByTenantIdAndId(tenantId, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));

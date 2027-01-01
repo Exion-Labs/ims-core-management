@@ -120,10 +120,11 @@ public class TenantSettingsController {
     @PutMapping("/settings/users/{userId}/roles")
     @PreAuthorize("hasAuthority('ADMIN:UPDATE')")
     public TenantManagementService.UserWithRolesView updateUserRoles(
+            @AuthenticationPrincipal TenantUserPrincipal principal,
             @PathVariable UUID userId,
             @Valid @RequestBody UserRoleUpdateDto dto
     ) {
-        return managementService.updateUserRoles(userId, dto.roleIds());
+        return managementService.updateUserRoles(principal.userId(), userId, dto.roleIds());
     }
 
     @GetMapping("/settings/roles")
