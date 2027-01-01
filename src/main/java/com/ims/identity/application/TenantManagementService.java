@@ -89,7 +89,10 @@ public class TenantManagementService {
             List<EntitlementFacade.EffectiveFeature> featureDetails
     ) {}
 
-    /** Details printed on bills. Null keeps the current value, and an empty text clears it. */
+    /**
+     * Details printed on bills. Null keeps the current value. An empty text clears {@code address}, {@code phone} and
+     * {@code terms} only. {@code style} is STANDARD or CASH_CREDIT_MEMO, and STANDARD restores the standard layout.
+     */
     public record BillDetails(String address, String phone, String terms, String style) {
         static final BillDetails UNCHANGED = new BillDetails(null, null, null, null);
     }

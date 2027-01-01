@@ -64,7 +64,8 @@ public class PartnerQueryService implements PartnerReadPort {
                 .or(() -> addresses.stream().findFirst())
                 .map(a -> Stream.of(a.getLine1(), a.getLine2(),
                                 Stream.of(a.getCity(), a.getStateRegion(), a.getPostalCode())
-                                        .filter(v -> v != null && !v.isBlank()).collect(Collectors.joining(", ")))
+                                        .filter(v -> v != null && !v.isBlank()).collect(Collectors.joining(", ")),
+                                a.getCountry())
                         .filter(v -> v != null && !v.isBlank()).toList())
                 .orElse(List.of());
     }

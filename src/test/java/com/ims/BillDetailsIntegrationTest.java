@@ -81,10 +81,18 @@ class BillDetailsIntegrationTest {
 
         // 23 x 50 x 797 = 916,550.00, less 22.5 %.
         assertThat(send(get(order + "/document"), null).getContentAsString()).contains("Cash/Credit Memo", ": Asiri Perera",
-                "96 Lake Road", "Nittambuwa", "@ 22.5 %", "206,223.75", "710,326.25", "1,150.00",
+                "96 Lake Road", "Nittambuwa</div><div>SL</div>", "@ 22.5 %", "206,223.75", "710,326.25", "1,150.00",
                 "Seven Hundred Ten Thousand Three Hundred Twenty Six and Cents Twenty Five Only", "&lt;will&gt;");
         byte[] pdf = send(get(order + "/document.pdf"), null).getContentAsByteArray();
         assertThat(new String(pdf, 0, 5, java.nio.charset.StandardCharsets.US_ASCII)).isEqualTo("%PDF-");
+
+        // One shipment that completes the order gives the memo its number. Several shipments do not.
+        UUID part = id(call(post("/api/v1/parts"), Map.of("ipn", "S-001", "name", "Oil seal", "salable", true), 201));
+        UUID shelf = id(call(post("/api/v1/stock-locations"), Map.of("name", "Shelf"), 201));
+        call(post("/api/v1/stock-items"), Map.of("partId", part, "locationId", shelf, "quantity", 10, "status", "OK"), 201);
+        assertThat(memoAfterShipping(customer, part, shelf, 4)).contains(": INV-1<");
+        assertThat(memoAfterShipping(customer, part, shelf, 1)).doesNotContain("INV-").contains(": SO-");
+        assertThat(memoAfterShipping(customer, part, shelf, 1, 3)).doesNotContain("INV-").contains(": SO-");
 
         call(patch(settings), Map.of("phone", ""), 200);
         assertThat(call(get("/api/v1/me"), null, 200).get("tenantPhone").isNull()).isTrue();
@@ -101,6 +109,21 @@ class BillDetailsIntegrationTest {
             request.contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(body));
         }
         return mockMvc.perform(request).andReturn().getResponse();
+    }
+
+    /** Ships an order of 4 in the given quantities, with the invoice numbers INV-1, INV-2 and so on. */
+    private String memoAfterShipping(UUID customer, UUID part, UUID shelf, int... quantities) throws Exception {
+        String order = "/api/v1/sales-orders/" + id(call(post("/api/v1/sales-orders"), Map.of("customerId", customer), 201));
+        UUID line = id(call(post(order + "/lines"), Map.of("partId", part, "quantity", 4, "salePrice", 79), 201).get("lines").get(0));
+        call(post(order + "/issue"), null, 200);
+        for (int i = 0; i < quantities.length; i++) {
+            UUID shipment = id(call(post(order + "/shipments"), Map.of(), 201));
+            UUID stock = id(call(get("/api/v1/stock-items?partId=" + part + "&locationId=" + shelf), null, 200).get("content").get(0));
+            call(post(order + "/allocate"),
+                    Map.of("lineItemId", line, "shipmentId", shipment, "stockItemId", stock, "quantity", quantities[i]), 201);
+            call(post(order + "/shipments/" + shipment + "/complete"), Map.of("invoiceNumber", "INV-" + (i + 1)), 200);
+        }
+        return send(get(order + "/document"), null).getContentAsString();
     }
 
     private JsonNode call(MockHttpServletRequestBuilder request, Object body, int expectedStatus) throws Exception {

@@ -66,14 +66,11 @@ public class SalesBillService {
     }
 
     static String renderMemo(SalesOrderView order, TenantReadPort.BillProfile shop, List<String> customerAddress) {
-        SalesOrderShipmentView shipment = order.shipments().stream()
-                .filter(s -> s.shipped() && hasText(s.invoiceNumber())).findFirst()
-                .or(() -> order.shipments().stream().filter(SalesOrderShipmentView::shipped).findFirst())
-                .or(() -> order.shipments().stream().findFirst())
-                .orElse(null);
+        // The memo lists the whole order, so it uses a shipment's number and date only when that one shipment completed it.
+        List<SalesOrderShipmentView> shipped = order.shipments().stream().filter(SalesOrderShipmentView::shipped).toList();
+        SalesOrderShipmentView shipment = "SHIPPED".equals(order.status()) && shipped.size() == 1 ? shipped.getFirst() : null;
         String number = shipment != null && hasText(shipment.invoiceNumber()) ? shipment.invoiceNumber() : order.reference();
-        LocalDate date = shipment != null && shipment.shipmentDate() != null ? shipment.shipmentDate()
-                : order.shipmentDate() != null ? order.shipmentDate() : order.orderDate();
+        LocalDate date = shipment != null && shipment.shipmentDate() != null ? shipment.shipmentDate() : order.orderDate();
 
         StringBuilder rows = new StringBuilder();
         BigDecimal totalQuantity = BigDecimal.ZERO;
