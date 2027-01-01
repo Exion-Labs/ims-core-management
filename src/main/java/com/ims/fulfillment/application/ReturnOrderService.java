@@ -36,6 +36,7 @@ import com.ims.shared.HtmlDocumentBuilder;
 import com.ims.shared.Money;
 import com.ims.shared.OrderDiscountCalculator;
 import com.ims.shared.PaymentTermsUtils;
+import com.ims.shared.WalkInGuest;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
 import com.ims.shared.exception.ResourceNotFoundException;
@@ -148,7 +149,8 @@ public class ReturnOrderService {
             List<ReturnOrderLineView> lines,
             List<ReturnOrderSettlementView> settlements,
             Instant createdAt,
-            Instant updatedAt
+            Instant updatedAt,
+            String guestName
     ) {}
 
     public record CreateReturnOrderCommand(
@@ -356,6 +358,10 @@ public class ReturnOrderService {
             throw new ValidationException("customerId is required");
         }
         PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(cmd.customerId());
+        if (customer.walkIn() && cmd.salesOrderId() == null) {
+            throw new BusinessRuleException("WALK_IN_RETURN_ORDER_REQUIRED",
+                    "Select the original sales order. The walk-in record is shared by unrelated guests.");
+        }
         SalesOrder linkedSo = null;
         if (cmd.salesOrderId() != null) {
             linkedSo = salesOrderRepository.findById(cmd.salesOrderId())
@@ -410,6 +416,19 @@ public class ReturnOrderService {
         ReturnOrderView view = toView(saved, true);
         auditRecorder.record(FulfillmentAuditEntry.editRma(before, toRmaSnapshot(view)));
         return view;
+    }
+
+    /** The guest of the original order, or null for a registered customer. */
+    private WalkInGuest guestOf(ReturnOrder ro) {
+        if (!customerProvisioningPort.isWalkInCustomer(ro.getCustomerId())) {
+            return null;
+        }
+        return Optional.ofNullable(ro.getSalesOrderId())
+                .flatMap(salesOrderRepository::findById)
+                .filter(SalesOrder::isWalkIn)
+                .map(so -> new WalkInGuest(so.getGuestName(), so.getGuestPhone()))
+                // Returns from earlier versions may not refer to an order.
+                .orElseGet(() -> new WalkInGuest("Walk-in guest", null));
     }
 
     private void assertCreditTermsEditable(ReturnOrder ro) {
@@ -471,6 +490,11 @@ public class ReturnOrderService {
         }
 
         SalesOrderLineItem matchedSoLine = resolveSalesOrderLine(ro, resolvedStockId, resolvedPartId, cmd.salesOrderLineItemId());
+        if (customerProvisioningPort.isWalkInCustomer(ro.getCustomerId())
+                && (matchedSoLine == null || !matchedSoLine.getSalesOrderId().equals(ro.getSalesOrderId()))) {
+            throw new BusinessRuleException("WALK_IN_RETURN_LINE",
+                    "The item is not on the original sales order. The walk-in record is shared by unrelated guests.");
+        }
         BigDecimal unitCredit;
         boolean priceOverridden = cmd.unitCreditPrice() != null;
         if (priceOverridden) {
@@ -777,6 +801,9 @@ public class ReturnOrderService {
             if (!existing.getCustomerId().equals(ro.getCustomerId())) {
                 throw new BusinessRuleException("Replacement sales order must belong to the same customer");
             }
+            if (existing.isWalkIn() && !guestOf(ro).name().equalsIgnoreCase(existing.getGuestName())) {
+                throw new BusinessRuleException("Replacement sales order must belong to the same walk-in guest");
+            }
             if (!existing.getCurrency().equalsIgnoreCase(ro.getCurrency())) {
                 throw new BusinessRuleException("Replacement sales order currency (" + existing.getCurrency() + ") must match RMA currency (" + ro.getCurrency() + ")");
             }
@@ -788,20 +815,22 @@ public class ReturnOrderService {
             String desc = cmd != null && cmd.description() != null && !cmd.description().isBlank()
                     ? cmd.description()
                     : "Replacement for " + ro.getReference();
-            SalesOrderService.SalesOrderView created = salesOrderService.createSalesOrder(
-                    new SalesOrderService.CreateSalesOrderCommand(
-                            ro.getCustomerId(),
-                            ro.getReference(),
-                            desc,
-                            ro.getCurrency(),
-                            cmd != null ? cmd.targetDate() : null,
-                            cmd != null ? cmd.notes() : null,
-                            "NONE",
-                            BigDecimal.ZERO,
-                            null,
-                            null
-                    )
+            WalkInGuest guest = guestOf(ro);
+            var order = new SalesOrderService.CreateSalesOrderCommand(
+                    guest != null ? null : ro.getCustomerId(),
+                    ro.getReference(),
+                    desc,
+                    ro.getCurrency(),
+                    cmd != null ? cmd.targetDate() : null,
+                    cmd != null ? cmd.notes() : null,
+                    "NONE",
+                    BigDecimal.ZERO,
+                    null,
+                    null
             );
+            SalesOrderService.SalesOrderView created = guest != null
+                    ? salesOrderService.createWalkInOrder(guest, order)
+                    : salesOrderService.createSalesOrder(order);
             if (cmd != null && cmd.lines() != null) {
                 for (SalesOrderService.AddSalesOrderLineCommand lineCmd : cmd.lines()) {
                     salesOrderService.addLineItem(created.id(), lineCmd);
@@ -1121,7 +1150,7 @@ public class ReturnOrderService {
                         ro.reference(),
                         "RETURN CREDIT / EXCHANGE " + ro.reference(),
                         "Customer",
-                        ro.customerName(),
+                        ro.guestName() != null ? ro.guestName() : ro.customerName(),
                         ro.status(),
                         ro.resolutionType(),
                         ro.currency()
@@ -1533,7 +1562,8 @@ public class ReturnOrderService {
                 lineViews,
                 settlementViews,
                 ro.getCreatedAt(),
-                ro.getUpdatedAt()
+                ro.getUpdatedAt(),
+                origSo != null ? origSo.getGuestName() : null
         );
     }
 }

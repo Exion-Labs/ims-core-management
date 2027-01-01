@@ -28,6 +28,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -37,7 +38,7 @@ import java.util.UUID;
 @RequiresFeature(Feature.PURCHASING)
 public class PurchaseOrderController {
 
-    public record ReceiveBatchPayload(List<PurchaseOrderService.ReceiveLineRequest> lines) {}
+    public record ReceiveBatchPayload(List<PurchaseOrderService.ReceiveLineRequest> lines, LocalDate receivedDate) {}
 
     private final PurchaseOrderService purchaseOrderService;
 
@@ -80,7 +81,7 @@ public class PurchaseOrderController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAuthority('ORDER:CREATE')")
+    @PreAuthorize("hasAuthority('ORDER:CREATE') and (!#command.saveAsSupplier() or hasAuthority('COMPANY:CREATE'))")
     public PurchaseOrderService.PurchaseOrderView createPurchaseOrder(
             @Valid @RequestBody PurchaseOrderService.CreatePurchaseOrderCommand command
     ) {
@@ -165,7 +166,8 @@ public class PurchaseOrderController {
             @PathVariable UUID id,
             @Valid @RequestBody ReceiveBatchPayload payload
     ) {
-        return purchaseOrderService.receiveLineItems(id, payload != null ? payload.lines() : List.of());
+        return purchaseOrderService.receiveLineItems(id, payload != null ? payload.lines() : List.of(),
+                payload != null ? payload.receivedDate() : null);
     }
 
     @GetMapping(value = "/{id}/document", produces = MediaType.TEXT_HTML_VALUE)

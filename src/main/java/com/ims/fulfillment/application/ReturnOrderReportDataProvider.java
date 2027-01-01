@@ -28,7 +28,7 @@ public class ReturnOrderReportDataProvider implements ReportDataProvider {
         Map<String, Object> model = new HashMap<>();
         model.put("id", ro.id().toString());
         model.put("reference", ro.reference());
-        model.put("customerName", ro.customerName());
+        model.put("customerName", ro.guestName() != null ? ro.guestName() : ro.customerName());
         model.put("status", ro.status());
         model.put("resolutionType", ro.resolutionType());
         model.put("currency", ro.currency());

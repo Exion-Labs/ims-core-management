@@ -41,6 +41,18 @@ stateDiagram-v2
 - Transitions `PLACED -> IN_PROGRESS`, and automatically transitions to `COMPLETE` (setting `completeDate`) once all line items reach full received quantity.
 - Generates printable PO HTML/PDF documents via `PurchaseOrderReportDataProvider`.
 
+### 2.3 Payment Terms & Due Date
+- `NET_15`, `NET_30`, and `NET_60` count from the latest receipt. The due date is empty until the first receipt, and each later receipt moves it.
+- `POST /api/v1/purchase-orders/{id}/receive` accepts an optional `receivedDate` (default: today), which is stored as `lastDeliveryDate`.
+- `DUE_ON_RECEIPT` is due on the date on which the order is placed, and `CUSTOM` requires a due date. Neither changes when items are received. A due date that is sent together with `NET` terms also stays fixed.
+- Orders that were placed before migration `V41` keep their due dates until their terms are edited. Pending orders with `NET` terms follow the delivery rule.
+
+### 2.4 Walk-in Purchases (`Feature.WALK_IN`)
+- `POST /api/v1/purchase-orders` accepts either `supplierId` or `guestName` with an optional `guestPhone`. A walk-in purchase refers to one shared supplier per tenant (`Company.walkInSupplier`), and the seller is stored on the order. With `saveAsSupplier`, the seller becomes a supplier and the order is an ordinary order. This requires `COMPANY:CREATE`.
+- A line on a walk-in purchase names the catalog item in `partId`, and `unitPrice` is required. The service finds or creates the `SupplierPart` of the shared supplier with a pack quantity of 1. These supplier parts are excluded from the supplier list of the item, price comparisons, and purchase suggestions.
+- The order is always due on receipt and must be paid in full before items are received (`WALK_IN_MUST_PAY_IN_FULL`). Supplier credit notes cannot be used as payment.
+- A supplier return requires the original order. It is settled by a refund or an offset against that order, but not by a supplier credit note.
+
 ---
 
 ## 3. Business Invariants

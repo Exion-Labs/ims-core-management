@@ -77,7 +77,7 @@ public class SalesOrderController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAuthority('ORDER:CREATE')")
+    @PreAuthorize("hasAuthority('ORDER:CREATE') and (!#cmd.saveAsCustomer() or hasAuthority('COMPANY:CREATE'))")
     public SalesOrderService.SalesOrderView create(@Valid @RequestBody SalesOrderService.CreateSalesOrderCommand cmd) {
         return salesOrderService.createSalesOrder(cmd);
     }
@@ -124,6 +124,15 @@ public class SalesOrderController {
     @PreAuthorize("hasAuthority('ORDER:UPDATE')")
     public SalesOrderService.SalesOrderView issue(@PathVariable UUID id) {
         return salesOrderService.issueSalesOrder(id);
+    }
+
+    @PostMapping("/{id}/credit-approval")
+    @PreAuthorize("hasAuthority('ORDER:CREDIT_APPROVE')")
+    public SalesOrderService.SalesOrderView approveCredit(
+            @PathVariable UUID id,
+            @Valid @RequestBody SalesOrderService.ApproveCreditCommand cmd
+    ) {
+        return salesOrderService.approveCredit(id, cmd);
     }
 
     @PostMapping("/{id}/shipments")

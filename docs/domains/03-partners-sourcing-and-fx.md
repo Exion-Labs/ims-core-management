@@ -24,6 +24,7 @@ erDiagram
 - Always-on core module (`Feature.COMPANIES`).
 - A single `Company` can carry any combination of role flags: `supplier`, `manufacturer`, `customer`, `internalCompany`.
 - Supports multiple `Contact` persons and typed `Address`es (primary/shipping/billing) with `isPrimary` designation.
+- With `Feature.WALK_IN`, each tenant has up to two shared records: one customer (`walkIn`) and one supplier (`walkInSupplier`) for all walk-in orders. The system creates them when they are first needed. They cannot be edited or deleted, and `GET /api/v1/companies?walkIn=false` excludes them.
 
 ### 2.2 AML & AVL (`ManufacturerPart` & `SupplierPart`)
 - **Manufacturer Part (MPN)**: Links a `Part` to a `manufacturer` company and manufacturer part number (`mpn`), datasheet/link, and packaging details.

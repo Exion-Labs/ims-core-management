@@ -18,6 +18,7 @@ import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.partner.spi.CurrencyConversionPort;
 import com.ims.partner.spi.PartnerReadPort;
+import com.ims.partner.spi.SupplierProvisioningPort;
 import com.ims.purchasing.domain.model.PurchaseOrder;
 import com.ims.purchasing.domain.model.PurchaseOrderExtraLine;
 import com.ims.purchasing.domain.model.PurchaseOrderLineItem;
@@ -34,6 +35,7 @@ import com.ims.shared.HtmlDocumentBuilder;
 import com.ims.shared.Money;
 import com.ims.shared.OrderDiscountCalculator;
 import com.ims.shared.PaymentTermsUtils;
+import com.ims.shared.WalkInGuest;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
 import com.ims.shared.exception.ResourceNotFoundException;
@@ -183,8 +185,16 @@ public class PurchaseOrderService {
             List<PurchaseOrderExtraLineView> extraLines,
             List<PurchaseOrderPaymentView> payments,
             Instant createdAt,
-            Instant updatedAt
-    ) {}
+            Instant updatedAt,
+            LocalDate lastDeliveryDate,
+            String guestName,
+            String guestPhone
+    ) {
+        /** The name for documents and lists: the walk-in seller, or the registered supplier. */
+        public String boughtFrom() {
+            return guestName != null ? guestName : supplierName;
+        }
+    }
 
     public record AvailableSupplierCreditItem(
             UUID settlementId,
@@ -213,8 +223,12 @@ public class PurchaseOrderService {
             List<AvailableSupplierCreditItem> availableCreditNotes
     ) {}
 
+    /**
+     * Contains either a registered supplier or the details of a walk-in seller. {@code saveAsSupplier} creates a
+     * supplier from those details, and the order is then an ordinary order.
+     */
     public record CreatePurchaseOrderCommand(
-            @NotNull(message = "supplierId is required") UUID supplierId,
+            UUID supplierId,
             @Size(max = 500) String description,
             @Size(max = 120) String supplierReference,
             @Size(min = 3, max = 3) String currency,
@@ -226,7 +240,10 @@ public class PurchaseOrderService {
             @Digits(integer = 13, fraction = 6)
             BigDecimal discountValue,
             @Size(max = 24) String paymentTerms,
-            LocalDate dueDate
+            LocalDate dueDate,
+            @Size(max = 150) String guestName,
+            @Size(max = 40) String guestPhone,
+            boolean saveAsSupplier
     ) {}
 
     public record UpdatePurchaseOrderPaymentTermsCommand(
@@ -234,8 +251,9 @@ public class PurchaseOrderService {
             LocalDate dueDate
     ) {}
 
+    /** A walk-in purchase names the catalog item in {@code partId}. Every other order names a supplier part. */
     public record AddLineItemCommand(
-            @NotNull(message = "supplierPartId is required") UUID supplierPartId,
+            UUID supplierPartId,
             @NotNull(message = "quantity is required")
             @Positive(message = "quantity must be > 0")
             @Digits(integer = 15, fraction = 4)
@@ -250,7 +268,8 @@ public class PurchaseOrderService {
             UUID destinationLocationId,
             LocalDate targetDate,
             @Size(max = 120) String reference,
-            @Size(max = 500) String notes
+            @Size(max = 500) String notes,
+            UUID partId
     ) {}
 
     public record UpdateLineItemCommand(
@@ -333,6 +352,7 @@ public class PurchaseOrderService {
     private final PurchaseReturnSettlementRepository rtvSettlementRepository;
     private final PurchaseReturnOrderRepository rtvRepository;
     private final PartnerReadPort partnerReadPort;
+    private final SupplierProvisioningPort supplierProvisioningPort;
     private final CurrencyConversionPort currencyConversionPort;
     private final CatalogReadPort catalogReadPort;
     private final StockReadPort stockReadPort;
@@ -353,6 +373,7 @@ public class PurchaseOrderService {
             PurchaseReturnSettlementRepository rtvSettlementRepository,
             PurchaseReturnOrderRepository rtvRepository,
             PartnerReadPort partnerReadPort,
+            SupplierProvisioningPort supplierProvisioningPort,
             CurrencyConversionPort currencyConversionPort,
             CatalogReadPort catalogReadPort,
             StockReadPort stockReadPort,
@@ -372,6 +393,7 @@ public class PurchaseOrderService {
         this.rtvSettlementRepository = rtvSettlementRepository;
         this.rtvRepository = rtvRepository;
         this.partnerReadPort = partnerReadPort;
+        this.supplierProvisioningPort = supplierProvisioningPort;
         this.currencyConversionPort = currencyConversionPort;
         this.catalogReadPort = catalogReadPort;
         this.stockReadPort = stockReadPort;
@@ -402,7 +424,9 @@ public class PurchaseOrderService {
                 preds.add(cb.or(
                         cb.like(cb.lower(root.get("reference")), pat),
                         cb.like(cb.lower(cb.coalesce(root.get("description"), "")), pat),
-                        cb.like(cb.lower(cb.coalesce(root.get("supplierReference"), "")), pat)
+                        cb.like(cb.lower(cb.coalesce(root.get("supplierReference"), "")), pat),
+                        cb.like(cb.lower(cb.coalesce(root.get("guestName"), "")), pat),
+                        cb.like(cb.coalesce(root.get("guestPhone"), ""), pat)
                 ));
             }
             if (status != null && !status.isBlank()) {
@@ -501,10 +525,23 @@ public class PurchaseOrderService {
 
     @Transactional
     public PurchaseOrderView createPurchaseOrder(CreatePurchaseOrderCommand cmd) {
-        if (cmd.supplierId() == null) {
-            throw new ValidationException("supplierId is required");
+        WalkInGuest guest = WalkInGuest.fromRequest(
+                cmd.supplierId(), cmd.guestName(), cmd.guestPhone(), cmd.saveAsSupplier(), "supplier");
+        if (guest == null) {
+            PartnerReadPort.CompanySummary supplier = partnerReadPort.requireCompanySummary(cmd.supplierId());
+            if (supplier.walkIn()) {
+                throw new ValidationException("Enter the name of the walk-in seller instead of selecting the shared record.");
+            }
+            return createOrder(supplier, null, cmd);
         }
-        PartnerReadPort.CompanySummary supplier = partnerReadPort.requireCompanySummary(cmd.supplierId());
+        entitlementFacade.requireFeature(Feature.WALK_IN);
+        UUID supplierId = cmd.saveAsSupplier()
+                ? supplierProvisioningPort.createSupplier(guest.name(), guest.phone())
+                : supplierProvisioningPort.ensureWalkInSupplier();
+        return createOrder(partnerReadPort.requireCompanySummary(supplierId), cmd.saveAsSupplier() ? null : guest, cmd);
+    }
+
+    private PurchaseOrderView createOrder(PartnerReadPort.CompanySummary supplier, WalkInGuest guest, CreatePurchaseOrderCommand cmd) {
         if (!supplier.supplier()) {
             throw new BusinessRuleException("Company is not marked as a supplier");
         }
@@ -521,15 +558,19 @@ public class PurchaseOrderService {
         OrderDiscountCalculator.NormalizedHeaderDiscount headerDiscount =
                 OrderDiscountCalculator.normalizeHeaderDiscount(cmd.discountType(), cmd.discountValue());
         PaymentTermsUtils.ResolvedTerms resolvedTerms = PaymentTermsUtils.resolveTermsAndDueDate(
-                cmd.paymentTerms(),
-                cmd.dueDate(),
+                guest != null ? PaymentTermsUtils.PaymentTerms.DUE_ON_RECEIPT.name() : cmd.paymentTerms(),
+                guest != null ? null : cmd.dueDate(),
                 supplier.defaultPaymentTerms(),
-                businessDates.today()
+                businessDates.today(),
+                null
         );
 
         PurchaseOrder po = new PurchaseOrder();
         po.setReference(sequenceService.nextReference("PO"));
         po.setSupplierId(supplier.id());
+        if (guest != null) {
+            po.setGuest(guest);
+        }
         po.setDescription(cmd.description());
         po.setSupplierReference(cmd.supplierReference());
         po.setStatus(PurchaseOrder.Status.PENDING.name());
@@ -537,8 +578,7 @@ public class PurchaseOrderService {
         po.setDiscountType(headerDiscount.type().name());
         po.setDiscountValue(headerDiscount.value());
         po.setPaymentStatus("UNPAID");
-        po.setPaymentTerms(resolvedTerms.terms().name());
-        po.setDueDate(resolvedTerms.dueDate());
+        po.applyTerms(resolvedTerms);
         po.setDestinationLocationId(cmd.destinationLocationId());
         po.setTargetDate(cmd.targetDate());
         po.setNotes(cmd.notes());
@@ -555,6 +595,9 @@ public class PurchaseOrderService {
         if (PurchaseOrder.Status.CANCELLED.name().equals(po.getStatus())) {
             throw new ConflictException("Cannot update payment terms on a cancelled purchase order");
         }
+        if (po.isWalkIn()) {
+            throw new BusinessRuleException("WALK_IN_TERMS", "A walk-in order is always due on receipt.");
+        }
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
         LocalDate anchor = po.getIssueDate() != null
                 ? po.getIssueDate()
@@ -563,10 +606,10 @@ public class PurchaseOrderService {
                 cmd.paymentTerms(),
                 cmd.dueDate(),
                 null,
-                anchor
+                anchor,
+                po.getLastDeliveryDate()
         );
-        po.setPaymentTerms(resolved.terms().name());
-        po.setDueDate(resolved.dueDate());
+        po.applyTerms(resolved);
         PurchaseOrder saved = poRepository.saveAndFlush(po);
         PurchaseOrderView view = toPurchaseOrderView(saved);
         auditRecorder.record(PurchasingAuditEntry.editPo(before, toPoSnapshot(view)));
@@ -581,14 +624,11 @@ public class PurchaseOrderService {
             throw new ConflictException("Cannot add line items to a completed or cancelled PO");
         }
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
-        if (cmd.supplierPartId() == null) {
-            throw new ValidationException("supplierPartId is required");
-        }
         if (cmd.quantity() == null || cmd.quantity().compareTo(BigDecimal.ZERO) <= 0) {
             throw new ValidationException("Order quantity (packs) must be positive");
         }
 
-        PartnerReadPort.SupplierPartSummary sp = partnerReadPort.getSupplierPart(cmd.supplierPartId());
+        PartnerReadPort.SupplierPartSummary sp = partnerReadPort.getSupplierPart(resolveSupplierPart(po, cmd));
         if (!sp.supplierId().equals(po.getSupplierId())) {
             throw new BusinessRuleException("SupplierPart belongs to a different supplier");
         }
@@ -637,6 +677,27 @@ public class PurchaseOrderService {
         PurchaseOrderView view = toPurchaseOrderView(po);
         auditRecorder.record(PurchasingAuditEntry.editPo(before, toPoSnapshot(view)));
         return view;
+    }
+
+    /** The user picks a catalog item on a walk-in purchase, because the seller has no list of supplier parts. */
+    private UUID resolveSupplierPart(PurchaseOrder po, AddLineItemCommand cmd) {
+        if (!po.isWalkIn()) {
+            if (cmd.supplierPartId() == null) {
+                throw new ValidationException("supplierPartId is required");
+            }
+            return cmd.supplierPartId();
+        }
+        if (cmd.partId() == null || cmd.supplierPartId() != null) {
+            throw new ValidationException("Select the item by partId on a walk-in purchase");
+        }
+        CatalogReadPort.PartSummary part = catalogReadPort.requirePartSummary(cmd.partId());
+        if (part.isService()) {
+            throw new BusinessRuleException("SERVICE_NOT_PURCHASEABLE: Services cannot be added to a purchase order");
+        }
+        if (!part.active() || !part.purchaseable()) {
+            throw new BusinessRuleException("ITEM_NOT_PURCHASEABLE", "'" + part.name() + "' is inactive or cannot be purchased.");
+        }
+        return supplierProvisioningPort.ensureWalkInSupplierPart(part.id());
     }
 
     @Transactional
@@ -821,10 +882,8 @@ public class PurchaseOrderService {
         po.setStatus(PurchaseOrder.Status.PLACED.name());
         if (po.getIssueDate() == null) {
             po.setIssueDate(businessDates.today());
-            if (!PaymentTermsUtils.PaymentTerms.CUSTOM.name().equals(po.getPaymentTerms())) {
-                PaymentTermsUtils.ResolvedTerms resolved = PaymentTermsUtils.resolveTermsAndDueDate(
-                        po.getPaymentTerms(), null, null, po.getIssueDate());
-                po.setDueDate(resolved.dueDate());
+            if (PaymentTermsUtils.PaymentTerms.DUE_ON_RECEIPT.name().equals(po.getPaymentTerms())) {
+                po.setDueDate(po.getIssueDate());
             }
         }
         PurchaseOrder saved = poRepository.saveAndFlush(po);
@@ -1102,8 +1161,9 @@ public class PurchaseOrderService {
         return new ValidationException("unitPrice is required because no supplier price is available (enter 0 if the item is free)");
     }
 
+    /** {@code receivedOn} is the date on which the goods arrived; it defaults to today. */
     @Transactional
-    public ReceiveLineResult receiveLineItems(UUID poId, List<ReceiveLineRequest> requests) {
+    public ReceiveLineResult receiveLineItems(UUID poId, List<ReceiveLineRequest> requests, LocalDate receivedOn) {
         PurchaseOrder po = requirePoForUpdate(poId);
         if (!PurchaseOrder.Status.PLACED.name().equals(po.getStatus())
                 && !PurchaseOrder.Status.IN_PROGRESS.name().equals(po.getStatus())) {
@@ -1112,6 +1172,8 @@ public class PurchaseOrderService {
         if (requests == null || requests.isEmpty()) {
             throw new ValidationException("At least one receive line request is required");
         }
+        requireWalkInPaid(po);
+        LocalDate receivedDate = businessDates.resolveDate(receivedOn, "receivedDate");
         PurchaseOrderSnapshot before = toPoSnapshot(toPurchaseOrderView(po));
 
         List<PurchaseOrderLineItem> poLinesBeforeReceive = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
@@ -1185,16 +1247,17 @@ public class PurchaseOrderService {
 
         if (allComplete) {
             po.setStatus(PurchaseOrder.Status.COMPLETE.name());
-            po.setCompleteDate(businessDates.today());
+            po.setCompleteDate(receivedDate);
         } else {
             po.setStatus(PurchaseOrder.Status.IN_PROGRESS.name());
         }
+        po.recordDelivery(receivedDate);
         PurchaseOrder savedPo = poRepository.saveAndFlush(po);
 
         List<PurchaseOrderExtraLine> extras = extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
         BigDecimal extraCosts = extras.stream().map(PurchaseOrderExtraLine::charge).reduce(Money.ZERO, BigDecimal::add);
         extraLineRepository.saveAllAndFlush(extras);
-        ledger.goodsReceived(ledgerOrder(po), businessDates.today(), stockValue, extraCosts);
+        ledger.goodsReceived(ledgerOrder(po), receivedDate, stockValue, extraCosts);
 
         auditRecorder.record(PurchasingAuditEntry.poAction(
                 AuditAction.RECEIVE, before, toPoSnapshot(toPurchaseOrderView(savedPo)), null, null,
@@ -1254,6 +1317,10 @@ public class PurchaseOrderService {
                 : "BANK_TRANSFER";
         if (!ALL_PAYMENT_METHODS.contains(method)) {
             throw new ValidationException("Invalid paymentMethod: " + method);
+        }
+        if (po.isWalkIn() && !DIRECT_PAYMENT_METHODS.contains(method)) {
+            throw new BusinessRuleException("WALK_IN_PAYMENT_METHOD",
+                    "Supplier credit cannot be used for a walk-in seller because the record is shared.");
         }
 
         List<PurchaseOrderLineItem> lines = lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(poId);
@@ -1389,7 +1456,8 @@ public class PurchaseOrderService {
                 v.id(), v.reference(), v.supplierId(), v.supplierName(), v.status(), v.currency(),
                 v.paymentTerms(), v.issueDate(), v.targetDate(), v.dueDate(), v.discountType(),
                 v.discountValue(), v.subtotal(), v.totalAmount(), v.paidAmount(), v.balanceDue(),
-                v.paymentStatus(), v.supplierReference(), v.notes(), lineSnaps, extraSnaps, paySnaps
+                v.paymentStatus(), v.supplierReference(), v.notes(), lineSnaps, extraSnaps, paySnaps,
+                v.guestName(), v.guestPhone()
         );
     }
 
@@ -1540,7 +1608,7 @@ public class PurchaseOrderService {
                 <p style="margin:4px 0;color:#52525B">Supplier: <strong>%s</strong></p>
                 """.formatted(
                 escapeHtml(po.reference()),
-                escapeHtml(po.supplierName())
+                escapeHtml(po.boughtFrom())
         );
         String rightHeaderHtml = """
                 <div>Status: <strong>%s</strong></div>
@@ -1551,7 +1619,7 @@ public class PurchaseOrderService {
                 escapeHtml(po.currency()),
                 po.issueDate() != null ? po.issueDate().toString() : "Draft",
                 escapeHtml(po.paymentTerms()),
-                po.dueDate() != null ? po.dueDate().toString() : "—"
+                escapeHtml(PaymentTermsUtils.describeDueDate(po.paymentTerms(), po.dueDate()))
         );
         List<HtmlDocumentBuilder.TableColumn> columns = List.of(
                 new HtmlDocumentBuilder.TableColumn("Vendor SKU", false),
@@ -1641,6 +1709,22 @@ public class PurchaseOrderService {
             throw new BusinessRuleException(
                     "Cannot reduce PO total (" + newTotal + ") below already paid/credited amount (" + settled + ")"
             );
+        }
+    }
+
+    /** A walk-in seller is paid at the counter, so nothing is taken into stock before the payment is recorded. */
+    private void requireWalkInPaid(PurchaseOrder po) {
+        if (!po.isWalkIn()) {
+            return;
+        }
+        BigDecimal total = computeTotalAmount(
+                computeBreakdown(po, lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId())),
+                extraLineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId()));
+        BigDecimal balance = Money.round(total.subtract(computeNetSettled(po.getId())));
+        if (balance.signum() > 0) {
+            throw new BusinessRuleException("WALK_IN_MUST_PAY_IN_FULL",
+                    "Pay the walk-in seller in full before receiving the items. The remaining balance is "
+                            + po.getCurrency() + " " + balance.toPlainString() + ".");
         }
     }
 
@@ -1908,7 +1992,10 @@ public class PurchaseOrderService {
                 extraViews,
                 paymentViews,
                 po.getCreatedAt(),
-                po.getUpdatedAt()
+                po.getUpdatedAt(),
+                po.getLastDeliveryDate(),
+                po.getGuestName(),
+                po.getGuestPhone()
         );
     }
 

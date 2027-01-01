@@ -45,6 +45,7 @@ class PostingCoverageTest {
     private static final Map<Class<?>, Map<String, String>> DECISIONS = Map.of(
             SalesOrderService.class, Map.ofEntries(
                     entry("createSalesOrder", NOTHING_MOVED),
+                    entry("createWalkInOrder", NOTHING_MOVED),
                     entry("updatePaymentTerms", NOTHING_MOVED),
                     entry("addLineItem", NOTHING_MOVED),
                     entry("addBookedServiceLine", NOTHING_MOVED),
@@ -53,6 +54,9 @@ class PostingCoverageTest {
                     entry("deleteLineItem", "None: rejected after goods have shipped"),
                     entry("deallocateAllocation", NOTHING_MOVED),
                     entry("issueSalesOrder", NOTHING_MOVED),
+                    entry("approveCredit", NOTHING_MOVED),
+                    entry("lockCustomerCredit", NOTHING_MOVED),
+                    entry("checkCreditLimit", NOTHING_MOVED),
                     entry("createShipment", NOTHING_MOVED),
                     entry("allocateStock", NOTHING_MOVED),
                     entry("completeShipment", "GOODS_SHIPPED"),

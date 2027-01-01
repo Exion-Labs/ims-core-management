@@ -59,6 +59,7 @@ flowchart LR
 | `PURCHASING` | 4 | — | `PurchaseOrder` lifecycle & inbound receiving |
 | `MANUFACTURING` | 5 | — | Multi-level BOMs & `BuildOrder` production |
 | `SALES` | 6 | — | Customer `SalesOrder`s & `SalesOrderShipment`s |
+| `WALK_IN` | 6 | None | Appointments, sales orders, and purchase orders for people without a customer or supplier record, in each module that the tenant has |
 | `RETURNS` | 6 | `SALES` | `ReturnOrder` (RMA) intake & quarantine disposition |
 | `TRANSFERS` | 6 | — | Two-stage inter-warehouse `TransferOrder`s |
 | `PRICING_ROLLUP` | 7 | `MANUFACTURING` | Automated recursive BOM cost rollup |

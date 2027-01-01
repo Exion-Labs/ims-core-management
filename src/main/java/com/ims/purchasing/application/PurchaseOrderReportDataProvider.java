@@ -28,7 +28,7 @@ public class PurchaseOrderReportDataProvider implements ReportDataProvider {
         Map<String, Object> model = new HashMap<>();
         model.put("id", po.id().toString());
         model.put("reference", po.reference());
-        model.put("supplierName", po.supplierName());
+        model.put("supplierName", po.boughtFrom());
         model.put("status", po.status());
         model.put("currency", po.currency());
         model.put("subtotal", HtmlDocumentBuilder.scaleMoney(po.subtotal()));

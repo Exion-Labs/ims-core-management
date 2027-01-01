@@ -26,7 +26,8 @@ public interface PartnerReadPort {
             String defaultPaymentTerms,
             BigDecimal creditLimit,
             boolean creditHold,
-            String creditHoldReason
+            String creditHoldReason,
+            boolean walkIn
     ) {}
 
     record SupplierPriceBreakSummary(
@@ -63,6 +64,9 @@ public interface PartnerReadPort {
     ) {}
 
     CompanySummary requireCompanySummary(UUID companyId);
+
+    /** Locks the company until the transaction ends, so that two orders cannot use the same remaining credit. */
+    void lockForCreditCheck(UUID companyId);
 
     Map<UUID, CompanySummary> getCompanySummaries(Collection<UUID> companyIds);
 

@@ -1,5 +1,6 @@
 package com.ims.common.email;
 
+import com.ims.common.maintenance.PausedDuringMaintenance;
 import com.ims.common.audit.AuditContext;
 import com.ims.common.email.EmailOutboxMessage.Status;
 import com.ims.config.tenant.TenantContext;
@@ -53,6 +54,7 @@ public class EmailDispatcher {
     }
 
     @Scheduled(fixedDelayString = "${ims.mail.poll-interval-ms:2000}")
+    @PausedDuringMaintenance
     public void poll() {
         if (dispatchEnabled) {
             dispatchBatch();

@@ -55,12 +55,13 @@ public class CompanyController {
             @RequestParam(required = false) Boolean manufacturer,
             @RequestParam(required = false) Boolean customer,
             @RequestParam(required = false) Boolean active,
+            @RequestParam(required = false) Boolean walkIn,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "25") int size,
             @RequestParam(required = false) String sort
     ) {
         return companyService.searchCompanies(
-                q, supplier, manufacturer, customer, active,
+                q, supplier, manufacturer, customer, active, walkIn,
                 PaginationUtils.pageable(page, size, 200, sort,
                         Map.of("name", "name", "code", "code", "createdAt", "createdAt"),
                         Sort.by(Sort.Direction.ASC, "name"))

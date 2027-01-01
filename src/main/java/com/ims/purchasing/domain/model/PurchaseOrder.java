@@ -1,6 +1,8 @@
 package com.ims.purchasing.domain.model;
 
 import com.ims.common.VersionedTenantEntity;
+import com.ims.shared.PaymentTermsUtils;
+import com.ims.shared.WalkInGuest;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -34,6 +36,13 @@ public class PurchaseOrder extends VersionedTenantEntity {
 
     @Column(name = "supplier_id", nullable = false)
     private UUID supplierId;
+
+    /** Set only on a walk-in purchase, where the supplier is the shared record of the tenant. */
+    @Column(name = "guest_name", length = 150)
+    private String guestName;
+
+    @Column(name = "guest_phone", length = 40)
+    private String guestPhone;
 
     @Column(name = "supplier_reference", length = 120)
     private String supplierReference;
@@ -71,8 +80,25 @@ public class PurchaseOrder extends VersionedTenantEntity {
     @Column(name = "due_date")
     private LocalDate dueDate;
 
+    /** Date of the latest shipment, service delivery or receipt. */
+    @Column(name = "last_delivery_date")
+    private LocalDate lastDeliveryDate;
+
+    /** The due date is set from the latest delivery. False when the date was entered or the order has no credit days. */
+    @Column(name = "due_from_delivery", nullable = false)
+    private boolean dueFromDelivery;
+
     @Column(name = "notes", columnDefinition = "text")
     private String notes;
+
+    public String getGuestName() { return guestName; }
+    public String getGuestPhone() { return guestPhone; }
+    public boolean isWalkIn() { return guestName != null; }
+
+    public void setGuest(WalkInGuest guest) {
+        guestName = guest.name();
+        guestPhone = guest.phone();
+    }
 
     public String getReference() {
         return reference;
@@ -192,6 +218,30 @@ public class PurchaseOrder extends VersionedTenantEntity {
 
     public void setDueDate(LocalDate dueDate) {
         this.dueDate = dueDate;
+    }
+
+    public void applyTerms(PaymentTermsUtils.ResolvedTerms resolved) {
+        paymentTerms = resolved.terms().name();
+        dueDate = resolved.dueDate();
+        dueFromDelivery = resolved.dueFromDelivery();
+    }
+
+    /** A delivery entered late does not move the date back. */
+    public void recordDelivery(LocalDate deliveredOn) {
+        if (lastDeliveryDate == null || deliveredOn.isAfter(lastDeliveryDate)) {
+            resetLastDelivery(deliveredOn);
+        }
+    }
+
+    private void resetLastDelivery(LocalDate deliveredOn) {
+        lastDeliveryDate = deliveredOn;
+        if (dueFromDelivery) {
+            dueDate = PaymentTermsUtils.dueAfterDelivery(paymentTerms, deliveredOn);
+        }
+    }
+
+    public LocalDate getLastDeliveryDate() {
+        return lastDeliveryDate;
     }
 
     public String getNotes() {

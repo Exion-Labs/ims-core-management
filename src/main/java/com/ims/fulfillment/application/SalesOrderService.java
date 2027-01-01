@@ -4,6 +4,7 @@ import com.ims.accounting.spi.MoneyAccountPort;
 import com.ims.accounting.spi.SalesPostingPort;
 import com.ims.catalog.spi.CatalogReadPort;
 import com.ims.common.audit.AuditAction;
+import com.ims.common.audit.AuditContext;
 import com.ims.common.audit.AuditRecorder;
 import com.ims.common.audit.FulfillmentAuditEntry;
 import com.ims.common.audit.snapshot.FulfillmentSnapshots.CustomerReceiptSnapshot;
@@ -15,6 +16,7 @@ import com.ims.common.audit.snapshot.FulfillmentSnapshots.SoShipmentSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.common.time.BusinessDateService;
+import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
 import com.ims.fulfillment.domain.model.CustomerPaymentReceipt;
@@ -44,8 +46,10 @@ import com.ims.shared.HtmlDocumentBuilder;
 import com.ims.shared.Money;
 import com.ims.shared.OrderDiscountCalculator;
 import com.ims.shared.PaymentTermsUtils;
+import com.ims.shared.WalkInGuest;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
+import com.ims.shared.exception.CreditLimitExceededException;
 import com.ims.shared.exception.ResourceNotFoundException;
 import com.ims.shared.exception.ValidationException;
 import com.ims.stock.spi.StockOperationsPort;
@@ -95,6 +99,7 @@ public class SalesOrderService {
             "CASH", "CARD", "BANK_TRANSFER", "CHECK", "OTHER"
     );
     private static final String CREDIT_NOTE = "CREDIT_NOTE";
+    private static final Set<String> ISSUED_STATUSES = Set.of("IN_PROGRESS", "SHIPPED");
     private static final Set<String> ALL_PAYMENT_METHODS = Set.of(
             "CASH", "CARD", "BANK_TRANSFER", "CHECK", "STORE_CREDIT", "CUSTOMER_ADVANCE", "AUTO_CREDIT", "OTHER"
     );
@@ -201,8 +206,20 @@ public class SalesOrderService {
             List<SalesOrderShipmentView> shipments,
             List<SalesOrderPaymentView> payments,
             Instant createdAt,
-            Instant updatedAt
-    ) {}
+            Instant updatedAt,
+            LocalDate lastDeliveryDate,
+            CreditApprovalView creditApproval,
+            String guestName,
+            String guestPhone
+    ) {
+        /** The name for documents and lists: the walk-in guest, or the registered customer. */
+        public String billedTo() {
+            return guestName != null ? guestName : customerName;
+        }
+    }
+
+    /** The order may exceed the customer's credit limit while its unpaid balance is not above {@code amount}. */
+    public record CreditApprovalView(BigDecimal amount, String approvedByName, Instant approvedAt, String reason) {}
 
     public record ReceiptAllocationView(
             UUID salesOrderPaymentId,
@@ -270,8 +287,22 @@ public class SalesOrderService {
             BigDecimal days1To30Bucket,
             BigDecimal days31To60Bucket,
             BigDecimal days61PlusBucket,
-            List<AvailableCustomerCreditItem> availableCredits
+            List<AvailableCustomerCreditItem> availableCredits,
+            CreditPosition creditPosition
     ) {}
+
+    /**
+     * The figures used by the credit limit check, in the customer currency. Drafts do not use credit, so
+     * {@code issuedReceivable} can be lower than the open receivable. {@code availableCredit} is null without a limit
+     * and negative when the customer is already above it.
+     */
+    public record CreditPosition(BigDecimal issuedReceivable, BigDecimal creditUsed, BigDecimal availableCredit) {
+        static CreditPosition of(BigDecimal issuedReceivable, BigDecimal customerCredit, BigDecimal creditLimit) {
+            BigDecimal used = issuedReceivable.subtract(customerCredit);
+            return new CreditPosition(issuedReceivable, used.max(Money.ZERO),
+                    creditLimit != null ? Money.round(creditLimit.subtract(used)) : null);
+        }
+    }
 
     public record CustomerReceivableAgingRow(
             UUID customerId,
@@ -289,7 +320,8 @@ public class SalesOrderService {
             boolean creditHold,
             boolean creditLimitExceeded,
             long openOrderCount,
-            long overdueOrderCount
+            long overdueOrderCount,
+            boolean walkIn
     ) {}
 
     public record ReceivablesOverviewResponse(
@@ -339,8 +371,12 @@ public class SalesOrderService {
             List<AvailableCustomerCreditItem> availableCredits
     ) {}
 
+    /**
+     * Contains either a registered customer or the details of a walk-in guest. {@code saveAsCustomer} creates a
+     * customer from those details, and the order is then an ordinary order.
+     */
     public record CreateSalesOrderCommand(
-            @NotNull(message = "customerId is required") UUID customerId,
+            UUID customerId,
             @Size(max = 128) String customerReference,
             @Size(max = 500) String description,
             @Size(min = 3, max = 3) String currency,
@@ -351,13 +387,40 @@ public class SalesOrderService {
             @Digits(integer = 13, fraction = 6)
             BigDecimal discountValue,
             @Size(max = 24) String paymentTerms,
-            LocalDate dueDate
-    ) {}
+            LocalDate dueDate,
+            @Size(max = 150) String guestName,
+            @Size(max = 40) String guestPhone,
+            boolean saveAsCustomer
+    ) {
+        public CreateSalesOrderCommand(
+                UUID customerId, String customerReference, String description, String currency, LocalDate targetDate,
+                String notes, String discountType, BigDecimal discountValue, String paymentTerms, LocalDate dueDate
+        ) {
+            this(customerId, customerReference, description, currency, targetDate, notes, discountType, discountValue,
+                    paymentTerms, dueDate, null, null, false);
+        }
+    }
 
     public record UpdateSalesOrderPaymentTermsCommand(
             @Size(max = 24) String paymentTerms,
             LocalDate dueDate
     ) {}
+
+    /** {@code amount} is the highest unpaid balance to allow. It defaults to the current balance of the order. */
+    public record ApproveCreditCommand(
+            @NotBlank(message = "A reason is required to approve credit above the limit")
+            @Size(max = 500)
+            String reason,
+            @Positive(message = "amount must be > 0")
+            @Digits(integer = 15, fraction = 2)
+            BigDecimal amount
+    ) {}
+
+    /**
+     * A checkout takes the payments after the goods have moved, so it checks the credit limit once at the end.
+     * Its transaction reverses every step when the check fails.
+     */
+    public enum CreditLimitCheck { NOW, BY_CALLER }
 
     public record AddSalesOrderLineCommand(
             @NotNull(message = "partId is required") UUID partId,
@@ -523,6 +586,7 @@ public class SalesOrderService {
     private final OutboxWriter outboxWriter;
     private final MoneyAccountPort moneyAccounts;
     private final SalesPostingPort ledger;
+    private final EntitlementFacade entitlementFacade;
 
     public SalesOrderService(
             SalesOrderRepository salesOrderRepository,
@@ -546,7 +610,8 @@ public class SalesOrderService {
             BusinessDateService businessDates,
             OutboxWriter outboxWriter,
             MoneyAccountPort moneyAccounts,
-            SalesPostingPort ledger
+            SalesPostingPort ledger,
+            EntitlementFacade entitlementFacade
     ) {
         this.salesOrderRepository = salesOrderRepository;
         this.lineItemRepository = lineItemRepository;
@@ -570,6 +635,7 @@ public class SalesOrderService {
         this.outboxWriter = outboxWriter;
         this.moneyAccounts = moneyAccounts;
         this.ledger = ledger;
+        this.entitlementFacade = entitlementFacade;
     }
 
     @Transactional(readOnly = true)
@@ -589,7 +655,9 @@ public class SalesOrderService {
                 predicates.add(cb.or(
                         cb.like(cb.lower(root.get("reference")), pattern),
                         cb.like(cb.lower(cb.coalesce(root.get("description"), "")), pattern),
-                        cb.like(cb.lower(cb.coalesce(root.get("customerReference"), "")), pattern)
+                        cb.like(cb.lower(cb.coalesce(root.get("customerReference"), "")), pattern),
+                        cb.like(cb.lower(cb.coalesce(root.get("guestName"), "")), pattern),
+                        cb.like(cb.coalesce(root.get("guestPhone"), ""), pattern)
                 ));
             }
             if (status != null && !status.isBlank()) {
@@ -648,10 +716,33 @@ public class SalesOrderService {
 
     @Transactional
     public SalesOrderView createSalesOrder(CreateSalesOrderCommand cmd) {
-        if (cmd.customerId() == null) {
-            throw new ValidationException("customerId is required");
+        WalkInGuest guest = WalkInGuest.fromRequest(
+                cmd.customerId(), cmd.guestName(), cmd.guestPhone(), cmd.saveAsCustomer(), "customer");
+        if (guest == null) {
+            PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(cmd.customerId());
+            if (customer.walkIn()) {
+                throw new ValidationException("Enter the name of the walk-in guest instead of selecting the shared record.");
+            }
+            return createOrder(customer, null, cmd);
         }
-        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(cmd.customerId());
+        entitlementFacade.requireFeature(Feature.WALK_IN);
+        if (cmd.saveAsCustomer()) {
+            UUID customerId = customerProvisioningPort.createCustomer(guest.name(), guest.phone());
+            return createOrder(partnerReadPort.requireCompanySummary(customerId), null, cmd);
+        }
+        return createWalkInOrder(guest, cmd);
+    }
+
+    /**
+     * Creates an order on the shared walk-in record. The switch is not checked here, so that a visit or a return that
+     * is already open can be completed after the switch is turned off.
+     */
+    @Transactional
+    public SalesOrderView createWalkInOrder(WalkInGuest guest, CreateSalesOrderCommand cmd) {
+        return createOrder(partnerReadPort.requireCompanySummary(customerProvisioningPort.ensureWalkInCustomer()), guest, cmd);
+    }
+
+    private SalesOrderView createOrder(PartnerReadPort.CompanySummary customer, WalkInGuest guest, CreateSalesOrderCommand cmd) {
         if (!customer.customer()) {
             throw new BusinessRuleException("Company is not marked as a customer");
         }
@@ -665,10 +756,11 @@ public class SalesOrderService {
 
         LocalDate orderDate = businessDates.today();
         PaymentTermsUtils.ResolvedTerms resolvedTerms = PaymentTermsUtils.resolveTermsAndDueDate(
-                cmd.paymentTerms(),
-                cmd.dueDate(),
+                guest != null ? PaymentTermsUtils.PaymentTerms.DUE_ON_RECEIPT.name() : cmd.paymentTerms(),
+                guest != null ? null : cmd.dueDate(),
                 customer.defaultPaymentTerms(),
-                orderDate
+                orderDate,
+                null
         );
 
         String currency = currencyConversionPort.requireTenantBaseCurrency(cmd.currency());
@@ -676,6 +768,9 @@ public class SalesOrderService {
         SalesOrder so = new SalesOrder();
         so.setReference(sequenceService.nextReference("SO"));
         so.setCustomerId(customer.id());
+        if (guest != null) {
+            so.setGuest(guest);
+        }
         so.setCustomerReference(cmd.customerReference());
         so.setDescription(cmd.description());
         so.setStatus("PENDING");
@@ -685,8 +780,7 @@ public class SalesOrderService {
         so.setOrderDate(orderDate);
         so.setTargetDate(cmd.targetDate());
         so.setPaymentStatus("UNPAID");
-        so.setPaymentTerms(resolvedTerms.terms().name());
-        so.setDueDate(resolvedTerms.dueDate());
+        so.applyTerms(resolvedTerms);
         so.setNotes(cmd.notes());
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
         SalesOrderView createdView = toView(saved, true);
@@ -701,16 +795,19 @@ public class SalesOrderService {
         if ("CANCELLED".equals(so.getStatus())) {
             throw new ConflictException("Cannot update payment terms on a cancelled sales order");
         }
+        if (so.isWalkIn()) {
+            throw new BusinessRuleException("WALK_IN_TERMS", "A walk-in order is always due on receipt.");
+        }
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         LocalDate anchor = so.getOrderDate() != null ? so.getOrderDate() : businessDates.today();
         PaymentTermsUtils.ResolvedTerms resolved = PaymentTermsUtils.resolveTermsAndDueDate(
                 cmd.paymentTerms(),
                 cmd.dueDate(),
                 null,
-                anchor
+                anchor,
+                so.getLastDeliveryDate()
         );
-        so.setPaymentTerms(resolved.terms().name());
-        so.setDueDate(resolved.dueDate());
+        so.applyTerms(resolved);
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
         SalesOrderView view = toView(saved, true);
         auditRecorder.record(FulfillmentAuditEntry.editSo(before, toSoSnapshot(view)));
@@ -742,6 +839,7 @@ public class SalesOrderService {
         }
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         saveDiscountSharesIfMoved(so);
+        BigDecimal oldTotal = currentTotal(so);
         BigDecimal discountPct = OrderDiscountCalculator.normalizeDiscountPercent(cmd.discountPercent());
         SalesOrderLineItem line = new SalesOrderLineItem();
         line.setSalesOrderId(so.getId());
@@ -755,6 +853,7 @@ public class SalesOrderService {
         line.setNotes(cmd.notes());
         lineItemRepository.saveAndFlush(line);
         refreshAndSavePaymentStatus(so);
+        checkCreditLimitIfIncreased(so, oldTotal);
         SalesOrderView view = toView(so, true);
         auditRecorder.record(FulfillmentAuditEntry.editSo(before, toSoSnapshot(view)));
         return view;
@@ -784,6 +883,7 @@ public class SalesOrderService {
         }
         SalesOrderSnapshot beforeLineEdit = toSoSnapshot(toView(so, true));
         saveDiscountSharesIfMoved(so);
+        BigDecimal oldTotal = currentTotal(so);
         if (line.getShipped().signum() > 0) {
             assertShippedLineValueUnchanged(line, cmd);
         } else {
@@ -810,6 +910,7 @@ public class SalesOrderService {
         BigDecimal newTotal = breakdown.netMerchandiseTotal().setScale(Money.SCALE, Money.ROUNDING);
         assertTotalCoversSettled(so.getId(), newTotal);
         refreshAndSavePaymentStatus(so, allLines, newTotal);
+        checkCreditLimitIfIncreased(so, oldTotal);
         SalesOrderView view = toView(so, true);
         auditRecorder.record(FulfillmentAuditEntry.editSo(beforeLineEdit, toSoSnapshot(view)));
         return view;
@@ -827,6 +928,7 @@ public class SalesOrderService {
             throw new ConflictException("Cannot change order discount after items have been shipped");
         }
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
+        BigDecimal oldTotal = currentTotal(so);
         allLines.forEach(l -> l.setOrderDiscountShare(null));
 
         OrderDiscountCalculator.NormalizedHeaderDiscount header =
@@ -848,6 +950,7 @@ public class SalesOrderService {
         so.setDiscountType(header.type().name());
         so.setDiscountValue(header.value());
         refreshAndSavePaymentStatus(so, allLines, newTotal);
+        checkCreditLimitIfIncreased(so, oldTotal);
         SalesOrderView view = toView(so, true);
         auditRecorder.record(FulfillmentAuditEntry.editSo(before, toSoSnapshot(view)));
         return view;
@@ -914,6 +1017,11 @@ public class SalesOrderService {
 
     @Transactional
     public SalesOrderView issueSalesOrder(UUID salesOrderId) {
+        return issueSalesOrder(salesOrderId, CreditLimitCheck.NOW);
+    }
+
+    @Transactional
+    public SalesOrderView issueSalesOrder(UUID salesOrderId, CreditLimitCheck creditLimitCheck) {
         SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         if (!"PENDING".equals(so.getStatus())) {
             throw new BusinessRuleException("Only PENDING sales orders can be issued");
@@ -925,6 +1033,9 @@ public class SalesOrderService {
         assertPriced(lines, "issuing the order");
         applyExchangeCredit(so, orderTotal(so, lines));
         enforceCreditHoldIfUnpaid(so, lines, "issuing order");
+        if (creditLimitCheck == CreditLimitCheck.NOW) {
+            enforceCreditLimit(so);
+        }
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         so.setStatus("IN_PROGRESS");
         refreshAndSavePaymentStatus(so);
@@ -1019,6 +1130,13 @@ public class SalesOrderService {
 
     @Transactional
     public SalesOrderView completeShipment(UUID salesOrderId, UUID shipmentId, CompleteShipmentCommand cmd) {
+        return completeShipment(salesOrderId, shipmentId, cmd, CreditLimitCheck.NOW);
+    }
+
+    @Transactional
+    public SalesOrderView completeShipment(
+            UUID salesOrderId, UUID shipmentId, CompleteShipmentCommand cmd, CreditLimitCheck creditLimitCheck
+    ) {
         SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         SalesOrderShipment shipment = shipmentRepository.findById(shipmentId)
                 .filter(s -> s.getSalesOrderId().equals(so.getId()))
@@ -1040,6 +1158,10 @@ public class SalesOrderService {
         }
         Set<UUID> shippingLineIds = allocations.stream().map(SalesOrderAllocation::getLineItemId).collect(Collectors.toSet());
         assertPriced(allLinesBeforeShip.stream().filter(l -> shippingLineIds.contains(l.getId())).toList(), "shipping");
+        requireWalkInPaid(so);
+        if (creditLimitCheck == CreditLimitCheck.NOW) {
+            enforceCreditLimit(so);
+        }
         LocalDate shipmentDate = businessDates.resolveDate(cmd != null ? cmd.shipmentDate() : null, "shipmentDate");
         var breakdown = computeBreakdown(so, allLinesBeforeShip);
         SalesOrderAllocation lastShipped = null;
@@ -1072,6 +1194,7 @@ public class SalesOrderService {
         }
         shipment.setShipmentDate(shipmentDate);
         shipmentRepository.saveAndFlush(shipment);
+        so.recordDelivery(shipmentDate);
 
         if (markShippedIfFulfilled(so, shipment.getShipmentDate())) {
             BigDecimal rounding = assignRoundingDifference(so, lastShipped != null ? lastShipped.getLineItemId() : null);
@@ -1101,6 +1224,11 @@ public class SalesOrderService {
     /** Marks every outstanding service line as delivered. No stock movement or shipment is created. */
     @Transactional
     public SalesOrderView deliverServices(UUID salesOrderId) {
+        return deliverServices(salesOrderId, CreditLimitCheck.NOW);
+    }
+
+    @Transactional
+    public SalesOrderView deliverServices(UUID salesOrderId, CreditLimitCheck creditLimitCheck) {
         SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
         if (!"IN_PROGRESS".equals(so.getStatus())) {
             throw new BusinessRuleException("Services can be delivered only on an issued order; current status is " + so.getStatus());
@@ -1114,6 +1242,10 @@ public class SalesOrderService {
         }
         assertPriced(outstanding, "delivering services");
         enforceCreditHoldIfUnpaid(so, lines, "delivering services");
+        requireWalkInPaid(so);
+        if (creditLimitCheck == CreditLimitCheck.NOW) {
+            enforceCreditLimit(so);
+        }
 
         SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
         var breakdown = computeBreakdown(so, lines);
@@ -1124,6 +1256,7 @@ public class SalesOrderService {
         }
         lineItemRepository.saveAllAndFlush(outstanding);
         LocalDate deliveredOn = businessDates.today();
+        so.recordDelivery(deliveredOn);
         if (markShippedIfFulfilled(so, deliveredOn)) {
             sold.add(new SalesPostingPort.Item(outstanding.getLast().getPartId(),
                     assignRoundingDifference(so, outstanding.getLast().getId()), Money.ZERO));
@@ -1188,6 +1321,11 @@ public class SalesOrderService {
         resetDiscountSharesIfNothingMoved(so);
         so.setStatus("IN_PROGRESS");
         so.setShipmentDate(null);
+        so.resetLastDelivery(shipmentRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId()).stream()
+                .map(SalesOrderShipment::getShipmentDate)
+                .filter(Objects::nonNull)
+                .max(Comparator.naturalOrder())
+                .orElse(null));
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
         ledger.serviceDeliveryUndone(ledgerOrder(so), businessDates.today(), undone);
         assertCreditsWithinDelivered(so);
@@ -1479,6 +1617,10 @@ public class SalesOrderService {
         if (!ALL_PAYMENT_METHODS.contains(method)) {
             throw new ValidationException("Invalid paymentMethod: " + method);
         }
+        if (so.isWalkIn() && !DIRECT_PAYMENT_METHODS.contains(method)) {
+            throw new BusinessRuleException("WALK_IN_PAYMENT_METHOD",
+                    "Customer credit cannot be used for a walk-in guest because the record is shared.");
+        }
 
         List<SalesOrderLineItem> lines = lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId());
         BigDecimal totalAmount = computeBreakdown(so, lines).netMerchandiseTotal().setScale(Money.SCALE, Money.ROUNDING);
@@ -1614,6 +1756,11 @@ public class SalesOrderService {
         PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(cmd.customerId());
         if (!customer.customer()) {
             throw new BusinessRuleException("Company is not marked as a customer");
+        }
+        if (customer.walkIn()) {
+            throw new BusinessRuleException("WALK_IN_RECEIPT",
+                    "A receipt cannot be recorded for walk-in guests, because it could settle the order of another guest. "
+                            + "Record the payment on the order.");
         }
         String method = cmd.paymentMethod().trim().toUpperCase(Locale.ROOT);
         if (!DIRECT_PAYMENT_METHODS.contains(method)) {
@@ -2119,7 +2266,8 @@ public class SalesOrderService {
                 v.id(), v.reference(), v.customerId(), v.customerName(), v.status(), v.currency(),
                 v.paymentTerms(), v.orderDate(), v.targetDate(), v.dueDate(), v.discountType(),
                 v.discountValue(), v.subtotal(), v.totalAmount(), v.paidAmount(), v.balanceDue(),
-                v.paymentStatus(), v.customerReference(), v.notes(), lineSnaps, shipSnaps, paySnaps
+                v.paymentStatus(), v.customerReference(), v.notes(), lineSnaps, shipSnaps, paySnaps,
+                v.guestName(), v.guestPhone()
         );
     }
 
@@ -2152,6 +2300,7 @@ public class SalesOrderService {
 
         BigDecimal openInCust = Money.ZERO;
         BigDecimal overdueInCust = Money.ZERO;
+        BigDecimal issuedInCust = Money.ZERO;
         BigDecimal openInBase = Money.ZERO;
         BigDecimal overdueInBase = Money.ZERO;
         BigDecimal currentBucket = Money.ZERO;
@@ -2173,6 +2322,9 @@ public class SalesOrderService {
             BigDecimal balCust = convertAmount(balanceDue, so.getCurrency(), customerCurrency);
             BigDecimal balBase = convertAmount(balanceDue, so.getCurrency(), baseCurrency);
             openInCust = openInCust.add(balCust);
+            if (ISSUED_STATUSES.contains(so.getStatus())) {
+                issuedInCust = issuedInCust.add(balCust);
+            }
             openInBase = openInBase.add(balBase);
 
             long daysOver = PaymentTermsUtils.daysOverdue(so.getStatus(), balanceDue, so.getDueDate(), today);
@@ -2230,7 +2382,8 @@ public class SalesOrderService {
                 days1To30Bucket,
                 days31To60Bucket,
                 days61PlusBucket,
-                creditItems
+                creditItems,
+                CreditPosition.of(issuedInCust, totalCreditInCust, creditLimit)
         );
     }
 
@@ -2396,7 +2549,8 @@ public class SalesOrderService {
                     cust.creditHold(),
                     limitExceeded,
                     acc.openOrders,
-                    acc.overdueOrders
+                    acc.overdueOrders,
+                    cust.walkIn()
             ));
         }
 
@@ -2420,6 +2574,10 @@ public class SalesOrderService {
     @Transactional(readOnly = true)
     public CustomerStatementView getCustomerStatement(UUID customerId) {
         PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(customerId);
+        if (customer.walkIn()) {
+            throw new BusinessRuleException("WALK_IN_STATEMENT",
+                    "A statement is not available for walk-in guests, because it would combine unrelated people.");
+        }
         String baseCurrency = currencyConversionPort.getTenantBaseCurrency();
         String currency = customer.defaultCurrency() != null ? customer.defaultCurrency() : baseCurrency;
         LocalDate asOfDate = businessDates.today();
@@ -2584,7 +2742,7 @@ public class SalesOrderService {
                 <p style="margin:4px 0;color:#52525B">Customer: <strong>%s</strong></p>
                 """.formatted(
                 HtmlDocumentBuilder.escape(so.reference()),
-                HtmlDocumentBuilder.escape(so.customerName())
+                HtmlDocumentBuilder.escape(so.billedTo())
         );
         String rightHeaderHtml = """
                 <div>Status: <strong>%s</strong></div>
@@ -2670,6 +2828,19 @@ public class SalesOrderService {
     // Internal Helpers
     // =========================================================================
 
+    /** The business has no record of a walk-in guest to collect from later, so nothing is handed over unpaid. */
+    private void requireWalkInPaid(SalesOrder so) {
+        if (!so.isWalkIn()) {
+            return;
+        }
+        BigDecimal balance = unpaidBalance(so);
+        if (balance.signum() > 0) {
+            throw new BusinessRuleException("WALK_IN_MUST_PAY_IN_FULL",
+                    "A walk-in guest must pay in full. The remaining balance is " + so.getCurrency() + " "
+                            + balance.toPlainString() + ".");
+        }
+    }
+
     private void enforceCreditHoldIfUnpaid(SalesOrder so, List<SalesOrderLineItem> lines, String action) {
         PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(so.getCustomerId());
         if (!customer.creditHold()) {
@@ -2685,6 +2856,129 @@ public class SalesOrderService {
                             ? " (" + customer.creditHoldReason() + ")" : "")
             );
         }
+    }
+
+    /** Lets an order exceed the customer's credit limit up to an unpaid balance. A Credit Hold cannot be approved. */
+    @Transactional
+    public SalesOrderView approveCredit(UUID salesOrderId, ApproveCreditCommand cmd) {
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
+        if (!"PENDING".equals(so.getStatus()) && !"IN_PROGRESS".equals(so.getStatus())) {
+            throw new ConflictException("Cannot approve credit for an order in status " + so.getStatus());
+        }
+        enforceCreditHoldIfUnpaid(so, lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId()), "approving credit");
+        BigDecimal amount = cmd.amount() != null ? Money.round(cmd.amount()) : unpaidBalance(so);
+        if (amount.signum() <= 0) {
+            throw new BusinessRuleException("The order has no unpaid balance to approve");
+        }
+        return approveCredit(so, amount, cmd.reason());
+    }
+
+    private SalesOrderView approveCredit(SalesOrder so, BigDecimal amount, String reason) {
+        SalesOrderSnapshot before = toSoSnapshot(toView(so, true));
+        AuditContext.Snapshot actor = AuditContext.capture();
+        so.approveCredit(amount, actor.actorId(), actor.actorName(), Instant.now(), reason.trim());
+        SalesOrderView view = toView(salesOrderRepository.saveAndFlush(so), true);
+        auditRecorder.record(FulfillmentAuditEntry.soAction(
+                AuditAction.APPROVE_CREDIT, before, toSoSnapshot(view), reason.trim(), null,
+                Map.of("approvedAmount", amount, "currency", so.getCurrency())
+        ));
+        return view;
+    }
+
+    /** Takes the lock before a long operation that checks the limit at its end, so that locks are taken in one order. */
+    @Transactional
+    public void lockCustomerCredit(UUID customerId) {
+        if (partnerReadPort.requireCompanySummary(customerId).creditLimit() != null) {
+            partnerReadPort.lockForCreditCheck(customerId);
+        }
+    }
+
+    /**
+     * Checks the limit after the payments of a checkout. An approval reason is used only when the limit is exceeded,
+     * and only for a user who may approve credit.
+     */
+    @Transactional
+    public void checkCreditLimit(UUID salesOrderId, String approvalReason) {
+        SalesOrder so = requireSalesOrderForUpdate(salesOrderId);
+        Optional<CreditLimitExceededException> exceeded = findCreditLimitExcess(so);
+        if (exceeded.isEmpty()) {
+            return;
+        }
+        if (approvalReason == null || approvalReason.isBlank()) {
+            throw exceeded.get();
+        }
+        CreditApprovalAccess.requireApprover();
+        approveCredit(so, unpaidBalance(so), approvalReason);
+    }
+
+    private void checkCreditLimitIfIncreased(SalesOrder so, BigDecimal oldTotal) {
+        if ("IN_PROGRESS".equals(so.getStatus()) && currentTotal(so).compareTo(oldTotal) > 0) {
+            enforceCreditLimit(so);
+        }
+    }
+
+    private void enforceCreditLimit(SalesOrder so) {
+        findCreditLimitExcess(so).ifPresent(exceeded -> {
+            throw exceeded;
+        });
+    }
+
+    /**
+     * Credit used is the unpaid balance of every issued order less the credit the customer holds with the company.
+     * The order itself always counts, also before it is issued.
+     */
+    private Optional<CreditLimitExceededException> findCreditLimitExcess(SalesOrder so) {
+        PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(so.getCustomerId());
+        BigDecimal limit = customer.creditLimit();
+        BigDecimal balance = unpaidBalance(so);
+        if (limit == null || balance.signum() == 0) {
+            return Optional.empty();
+        }
+        if (so.getCreditApprovedAmount() != null && balance.compareTo(so.getCreditApprovedAmount()) <= 0) {
+            return Optional.empty();
+        }
+        partnerReadPort.lockForCreditCheck(customer.id());
+
+        String currency = customer.defaultCurrency() != null
+                ? customer.defaultCurrency()
+                : currencyConversionPort.getTenantBaseCurrency();
+        List<SalesOrder> others = salesOrderRepository
+                .findByCustomerIdAndStatusInAndPaymentStatusNot(customer.id(), ISSUED_STATUSES, "PAID").stream()
+                .filter(other -> !other.getId().equals(so.getId()))
+                .toList();
+        OrderFinancialLines financialLines = loadLinesAndPayments(others);
+        BigDecimal used = Money.ZERO;
+        for (SalesOrder other : others) {
+            BigDecimal total = Money.round(computeBreakdown(other,
+                    financialLines.linesBySo().getOrDefault(other.getId(), List.of())).netMerchandiseTotal());
+            BigDecimal settled = sumNetSettled(financialLines.paymentsBySo().getOrDefault(other.getId(), List.of()));
+            used = used.add(convertAmount(total.subtract(settled).max(BigDecimal.ZERO), other.getCurrency(), currency));
+        }
+        for (AvailableCustomerCreditItem credit : loadAvailableCustomerCreditItems(customer.id(), currency)) {
+            used = used.subtract(credit.remainingAmountInCustomerCurrency());
+        }
+
+        BigDecimal orderBalance = convertAmount(balance, so.getCurrency(), currency);
+        BigDecimal exceededBy = Money.round(used.add(orderBalance).subtract(limit));
+        if (exceededBy.signum() <= 0) {
+            return Optional.empty();
+        }
+        return Optional.of(new CreditLimitExceededException(
+                "This order would take " + customer.name() + " " + currency + " " + exceededBy.toPlainString()
+                        + " above the credit limit of " + currency + " " + Money.round(limit).toPlainString()
+                        + ". Record a payment or have the credit approved.",
+                new CreditLimitExceededException.Details(
+                        currency, Money.round(limit), Money.round(used), orderBalance, exceededBy, balance)
+        ));
+    }
+
+    private BigDecimal currentTotal(SalesOrder so) {
+        return Money.round(computeBreakdown(so, lineItemRepository.findBySalesOrderIdOrderByCreatedAtAsc(so.getId()))
+                .netMerchandiseTotal());
+    }
+
+    private BigDecimal unpaidBalance(SalesOrder so) {
+        return Money.round(currentTotal(so).subtract(computeNetSettled(so.getId())).max(BigDecimal.ZERO));
     }
 
     private void assertTotalCoversSettled(UUID salesOrderId, BigDecimal newTotal) {
@@ -3334,7 +3628,14 @@ public class SalesOrderService {
                 shipmentViews,
                 paymentViews,
                 so.getCreatedAt(),
-                so.getUpdatedAt()
+                so.getUpdatedAt(),
+                so.getLastDeliveryDate(),
+                so.getCreditApprovedAmount() != null
+                        ? new CreditApprovalView(so.getCreditApprovedAmount(), so.getCreditApprovedByName(),
+                                so.getCreditApprovedAt(), so.getCreditApprovalReason())
+                        : null,
+                so.getGuestName(),
+                so.getGuestPhone()
         );
     }
 

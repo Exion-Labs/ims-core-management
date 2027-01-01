@@ -1,5 +1,6 @@
 package com.ims.accounting.application;
 
+import com.ims.common.maintenance.PausedDuringMaintenance;
 import com.ims.accounting.domain.model.AccountRole;
 import com.ims.accounting.infrastructure.persistence.AccountingSettingsRepository;
 import com.ims.accounting.infrastructure.persistence.JournalLineRepository;
@@ -120,6 +121,7 @@ public class ReconciliationService {
     }
 
     @Scheduled(cron = "${ims.finance.reconciliation-cron:0 45 2 * * *}")
+    @PausedDuringMaintenance
     public void checkAllTenants() {
         for (TenantReadPort.TenantSummary tenant : tenants.findAll()) {
             try {

@@ -43,6 +43,12 @@ public class PartnerQueryService implements PartnerReadPort {
     }
 
     @Override
+    @Transactional
+    public void lockForCreditCheck(UUID companyId) {
+        companyRepository.lockById(companyId);
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public Map<UUID, CompanySummary> getCompanySummaries(Collection<UUID> companyIds) {
         Map<UUID, CompanySummary> result = new HashMap<>();
@@ -143,7 +149,7 @@ public class PartnerQueryService implements PartnerReadPort {
                 c.isSupplier(), c.isManufacturer(), c.isCustomer(),
                 c.isInternalCompany(), c.isActive(),
                 c.getDefaultPaymentTerms(), c.getCreditLimit(),
-                c.isCreditHold(), c.getCreditHoldReason()
+                c.isCreditHold(), c.getCreditHoldReason(), c.isSharedWalkInRecord()
         );
     }
 

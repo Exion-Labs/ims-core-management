@@ -150,7 +150,11 @@ class AppointmentCheckoutIntegrationTest {
         checkout(guest, bill(0, 3500, null, 0, pay("AUTO_CREDIT", 3500)), 400);
         JsonNode paid = checkout(guest, bill(0, 3500, null, 0, pay("CASH", 3500)), 200);
         assertThat(paid.get("order").get("customerName").asText()).isEqualTo("Walk-in Customer");
-        assertThat(paid.get("order").get("customerReference").asText()).contains("Sanduni");
+        assertThat(paid.get("order").get("guestName").asText()).isEqualTo("Sanduni");
+        assertThat(paid.get("order").get("guestPhone").asText()).isEqualTo("077-555-0142");
+        // The guest pays before the goods leave, so a bill with goods works as well.
+        assertThat(checkout(bookGuest("Ruwan"), bill(1, 3500, null, 0, pay("CASH", 5700)), 200)
+                .get("order").get("status").asText()).isEqualTo("SHIPPED");
         assertThat(paid.get("appointment").get("guestName").asText()).isEqualTo("Sanduni");
 
         JsonNode second = checkout(bookGuest("Kasun"), bill(0, 3500, null, 0, pay("CARD", 3500)), 200);
@@ -158,6 +162,25 @@ class AppointmentCheckoutIntegrationTest {
 
         JsonNode owing = checkout(bookClient(), bill(0, 3500, null, 0, pay("CASH", 1000)), 200);
         assertThat(owing.get("order").get("balanceDue").decimalValue()).isEqualByComparingTo("2500");
+    }
+
+    @Test
+    void theCreditLimitAppliesToTheBalanceLeftAfterThePayments() throws Exception {
+        customer = id(call(post("/api/v1/companies"), Map.of("name", "Limited", "customer", true, "creditLimit", 1000), 201));
+        checkout(bookClient(), bill(0, 3500, null, 0, pay("CASH", 2500)), 200);
+
+        UUID apt = bookClient();
+        JsonNode error = checkout(apt, bill(1, 3500, null, 0, pay("CASH", 5000)), 422);
+        assertThat(error.get("code").asText()).isEqualTo("CREDIT_LIMIT_EXCEEDED");
+        assertThat(error.get("details").get("exceededBy").decimalValue()).isEqualByComparingTo("700");
+        assertThat(orders()).hasSize(1);
+        assertThat(availableShampoo()).isEqualTo(5);
+
+        Map<String, Object> approved = bill(1, 3500, null, 0, pay("CASH", 5000));
+        approved.put("creditApprovalReason", "Regular client");
+        assertThat(checkout(apt, approved, 200).get("order").get("creditApproval").get("amount").decimalValue())
+                .isEqualByComparingTo("700");
+        checkout(bookClient(), bill(0, 3500, null, 0, pay("CASH", 3500)), 200);
     }
 
     @Test
