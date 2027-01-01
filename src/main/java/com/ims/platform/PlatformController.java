@@ -49,7 +49,9 @@ public class PlatformController {
             @Size(min = 3, max = 3) String baseCurrency,
             @Size(max = 64) String timezone,
             @Size(max = 32) String planCode,
-            @Size(max = 32) String businessVertical
+            @Size(max = 32) String businessVertical,
+            @Size(max = 500) String address,
+            @Size(max = 80) String phone
     ) {
         public CreateTenantPayload(
                 String tenantName,
@@ -61,7 +63,7 @@ public class PlatformController {
                 String timezone,
                 String planCode
         ) {
-            this(tenantName, tenantSlug, adminEmail, adminFullName, adminPassword, baseCurrency, timezone, planCode, null);
+            this(tenantName, tenantSlug, adminEmail, adminFullName, adminPassword, baseCurrency, timezone, planCode, null, null, null);
         }
     }
 
@@ -107,7 +109,9 @@ public class PlatformController {
                         payload.baseCurrency(),
                         payload.timezone(),
                         payload.planCode() != null && !payload.planCode().isBlank() ? payload.planCode() : "PRO",
-                        payload.businessVertical() != null && !payload.businessVertical().isBlank() ? payload.businessVertical() : "TRADE_SPAREPARTS"
+                        payload.businessVertical() != null && !payload.businessVertical().isBlank() ? payload.businessVertical() : "TRADE_SPAREPARTS",
+                        payload.address(),
+                        payload.phone()
                 )
         );
     }

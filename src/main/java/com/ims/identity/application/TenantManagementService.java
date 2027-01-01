@@ -39,6 +39,7 @@ import com.ims.identity.infrastructure.persistence.UserAccountRepository;
 import com.ims.identity.infrastructure.persistence.UserRoleAssignmentRepository;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
+import com.ims.shared.exception.ForbiddenException;
 import com.ims.shared.exception.RateLimitedException;
 import com.ims.shared.exception.ResourceNotFoundException;
 import com.ims.shared.exception.ValidationException;
@@ -73,6 +74,10 @@ public class TenantManagementService {
             String baseCurrency,
             String timezone,
             String businessVertical,
+            String tenantAddress,
+            String tenantPhone,
+            String billTerms,
+            String billStyle,
             Set<String> permissions,
             String planCode,
             String planName,
@@ -83,6 +88,14 @@ public class TenantManagementService {
             Map<String, Long> usage,
             List<EntitlementFacade.EffectiveFeature> featureDetails
     ) {}
+
+    /**
+     * Details printed on bills. Null keeps the current value. An empty text clears {@code address}, {@code phone} and
+     * {@code terms} only. {@code style} is STANDARD or CASH_CREDIT_MEMO, and STANDARD restores the standard layout.
+     */
+    public record BillDetails(String address, String phone, String terms, String style) {
+        static final BillDetails UNCHANGED = new BillDetails(null, null, null, null);
+    }
 
     public record UserWithRolesView(
             UUID id,
@@ -204,6 +217,10 @@ public class TenantManagementService {
                 tenant.getBaseCurrency(),
                 tenant.getTimezone(),
                 tenant.getBusinessVertical(),
+                tenant.getAddress(),
+                tenant.getPhone(),
+                tenant.getBillTerms(),
+                tenant.getBillStyle(),
                 principal.permissions(),
                 entitlements.planCode(),
                 entitlements.planName(),
@@ -218,7 +235,7 @@ public class TenantManagementService {
 
     @Transactional
     public Tenant updateOrganization(String name, String baseCurrency, String timezone, String logoUrl) {
-        return updateOrganization(name, baseCurrency, timezone, logoUrl, null, false);
+        return updateOrganization(name, baseCurrency, timezone, logoUrl, null, false, BillDetails.UNCHANGED);
     }
 
     @Transactional
@@ -228,7 +245,8 @@ public class TenantManagementService {
             String timezone,
             String logoUrl,
             String businessVertical,
-            boolean applyDashboardPreset
+            boolean applyDashboardPreset,
+            BillDetails bill
     ) {
         UUID tenantId = TenantContext.require();
         Tenant tenant = tenantRepository.findById(tenantId)
@@ -251,15 +269,27 @@ public class TenantManagementService {
         if (logoUrl != null) {
             tenant.setLogoUrl(logoUrl.trim());
         }
-        BusinessVertical targetVertical = null;
-        if (businessVertical != null && !businessVertical.isBlank()) {
-            targetVertical = BusinessVertical.fromString(businessVertical);
-            tenant.setBusinessVertical(targetVertical.name());
+        if (bill.address() != null) {
+            tenant.setAddress(bill.address());
+        }
+        if (bill.phone() != null) {
+            tenant.setPhone(bill.phone());
+        }
+        if (bill.terms() != null) {
+            tenant.setBillTerms(bill.terms());
+        }
+        if (bill.style() != null) {
+            tenant.setBillStyle(bill.style());
+        }
+        if (businessVertical != null && !businessVertical.isBlank() && !businessVertical.trim().equalsIgnoreCase(tenant.getBusinessVertical())) {
+            throw new BusinessRuleException(
+                    "Business type is locked to " + tenant.getBusinessVertical() + " and cannot be changed after tenant creation"
+            );
         }
         tenant.setUpdatedAt(Instant.now());
         Tenant saved = tenantRepository.save(tenant);
-        if (applyDashboardPreset && targetVertical != null) {
-            dashboardService.applyTenantPreset(targetVertical);
+        if (applyDashboardPreset) {
+            dashboardService.applyTenantPreset(BusinessVertical.fromString(saved.getBusinessVertical()));
         }
         auditRecorder.record(IdentityAuditEntry.editOrganization(before, toOrganizationSnapshot(saved)));
         return saved;
@@ -372,7 +402,10 @@ public class TenantManagementService {
     }
 
     @Transactional
-    public UserWithRolesView updateUserRoles(UUID userId, List<UUID> roleIds) {
+    public UserWithRolesView updateUserRoles(UUID actorUserId, UUID userId, List<UUID> roleIds) {
+        if (userId.equals(actorUserId)) {
+            throw new ForbiddenException("You cannot change your own role. Ask another administrator to change it.");
+        }
         UUID tenantId = TenantContext.require();
         UserAccount user = userAccountRepository.findByTenantIdAndId(tenantId, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
@@ -587,7 +620,8 @@ public class TenantManagementService {
 
     private OrganizationSnapshot toOrganizationSnapshot(Tenant t) {
         return new OrganizationSnapshot(t.getId(), t.getName(), t.getSlug(), t.getStatus(),
-                t.getBaseCurrency(), t.getTimezone(), t.getLogoUrl());
+                t.getBaseCurrency(), t.getTimezone(), t.getLogoUrl(),
+                t.getAddress(), t.getPhone(), t.getBillTerms(), t.getBillStyle());
     }
 
     private RoleSnapshot toRoleSnapshot(Role r) {

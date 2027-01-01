@@ -53,7 +53,11 @@ public class TenantSettingsController {
             @Size(max = 64) String timezone,
             @Size(max = 500) String logoUrl,
             @Size(max = 32) String businessVertical,
-            Boolean applyDashboardPreset
+            Boolean applyDashboardPreset,
+            @Size(max = 500) String address,
+            @Size(max = 80) String phone,
+            @Size(max = 2000) String billTerms,
+            @Size(max = 32) String billStyle
     ) {}
     public record UserInviteDto(@NotBlank @Email @Size(max = 255) String email, @NotBlank @Size(max = 200) String fullName, List<UUID> roleIds) {}
     public record UserRoleUpdateDto(@NotNull List<UUID> roleIds) {}
@@ -87,7 +91,8 @@ public class TenantSettingsController {
                 dto.timezone(),
                 dto.logoUrl(),
                 dto.businessVertical(),
-                Boolean.TRUE.equals(dto.applyDashboardPreset())
+                Boolean.TRUE.equals(dto.applyDashboardPreset()),
+                new TenantManagementService.BillDetails(dto.address(), dto.phone(), dto.billTerms(), dto.billStyle())
         );
     }
 
@@ -120,10 +125,11 @@ public class TenantSettingsController {
     @PutMapping("/settings/users/{userId}/roles")
     @PreAuthorize("hasAuthority('ADMIN:UPDATE')")
     public TenantManagementService.UserWithRolesView updateUserRoles(
+            @AuthenticationPrincipal TenantUserPrincipal principal,
             @PathVariable UUID userId,
             @Valid @RequestBody UserRoleUpdateDto dto
     ) {
-        return managementService.updateUserRoles(userId, dto.roleIds());
+        return managementService.updateUserRoles(principal.userId(), userId, dto.roleIds());
     }
 
     @GetMapping("/settings/roles")

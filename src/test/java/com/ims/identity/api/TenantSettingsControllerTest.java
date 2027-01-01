@@ -107,7 +107,7 @@ class TenantSettingsControllerTest {
         when(managementService.inviteUser(any())).thenReturn(
                 new TenantManagementService.InviteUserResult(userView)
         );
-        when(managementService.updateUserRoles(eq(userId), any())).thenReturn(userView);
+        when(managementService.updateUserRoles(eq(principal.userId()), eq(userId), any())).thenReturn(userView);
 
         Role role = new Role();
         role.setId(roleId);
@@ -155,6 +155,7 @@ class TenantSettingsControllerTest {
         mockMvc.perform(put("/api/v1/settings/users/{id}/roles", userId).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"roleIds\":[]}"))
                 .andExpect(status().isOk());
+        verify(managementService).updateUserRoles(principal.userId(), userId, List.of());
         mockMvc.perform(get("/api/v1/settings/roles")).andExpect(status().isOk());
         mockMvc.perform(get("/api/v1/settings/permissions")).andExpect(status().isOk());
         mockMvc.perform(post("/api/v1/settings/roles").contentType(MediaType.APPLICATION_JSON)

@@ -4,6 +4,7 @@ import com.ims.common.maintenance.AllowedDuringMaintenance;
 import com.ims.common.audit.AuditContext;
 import com.ims.common.ratelimit.RequestRateLimiter;
 import com.ims.identity.application.AuthenticationService;
+import com.ims.identity.domain.model.BusinessVertical;
 import com.ims.identity.spi.TenantProvisioningPort;
 import com.ims.shared.exception.RateLimitedException;
 import jakarta.validation.Valid;
@@ -33,7 +34,9 @@ public class AuthController {
             @NotBlank @Size(max = 200) String adminFullName,
             @NotBlank @Size(min = 8, max = 72) String adminPassword,
             @Size(min = 3, max = 3) String baseCurrency,
-            @Size(max = 64) String timezone
+            @Size(max = 64) String timezone,
+            /* Cannot be changed after signup. An unsupported value is rejected, and none means TRADE_SPAREPARTS. */
+            BusinessVertical businessVertical
     ) {}
 
     public record CredentialsDto(@NotBlank @Email @Size(max = 255) String email, @NotBlank @Size(max = 72) String password) {}
@@ -63,7 +66,8 @@ public class AuthController {
     public TenantProvisioningPort.AuthTokensResponse onboard(@Valid @RequestBody TenantOnboardingDto body) {
         return tenantProvisioningPort.registerTenant(new TenantProvisioningPort.ProvisionTenantCommand(
                 body.tenantName(), body.tenantSlug(), body.adminEmail(),
-                body.adminFullName(), body.adminPassword(), body.baseCurrency(), body.timezone(), "TRIAL"
+                body.adminFullName(), body.adminPassword(), body.baseCurrency(), body.timezone(), "TRIAL",
+                body.businessVertical() != null ? body.businessVertical().name() : null
         ), false);
     }
 

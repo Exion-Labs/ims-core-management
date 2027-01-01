@@ -1,7 +1,9 @@
 package com.ims.partner.application;
 
+import com.ims.partner.domain.model.Address;
 import com.ims.partner.domain.model.Company;
 import com.ims.partner.domain.model.SupplierPart;
+import com.ims.partner.infrastructure.persistence.AddressRepository;
 import com.ims.partner.infrastructure.persistence.CompanyRepository;
 import com.ims.partner.infrastructure.persistence.SupplierPartRepository;
 import com.ims.partner.spi.PartnerReadPort;
@@ -16,6 +18,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Service
 public class PartnerQueryService implements PartnerReadPort {
@@ -23,15 +27,18 @@ public class PartnerQueryService implements PartnerReadPort {
     private final CompanyRepository companyRepository;
     private final SupplierPartRepository supplierPartRepository;
     private final CompanyService companyService;
+    private final AddressRepository addressRepository;
 
     public PartnerQueryService(
             CompanyRepository companyRepository,
             SupplierPartRepository supplierPartRepository,
-            CompanyService companyService
+            CompanyService companyService,
+            AddressRepository addressRepository
     ) {
         this.companyRepository = companyRepository;
         this.supplierPartRepository = supplierPartRepository;
         this.companyService = companyService;
+        this.addressRepository = addressRepository;
     }
 
     @Override
@@ -46,6 +53,21 @@ public class PartnerQueryService implements PartnerReadPort {
     @Transactional
     public void lockForCreditCheck(UUID companyId) {
         companyRepository.lockById(companyId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<String> getBillingAddressLines(UUID companyId) {
+        List<Address> addresses = addressRepository.findByCompanyIdOrderByLabelAsc(companyId);
+        return addresses.stream().filter(Address::isPrimaryBilling).findFirst()
+                .or(() -> addresses.stream().filter(Address::isPrimaryShipping).findFirst())
+                .or(() -> addresses.stream().findFirst())
+                .map(a -> Stream.of(a.getLine1(), a.getLine2(),
+                                Stream.of(a.getCity(), a.getStateRegion(), a.getPostalCode())
+                                        .filter(v -> v != null && !v.isBlank()).collect(Collectors.joining(", ")),
+                                a.getCountry())
+                        .filter(v -> v != null && !v.isBlank()).toList())
+                .orElse(List.of());
     }
 
     @Override

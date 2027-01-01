@@ -24,6 +24,7 @@ import com.ims.identity.infrastructure.persistence.UserAccountRepository;
 import com.ims.identity.infrastructure.persistence.UserRoleAssignmentRepository;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
+import com.ims.shared.exception.ForbiddenException;
 import com.ims.shared.exception.ValidationException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -47,6 +48,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -125,6 +127,11 @@ class TenantManagementServiceTest {
             assertThatThrownBy(() -> service.updateOrganization("Acme Robotics", "EUR", "Asia/Colombo", null))
                     .isInstanceOf(BusinessRuleException.class)
                     .hasMessageContaining("locked");
+
+            assertThatThrownBy(() -> service.updateOrganization(null, null, null, null, "SALON", true, TenantManagementService.BillDetails.UNCHANGED))
+                    .isInstanceOf(BusinessRuleException.class)
+                    .hasMessageContaining("Business type is locked");
+            assertThat(tenant.getBusinessVertical()).isEqualTo("TRADE_SPAREPARTS");
         });
         verify(auditRecorder).record(any());
     }
@@ -242,7 +249,10 @@ class TenantManagementServiceTest {
             assertThat(upserted.getSettingValue()).isEqualTo("yyyy-MM-dd");
 
             assertThat(service.listUsers(null, PageRequest.of(0, 10)).getContent()).hasSize(1);
-            var updatedUser = service.updateUserRoles(userId, List.of(roleId));
+            assertThatThrownBy(() -> service.updateUserRoles(userId, userId, List.of(roleId)))
+                    .isInstanceOf(ForbiddenException.class);
+            verify(userRoleAssignmentRepository, never()).deleteByUserId(userId);
+            var updatedUser = service.updateUserRoles(UUID.randomUUID(), userId, List.of(roleId));
             assertThat(updatedUser.id()).isEqualTo(userId);
         });
 

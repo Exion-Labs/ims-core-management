@@ -2,6 +2,7 @@ package com.ims.identity.application;
 
 import com.ims.config.tenant.TenantContext;
 import com.ims.identity.domain.model.ApiToken;
+import com.ims.identity.domain.model.BillStyle;
 import com.ims.identity.domain.model.Role;
 import com.ims.identity.domain.model.Tenant;
 import com.ims.identity.domain.model.UserAccount;
@@ -64,6 +65,14 @@ public class TenantQueryService implements TenantReadPort {
     @Transactional(readOnly = true)
     public Optional<TenantSummary> findById(UUID tenantId) {
         return tenantRepository.findById(tenantId).map(this::toSummary);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<BillProfile> findBillProfile(UUID tenantId) {
+        return tenantRepository.findById(tenantId).map(t -> new BillProfile(
+                t.getName(), t.getAddress(), t.getPhone(), t.getBillTerms(),
+                BillStyle.CASH_CREDIT_MEMO.name().equals(t.getBillStyle())));
     }
 
     @Override
