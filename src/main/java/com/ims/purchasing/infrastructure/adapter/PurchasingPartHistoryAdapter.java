@@ -100,7 +100,7 @@ public class PurchasingPartHistoryAdapter implements PartPurchaseHistoryPort {
                     po.getStatus(),
                     orderDate,
                     po.getSupplierId(),
-                    supplier != null ? supplier.name() : "",
+                    po.isWalkIn() ? po.getGuestName() : supplier != null ? supplier.name() : "",
                     sp != null ? sp.sku() : "",
                     line.getQuantity(),
                     packQty,

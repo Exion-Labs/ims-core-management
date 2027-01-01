@@ -70,19 +70,19 @@ class PurchaseOrderServiceTest {
     void createPurchaseOrderValidatesSupplierAndPersistsPendingOrder() {
         when(businessDates.today()).thenReturn(LocalDate.of(2026, 12, 31));
         assertThatThrownBy(() -> service.createPurchaseOrder(
-                new PurchaseOrderService.CreatePurchaseOrderCommand(null, null, null, null, null, null, null, null, null, null, null)))
+                new PurchaseOrderService.CreatePurchaseOrderCommand(null, null, null, null, null, null, null, null, null, null, null, null, null, false)))
                 .isInstanceOf(ValidationException.class);
 
         UUID nonSupplierId = UUID.randomUUID();
         when(partnerReadPort.requireCompanySummary(nonSupplierId)).thenReturn(
-                new PartnerReadPort.CompanySummary(nonSupplierId, "Cust", "C1", "USD", false, false, true, false, true, "NET_30", null, false, null)
+                new PartnerReadPort.CompanySummary(nonSupplierId, "Cust", "C1", "USD", false, false, true, false, true, "NET_30", null, false, null, false)
         );
         assertThatThrownBy(() -> service.createPurchaseOrder(
-                new PurchaseOrderService.CreatePurchaseOrderCommand(nonSupplierId, null, null, null, null, null, null, null, null, null, null)))
+                new PurchaseOrderService.CreatePurchaseOrderCommand(nonSupplierId, null, null, null, null, null, null, null, null, null, null, null, null, false)))
                 .isInstanceOf(BusinessRuleException.class);
 
         UUID supId = UUID.randomUUID();
-        var sup = new PartnerReadPort.CompanySummary(supId, "DigiKey", "DK", "USD", true, false, false, false, true, "NET_30", null, false, null);
+        var sup = new PartnerReadPort.CompanySummary(supId, "DigiKey", "DK", "USD", true, false, false, false, true, "NET_30", null, false, null, false);
         when(partnerReadPort.requireCompanySummary(supId)).thenReturn(sup);
         when(sequenceService.nextReference("PO")).thenReturn("PO-0001");
         when(currencyConversionPort.getTenantBaseCurrency()).thenReturn("USD");
@@ -95,7 +95,7 @@ class PurchaseOrderServiceTest {
         });
 
         PurchaseOrderService.PurchaseOrderView view = service.createPurchaseOrder(
-                new PurchaseOrderService.CreatePurchaseOrderCommand(supId, "REF-1", "Batch", "USD", null, null, "notes", null, null, null, null)
+                new PurchaseOrderService.CreatePurchaseOrderCommand(supId, "REF-1", "Batch", "USD", null, null, "notes", null, null, null, null, null, null, false)
         );
         assertThat(view.reference()).isEqualTo("PO-0001");
         assertThat(view.status()).isEqualTo("PENDING");

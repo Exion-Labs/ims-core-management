@@ -45,6 +45,7 @@ class PostingCoverageTest {
     private static final Map<Class<?>, Map<String, String>> DECISIONS = Map.of(
             SalesOrderService.class, Map.ofEntries(
                     entry("createSalesOrder", NOTHING_MOVED),
+                    entry("createWalkInOrder", NOTHING_MOVED),
                     entry("updatePaymentTerms", NOTHING_MOVED),
                     entry("addLineItem", NOTHING_MOVED),
                     entry("addBookedServiceLine", NOTHING_MOVED),

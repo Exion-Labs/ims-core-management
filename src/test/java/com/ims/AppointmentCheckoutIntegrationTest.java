@@ -150,7 +150,11 @@ class AppointmentCheckoutIntegrationTest {
         checkout(guest, bill(0, 3500, null, 0, pay("AUTO_CREDIT", 3500)), 400);
         JsonNode paid = checkout(guest, bill(0, 3500, null, 0, pay("CASH", 3500)), 200);
         assertThat(paid.get("order").get("customerName").asText()).isEqualTo("Walk-in Customer");
-        assertThat(paid.get("order").get("customerReference").asText()).contains("Sanduni");
+        assertThat(paid.get("order").get("guestName").asText()).isEqualTo("Sanduni");
+        assertThat(paid.get("order").get("guestPhone").asText()).isEqualTo("077-555-0142");
+        // The guest pays before the goods leave, so a bill with goods works as well.
+        assertThat(checkout(bookGuest("Ruwan"), bill(1, 3500, null, 0, pay("CASH", 5700)), 200)
+                .get("order").get("status").asText()).isEqualTo("SHIPPED");
         assertThat(paid.get("appointment").get("guestName").asText()).isEqualTo("Sanduni");
 
         JsonNode second = checkout(bookGuest("Kasun"), bill(0, 3500, null, 0, pay("CARD", 3500)), 200);

@@ -81,7 +81,7 @@ public class PurchaseOrderController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAuthority('ORDER:CREATE')")
+    @PreAuthorize("hasAuthority('ORDER:CREATE') and (!#command.saveAsSupplier() or hasAuthority('COMPANY:CREATE'))")
     public PurchaseOrderService.PurchaseOrderView createPurchaseOrder(
             @Valid @RequestBody PurchaseOrderService.CreatePurchaseOrderCommand command
     ) {

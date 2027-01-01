@@ -118,7 +118,7 @@ public class PurchasingDataReviewSource implements DataReviewSource {
 
     private static Details order(PurchaseOrderService.PurchaseOrderView view, BigDecimal amount) {
         return new Details(AuditCategory.PURCHASING, AuditEntityType.PURCHASE_ORDER, view.id(), view.reference(),
-                view.supplierName(), null, null, amount, view.currency());
+                view.boughtFrom(), null, null, amount, view.currency());
     }
 
     private Map<UUID, Details> describeLines(Collection<UUID> ids) {

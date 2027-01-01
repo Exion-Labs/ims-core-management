@@ -295,11 +295,12 @@ public class AppointmentService {
 
         if (cmd.customerId() != null) {
             PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(cmd.customerId());
+            requireRegistered(customer);
             customerId = customer.id();
             customerName = customer.name();
         } else {
             if (!isWalkInEnabled()) {
-                throw new FeatureNotEnabledException(Feature.WALK_IN_BOOKINGS);
+                throw new FeatureNotEnabledException(Feature.WALK_IN);
             }
             guestName = trimToNull(cmd.guestName());
             guestPhone = trimToNull(cmd.guestPhone());
@@ -363,12 +364,13 @@ public class AppointmentService {
         String customerName = oldCustomerName;
         if (cmd.clearCustomer()) {
             if (!isWalkInEnabled()) {
-                throw new FeatureNotEnabledException(Feature.WALK_IN_BOOKINGS);
+                throw new FeatureNotEnabledException(Feature.WALK_IN);
             }
             apt.setCustomerId(null);
             customerName = null;
         } else if (cmd.customerId() != null && !cmd.customerId().equals(apt.getCustomerId())) {
             PartnerReadPort.CompanySummary customer = partnerReadPort.requireCompanySummary(cmd.customerId());
+            requireRegistered(customer);
             apt.setCustomerId(customer.id());
             apt.setGuestName(null);
             apt.setGuestPhone(null);
@@ -376,7 +378,7 @@ public class AppointmentService {
         }
         if (cmd.guestName() != null && apt.getCustomerId() == null) {
             if (!isWalkInEnabled()) {
-                throw new FeatureNotEnabledException(Feature.WALK_IN_BOOKINGS);
+                throw new FeatureNotEnabledException(Feature.WALK_IN);
             }
             apt.setGuestName(trimToNull(cmd.guestName()));
         }
@@ -672,8 +674,14 @@ public class AppointmentService {
         return hydrateSingle(saved);
     }
 
+    private static void requireRegistered(PartnerReadPort.CompanySummary customer) {
+        if (customer.walkIn()) {
+            throw new ValidationException("Enter the name of the walk-in guest instead of selecting the shared record.");
+        }
+    }
+
     private boolean isWalkInEnabled() {
-        return entitlementFacade.getEffectiveForCurrentTenant().isEnabled(Feature.WALK_IN_BOOKINGS);
+        return entitlementFacade.getEffectiveForCurrentTenant().isEnabled(Feature.WALK_IN);
     }
 
     private String resolveCustomerName(UUID customerId) {

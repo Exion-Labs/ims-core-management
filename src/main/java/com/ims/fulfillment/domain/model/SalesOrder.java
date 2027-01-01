@@ -2,6 +2,7 @@ package com.ims.fulfillment.domain.model;
 
 import com.ims.common.VersionedTenantEntity;
 import com.ims.shared.PaymentTermsUtils;
+import com.ims.shared.WalkInGuest;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -20,6 +21,13 @@ public class SalesOrder extends VersionedTenantEntity {
 
     @Column(name = "customer_id", nullable = false)
     private UUID customerId;
+
+    /** Set only on a walk-in order, where the customer is the shared record of the tenant. */
+    @Column(name = "guest_name", length = 150)
+    private String guestName;
+
+    @Column(name = "guest_phone", length = 40)
+    private String guestPhone;
 
     @Column(name = "customer_reference", length = 128)
     private String customerReference;
@@ -88,6 +96,15 @@ public class SalesOrder extends VersionedTenantEntity {
     public void setReference(String reference) { this.reference = reference; }
     public UUID getCustomerId() { return customerId; }
     public void setCustomerId(UUID customerId) { this.customerId = customerId; }
+    public String getGuestName() { return guestName; }
+    public String getGuestPhone() { return guestPhone; }
+    public boolean isWalkIn() { return guestName != null; }
+
+    public void setGuest(WalkInGuest guest) {
+        guestName = guest.name();
+        guestPhone = guest.phone();
+    }
+
     public String getCustomerReference() { return customerReference; }
     public void setCustomerReference(String customerReference) { this.customerReference = customerReference; }
     public String getDescription() { return description; }

@@ -68,7 +68,9 @@ public final class FulfillmentSnapshots {
             String notes,
             List<SoLineSnapshot> lines,
             List<SoShipmentSnapshot> shipments,
-            List<SoPaymentSnapshot> payments
+            List<SoPaymentSnapshot> payments,
+            String guestName,
+            String guestPhone
     ) {}
 
     public record ReceiptAllocationSnapshot(

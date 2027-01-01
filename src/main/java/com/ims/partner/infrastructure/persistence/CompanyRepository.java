@@ -21,6 +21,8 @@ public interface CompanyRepository extends JpaRepository<Company, UUID>, JpaSpec
 
     Optional<Company> findByWalkInTrue();
 
+    Optional<Company> findByWalkInSupplierTrue();
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select c from Company c where c.id = :id")
     Optional<Company> lockById(@Param("id") UUID id);

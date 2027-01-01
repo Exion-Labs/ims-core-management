@@ -26,7 +26,8 @@ public interface PartnerReadPort {
             String defaultPaymentTerms,
             BigDecimal creditLimit,
             boolean creditHold,
-            String creditHoldReason
+            String creditHoldReason,
+            boolean walkIn
     ) {}
 
     record SupplierPriceBreakSummary(
