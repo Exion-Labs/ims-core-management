@@ -111,6 +111,8 @@ public class TenantProvisioningService implements TenantProvisioningPort {
         tenant.setBaseCurrency(cmd.baseCurrency() != null && !cmd.baseCurrency().isBlank() ? cmd.baseCurrency().trim().toUpperCase(Locale.ROOT) : "LKR");
         tenant.setTimezone(cmd.timezone() != null && !cmd.timezone().isBlank() ? cmd.timezone().trim() : "UTC");
         tenant.setBusinessVertical(vertical.name());
+        tenant.setAddress(cmd.address());
+        tenant.setPhone(cmd.phone());
 
         UserAccount admin = new UserAccount();
         admin.setTenantId(tenant.getId());
@@ -195,7 +197,8 @@ public class TenantProvisioningService implements TenantProvisioningPort {
 
                         auditRecorder.record(IdentityAuditEntry.createOrganization(new OrganizationSnapshot(
                                 savedTenant.getId(), savedTenant.getName(), savedTenant.getSlug(), savedTenant.getStatus(),
-                                savedTenant.getBaseCurrency(), savedTenant.getTimezone(), savedTenant.getLogoUrl()
+                                savedTenant.getBaseCurrency(), savedTenant.getTimezone(), savedTenant.getLogoUrl(),
+                                savedTenant.getAddress(), savedTenant.getPhone(), savedTenant.getBillTerms(), savedTenant.getBillStyle()
                         )));
                         auditRecorder.record(IdentityAuditEntry.createAdminUser(new UserSnapshot(
                                 savedAdmin.getId(), savedAdmin.getEmail(), savedAdmin.getFullName(),

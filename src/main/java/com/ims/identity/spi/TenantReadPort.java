@@ -39,6 +39,9 @@ public interface TenantReadPort {
         }
     }
 
+    /** The shop details that are printed on a customer bill. */
+    record BillProfile(String name, String address, String phone, String billTerms, boolean cashCreditMemo) {}
+
     record ActiveUserSummary(
             UUID id,
             UUID tenantId,
@@ -58,6 +61,8 @@ public interface TenantReadPort {
     String getCurrentTenantBaseCurrency();
 
     Optional<TenantSummary> findById(UUID tenantId);
+
+    Optional<BillProfile> findBillProfile(UUID tenantId);
 
     Optional<TenantSummary> findBySlug(String slug);
 
