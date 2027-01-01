@@ -16,6 +16,7 @@ import com.ims.common.audit.snapshot.FulfillmentSnapshots.SoShipmentSnapshot;
 import com.ims.common.outbox.OutboxWriter;
 import com.ims.common.sequence.ReferenceSequenceService;
 import com.ims.common.time.BusinessDateService;
+import com.ims.config.security.TenantUserPrincipal;
 import com.ims.entitlement.spi.EntitlementFacade;
 import com.ims.entitlement.spi.Feature;
 import com.ims.entitlement.spi.RequiresFeature;
@@ -69,6 +70,8 @@ import jakarta.validation.constraints.Size;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -210,7 +213,8 @@ public class SalesOrderService {
             LocalDate lastDeliveryDate,
             CreditApprovalView creditApproval,
             String guestName,
-            String guestPhone
+            String guestPhone,
+            String salespersonName
     ) {
         /** The name for documents and lists: the walk-in guest, or the registered customer. */
         public String billedTo() {
@@ -742,6 +746,13 @@ public class SalesOrderService {
         return createOrder(partnerReadPort.requireCompanySummary(customerProvisioningPort.ensureWalkInCustomer()), guest, cmd);
     }
 
+    /** Empty for background jobs and for support sessions, which are not staff of the shop. */
+    private static String currentUserName() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getPrincipal() instanceof TenantUserPrincipal user && !user.isSupportSession()
+                ? user.fullName() : null;
+    }
+
     private SalesOrderView createOrder(PartnerReadPort.CompanySummary customer, WalkInGuest guest, CreateSalesOrderCommand cmd) {
         if (!customer.customer()) {
             throw new BusinessRuleException("Company is not marked as a customer");
@@ -782,6 +793,7 @@ public class SalesOrderService {
         so.setPaymentStatus("UNPAID");
         so.applyTerms(resolvedTerms);
         so.setNotes(cmd.notes());
+        so.setSalespersonName(currentUserName());
         SalesOrder saved = salesOrderRepository.saveAndFlush(so);
         SalesOrderView createdView = toView(saved, true);
         auditRecorder.record(FulfillmentAuditEntry.createSo(toSoSnapshot(createdView)));
@@ -2689,7 +2701,7 @@ public class SalesOrderService {
     }
 
     @Transactional(readOnly = true)
-    public String renderBasicDocumentHtml(UUID salesOrderId) {
+    String renderBasicDocumentHtml(UUID salesOrderId, String sellerHtml) {
         SalesOrderView so = getSalesOrder(salesOrderId);
         String escCurr = HtmlDocumentBuilder.escape(so.currency());
         StringBuilder rows = new StringBuilder();
@@ -2737,8 +2749,8 @@ public class SalesOrderService {
         }
         totals.append("<div><strong>Balance Due: ").append(HtmlDocumentBuilder.formatMoney(so.balanceDue())).append(" ").append(escCurr).append("</strong></div>");
 
-        String leftHeaderHtml = """
-                <h1 style="margin:0;font-size:24px">INVOICE / ORDER %s</h1>
+        String leftHeaderHtml = sellerHtml + """
+                <h1 style="margin:8px 0 0;font-size:24px">INVOICE / ORDER %s</h1>
                 <p style="margin:4px 0;color:#52525B">Customer: <strong>%s</strong></p>
                 """.formatted(
                 HtmlDocumentBuilder.escape(so.reference()),
@@ -3635,7 +3647,8 @@ public class SalesOrderService {
                                 so.getCreditApprovedAt(), so.getCreditApprovalReason())
                         : null,
                 so.getGuestName(),
-                so.getGuestPhone()
+                so.getGuestPhone(),
+                so.getSalespersonName()
         );
     }
 

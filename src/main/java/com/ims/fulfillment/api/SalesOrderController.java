@@ -36,9 +36,11 @@ import java.util.UUID;
 public class SalesOrderController {
 
     private final SalesOrderService salesOrderService;
+    private final SalesBillService salesBillService;
 
-    public SalesOrderController(SalesOrderService salesOrderService) {
+    public SalesOrderController(SalesOrderService salesOrderService, SalesBillService salesBillService) {
         this.salesOrderService = salesOrderService;
+        this.salesBillService = salesBillService;
     }
 
     @GetMapping
@@ -337,13 +339,13 @@ public class SalesOrderController {
     public ResponseEntity<String> document(@PathVariable UUID id) {
         return ResponseEntity.ok()
                 .contentType(MediaType.TEXT_HTML)
-                .body(salesOrderService.renderBasicDocumentHtml(id));
+                .body(salesBillService.renderHtml(id));
     }
 
     @GetMapping(value = "/{id}/document.pdf", produces = MediaType.APPLICATION_PDF_VALUE)
     @PreAuthorize("hasAuthority('ORDER:VIEW')")
     public ResponseEntity<byte[]> documentPdf(@PathVariable UUID id) {
-        byte[] pdf = HtmlDocumentBuilder.renderPdf(salesOrderService.renderBasicDocumentHtml(id));
+        byte[] pdf = HtmlDocumentBuilder.renderPdf(salesBillService.renderHtml(id));
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_PDF)
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().filename("SO-" + id + ".pdf").build().toString())

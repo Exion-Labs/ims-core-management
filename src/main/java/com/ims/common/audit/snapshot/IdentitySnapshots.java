@@ -24,7 +24,11 @@ public final class IdentitySnapshots {
             String status,
             String baseCurrency,
             String timezone,
-            String logoUrl
+            String logoUrl,
+            String address,
+            String phone,
+            String billTerms,
+            String billStyle
     ) {}
 
     public record RoleSnapshot(

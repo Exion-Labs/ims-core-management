@@ -20,7 +20,7 @@ import java.util.Locale;
 public final class HtmlDocumentBuilder {
 
     private static final String CELL_BASE = "padding:8px;border-bottom:1px solid #e4e4e7";
-    private static final String FONT_STACK = "'Noto Sans','Noto Sans Sinhala','Noto Sans Tamil',sans-serif";
+    public static final String FONT_STACK = "'Noto Sans','Noto Sans Sinhala','Noto Sans Tamil',sans-serif";
     private static final byte[] NOTO_SANS_REGULAR = loadFontBytes("/fonts/NotoSans-Regular.ttf");
     private static final byte[] NOTO_SANS_BOLD = loadFontBytes("/fonts/NotoSans-Bold.ttf");
     private static final byte[] NOTO_SINHALA_REGULAR = loadFontBytes("/fonts/NotoSansSinhala-Regular.ttf");

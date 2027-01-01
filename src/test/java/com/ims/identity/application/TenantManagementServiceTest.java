@@ -128,7 +128,7 @@ class TenantManagementServiceTest {
                     .isInstanceOf(BusinessRuleException.class)
                     .hasMessageContaining("locked");
 
-            assertThatThrownBy(() -> service.updateOrganization(null, null, null, null, "SALON", true))
+            assertThatThrownBy(() -> service.updateOrganization(null, null, null, null, "SALON", true, TenantManagementService.BillDetails.UNCHANGED))
                     .isInstanceOf(BusinessRuleException.class)
                     .hasMessageContaining("Business type is locked");
             assertThat(tenant.getBusinessVertical()).isEqualTo("TRADE_SPAREPARTS");

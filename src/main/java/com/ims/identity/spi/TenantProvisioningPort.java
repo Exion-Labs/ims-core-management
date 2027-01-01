@@ -17,8 +17,25 @@ public interface TenantProvisioningPort {
             String baseCurrency,
             String timezone,
             String planCode,
-            String businessVertical
+            String businessVertical,
+            String address,
+            String phone
     ) {
+        public ProvisionTenantCommand(
+                String tenantName,
+                String tenantSlug,
+                String adminEmail,
+                String adminFullName,
+                String adminPassword,
+                String baseCurrency,
+                String timezone,
+                String planCode,
+                String businessVertical
+        ) {
+            this(tenantName, tenantSlug, adminEmail, adminFullName, adminPassword, baseCurrency, timezone, planCode,
+                    businessVertical, null, null);
+        }
+
         public ProvisionTenantCommand(
                 String tenantName,
                 String tenantSlug,

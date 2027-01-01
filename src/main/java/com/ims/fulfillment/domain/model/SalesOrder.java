@@ -29,6 +29,10 @@ public class SalesOrder extends VersionedTenantEntity {
     @Column(name = "guest_phone", length = 40)
     private String guestPhone;
 
+    /** The user who created the order, kept as it was at that time. */
+    @Column(name = "salesperson_name", length = 200)
+    private String salespersonName;
+
     @Column(name = "customer_reference", length = 128)
     private String customerReference;
 
@@ -98,6 +102,8 @@ public class SalesOrder extends VersionedTenantEntity {
     public void setCustomerId(UUID customerId) { this.customerId = customerId; }
     public String getGuestName() { return guestName; }
     public String getGuestPhone() { return guestPhone; }
+    public String getSalespersonName() { return salespersonName; }
+    public void setSalespersonName(String salespersonName) { this.salespersonName = salespersonName; }
     public boolean isWalkIn() { return guestName != null; }
 
     public void setGuest(WalkInGuest guest) {

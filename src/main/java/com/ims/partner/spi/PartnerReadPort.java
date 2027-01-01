@@ -68,6 +68,9 @@ public interface PartnerReadPort {
     /** Locks the company until the transaction ends, so that two orders cannot use the same remaining credit. */
     void lockForCreditCheck(UUID companyId);
 
+    /** The billing address, or the first address on record. Empty when the company has none. */
+    List<String> getBillingAddressLines(UUID companyId);
+
     Map<UUID, CompanySummary> getCompanySummaries(Collection<UUID> companyIds);
 
     SupplierPartSummary getSupplierPart(UUID supplierPartId);
