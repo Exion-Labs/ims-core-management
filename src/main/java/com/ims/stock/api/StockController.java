@@ -48,6 +48,8 @@ public class StockController {
     private final BarcodeService barcodeService;
     private final StockReconciliationJob reconciliationJob;
     private final StockValuationService valuationService;
+    private final MissingStockCostService missingCostService;
+    private final PartCostFiguresService costFiguresService;
 
     public StockController(
             StockLocationService locationService,
@@ -55,7 +57,9 @@ public class StockController {
             PartQuickSummaryService quickSummaryService,
             BarcodeService barcodeService,
             StockReconciliationJob reconciliationJob,
-            StockValuationService valuationService
+            StockValuationService valuationService,
+            MissingStockCostService missingCostService,
+            PartCostFiguresService costFiguresService
     ) {
         this.locationService = locationService;
         this.stockService = stockService;
@@ -63,6 +67,8 @@ public class StockController {
         this.barcodeService = barcodeService;
         this.reconciliationJob = reconciliationJob;
         this.valuationService = valuationService;
+        this.missingCostService = missingCostService;
+        this.costFiguresService = costFiguresService;
     }
 
     // =========================================================================
@@ -241,6 +247,20 @@ public class StockController {
         return stockService.correctCost(id, command);
     }
 
+    @GetMapping("/stock/missing-costs")
+    @PreAuthorize("hasAuthority('STOCK:COST')")
+    public List<MissingStockCostService.MissingCostPartView> listMissingCosts() {
+        return missingCostService.listMissingCosts();
+    }
+
+    @PostMapping("/stock/missing-costs")
+    @PreAuthorize("hasAuthority('STOCK:COST')")
+    public MissingStockCostService.EnterMissingCostsResult enterMissingCosts(
+            @Valid @RequestBody MissingStockCostService.EnterMissingCostsCommand command
+    ) {
+        return missingCostService.enterMissingCosts(command, StockCostAccess.canEditParts());
+    }
+
     @PostMapping("/stock-items/{id}/write-down")
     @PreAuthorize("hasAuthority('STOCK:COST')")
     public StockService.StockItemView writeDown(
@@ -293,6 +313,12 @@ public class StockController {
     @PreAuthorize("hasAuthority('STOCK:VIEW')")
     public StockService.StockSummaryView getPartStockSummary(@PathVariable UUID partId) {
         return stockService.getPartStockSummary(partId);
+    }
+
+    @GetMapping("/parts/{partId}/cost-figures")
+    @PreAuthorize("hasAnyAuthority('STOCK:COST', 'FINANCE:VIEW')")
+    public PartCostFiguresService.PartCostFiguresView getPartCostFigures(@PathVariable UUID partId) {
+        return costFiguresService.getFigures(partId);
     }
 
     @GetMapping("/parts/{partId}/quick-summary")

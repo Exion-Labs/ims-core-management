@@ -1215,11 +1215,8 @@ public class PurchaseOrderService {
         for (Receipt receipt : receipts) {
             ReceiveLineRequest req = receipt.request();
             PurchaseOrderLineItem line = receipt.line();
-            BigDecimal effectiveUnitPrice = receiveBreakdown.linesByKey().get(line.getId()).effectiveUnitPrice();
             BigDecimal internalQty = req.quantityPacks().multiply(line.getPackQuantity());
-            BigDecimal internalUnitCost = line.getPackQuantity().compareTo(BigDecimal.ZERO) > 0
-                    ? effectiveUnitPrice.divide(line.getPackQuantity(), 6, RoundingMode.HALF_UP)
-                    : effectiveUnitPrice.setScale(6, RoundingMode.HALF_UP);
+            BigDecimal internalUnitCost = stockUnitCost(receiveBreakdown, line);
             String notes = req.notes() != null ? req.notes() : "Received on " + po.getReference();
             stockValue = stockValue.add(receipt.value());
 
@@ -2044,6 +2041,18 @@ public class PurchaseOrderService {
                         p.getVoidReason()
                 ))
                 .toList();
+    }
+
+    /** Cost of one stock unit of the line, after line and order discounts. */
+    public static BigDecimal stockUnitCost(PurchaseOrder po, List<PurchaseOrderLineItem> orderLines, PurchaseOrderLineItem line) {
+        return stockUnitCost(computeBreakdown(po, orderLines), line);
+    }
+
+    private static BigDecimal stockUnitCost(OrderDiscountCalculator.OrderBreakdown<UUID> breakdown, PurchaseOrderLineItem line) {
+        BigDecimal packPrice = breakdown.linesByKey().get(line.getId()).effectiveUnitPrice();
+        return line.getPackQuantity().signum() > 0
+                ? packPrice.divide(line.getPackQuantity(), 6, RoundingMode.HALF_UP)
+                : packPrice.setScale(6, RoundingMode.HALF_UP);
     }
 
     private static OrderDiscountCalculator.OrderBreakdown<UUID> computeBreakdown(

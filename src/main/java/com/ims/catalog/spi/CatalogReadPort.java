@@ -93,6 +93,13 @@ public interface CatalogReadPort {
             String currency
     ) {}
 
+    /** Catalog prices. A price is null when the catalog has none, and the currency is null for the base currency. */
+    record PartPrices(BigDecimal costPrice, BigDecimal sellingPrice, String currency) {}
+
+    default Map<UUID, PartPrices> getPartPrices(Collection<UUID> partIds) {
+        return Map.of();
+    }
+
     Map<UUID, ServiceBookingInfo> getServiceBookingInfos(Collection<UUID> partIds);
 
     default Optional<PartQuickCatalogInfo> findPartQuickCatalogInfo(UUID partId) {

@@ -27,6 +27,9 @@ public interface StockItemRepository extends JpaRepository<StockItem, UUID>, Jpa
     @Query("select s from StockItem s where s.id in :ids order by s.id asc")
     List<StockItem> findAllByIdInForUpdateOrderByIdAsc(@Param("ids") Collection<UUID> ids);
 
+    @Query("select s from StockItem s where s.purchasePrice is null and s.quantity > 0 order by s.createdAt asc, s.id asc")
+    List<StockItem> findWithoutCost();
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from StockItem s where s.partId = :partId and s.status in ('OK', 'ATTENTION') and s.building = false and s.customerId is null and s.installedInId is null and s.quantity > 0 order by s.createdAt asc, s.id asc")
     List<StockItem> findAvailableFifoByPartIdForUpdate(@Param("partId") UUID partId, Pageable pageable);
@@ -120,6 +123,27 @@ public interface StockItemRepository extends JpaRepository<StockItem, UUID>, Jpa
             group by s.partId
             """)
     List<PartStockValue> sumOwnedStockByPart();
+
+    interface PartCostTotals {
+        BigDecimal getValue();
+        BigDecimal getUnitsWithCost();
+        BigDecimal getUnitsWithoutCost();
+    }
+
+    /** The same stock as sumOwnedStock, for one item. Units without a cost are separate, because they would lower the average. */
+    @Query("""
+            select sum(s.bookValue) as value,
+                   sum(case when s.bookValue is not null then s.quantity end) as unitsWithCost,
+                   sum(case when s.bookValue is null then s.quantity end) as unitsWithoutCost
+            from StockItem s
+            where s.partId = :partId
+              and s.quantity > 0
+              and s.customerId is null
+              and s.installedInId is null
+              and s.building = false
+              and s.status not in ('RETURNED', 'LOST', 'DESTROYED')
+            """)
+    PartCostTotals sumOwnedCostOfPart(@Param("partId") UUID partId);
 
     @Query("""
             select s from StockItem s

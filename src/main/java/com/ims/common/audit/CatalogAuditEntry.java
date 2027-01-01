@@ -6,6 +6,7 @@ import com.ims.common.audit.snapshot.CatalogSnapshots.PartCategorySnapshot;
 import com.ims.common.audit.snapshot.CatalogSnapshots.PartParameterSnapshot;
 import com.ims.common.audit.snapshot.CatalogSnapshots.PartSnapshot;
 
+import java.math.BigDecimal;
 import java.util.Map;
 
 public final class CatalogAuditEntry {
@@ -28,6 +29,14 @@ public final class CatalogAuditEntry {
         return new AuditEntry(
                 AuditCategory.CATALOG_BOM, AuditEntityType.PART, after.id(), partLabel(after),
                 AuditAction.EDIT, AuditOutcome.SUCCESS, null, null, null, before, after, Map.of()
+        );
+    }
+
+    /** Prices are not part of the snapshot, so the new cost price is recorded as a detail. */
+    public static AuditEntry fillCostPrice(PartSnapshot part, BigDecimal costPrice) {
+        return new AuditEntry(
+                AuditCategory.CATALOG_BOM, AuditEntityType.PART, part.id(), partLabel(part),
+                AuditAction.EDIT, AuditOutcome.SUCCESS, null, null, null, part, part, Map.of("costPrice", costPrice)
         );
     }
 
