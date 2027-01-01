@@ -1,6 +1,7 @@
 package com.ims.purchasing.infrastructure.adapter;
 
 import com.ims.partner.spi.PartnerReadPort;
+import com.ims.purchasing.application.PurchaseOrderService;
 import com.ims.purchasing.domain.model.PurchaseOrder;
 import com.ims.purchasing.domain.model.PurchaseOrderLineItem;
 import com.ims.purchasing.infrastructure.persistence.PurchaseOrderLineItemRepository;
@@ -19,6 +20,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -79,9 +81,7 @@ public class PurchasingPartHistoryAdapter implements PartPurchaseHistoryPort {
             PartnerReadPort.CompanySummary supplier = suppliersById.get(po.getSupplierId());
             PartnerReadPort.SupplierPartSummary sp = spById.get(line.getSupplierPartId());
 
-            LocalDate orderDate = po.getIssueDate() != null
-                    ? po.getIssueDate()
-                    : po.getCreatedAt().atZone(ZoneOffset.UTC).toLocalDate();
+            LocalDate orderDate = orderDate(po);
 
             BigDecimal packQty = line.getPackQuantity() != null && line.getPackQuantity().compareTo(BigDecimal.ZERO) > 0
                     ? line.getPackQuantity()
@@ -112,5 +112,21 @@ public class PurchasingPartHistoryAdapter implements PartPurchaseHistoryPort {
             ));
         }
         return result;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<ReceivedPurchase> findLastReceivedPurchase(UUID partId) {
+        return lineRepository.findLastReceivedByPartId(partId, PageRequest.of(0, 1)).stream().findFirst()
+                .flatMap(line -> poRepository.findById(line.getPurchaseOrderId()).map(po -> new ReceivedPurchase(
+                        po.getId(),
+                        po.getReference(),
+                        po.getLastDeliveryDate() != null ? po.getLastDeliveryDate() : orderDate(po),
+                        PurchaseOrderService.stockUnitCost(po, lineRepository.findByPurchaseOrderIdOrderByCreatedAtAsc(po.getId()), line)
+                )));
+    }
+
+    private static LocalDate orderDate(PurchaseOrder po) {
+        return po.getIssueDate() != null ? po.getIssueDate() : po.getCreatedAt().atZone(ZoneOffset.UTC).toLocalDate();
     }
 }

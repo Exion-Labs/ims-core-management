@@ -49,6 +49,7 @@ public class StockController {
     private final StockReconciliationJob reconciliationJob;
     private final StockValuationService valuationService;
     private final MissingStockCostService missingCostService;
+    private final PartCostFiguresService costFiguresService;
 
     public StockController(
             StockLocationService locationService,
@@ -57,7 +58,8 @@ public class StockController {
             BarcodeService barcodeService,
             StockReconciliationJob reconciliationJob,
             StockValuationService valuationService,
-            MissingStockCostService missingCostService
+            MissingStockCostService missingCostService,
+            PartCostFiguresService costFiguresService
     ) {
         this.locationService = locationService;
         this.stockService = stockService;
@@ -66,6 +68,7 @@ public class StockController {
         this.reconciliationJob = reconciliationJob;
         this.valuationService = valuationService;
         this.missingCostService = missingCostService;
+        this.costFiguresService = costFiguresService;
     }
 
     // =========================================================================
@@ -310,6 +313,12 @@ public class StockController {
     @PreAuthorize("hasAuthority('STOCK:VIEW')")
     public StockService.StockSummaryView getPartStockSummary(@PathVariable UUID partId) {
         return stockService.getPartStockSummary(partId);
+    }
+
+    @GetMapping("/parts/{partId}/cost-figures")
+    @PreAuthorize("hasAnyAuthority('STOCK:COST', 'FINANCE:VIEW')")
+    public PartCostFiguresService.PartCostFiguresView getPartCostFigures(@PathVariable UUID partId) {
+        return costFiguresService.getFigures(partId);
     }
 
     @GetMapping("/parts/{partId}/quick-summary")

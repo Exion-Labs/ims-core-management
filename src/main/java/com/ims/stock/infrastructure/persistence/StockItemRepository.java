@@ -124,6 +124,27 @@ public interface StockItemRepository extends JpaRepository<StockItem, UUID>, Jpa
             """)
     List<PartStockValue> sumOwnedStockByPart();
 
+    interface PartCostTotals {
+        BigDecimal getValue();
+        BigDecimal getUnitsWithCost();
+        BigDecimal getUnitsWithoutCost();
+    }
+
+    /** The same stock as sumOwnedStock, for one item. Units without a cost are separate, because they would lower the average. */
+    @Query("""
+            select sum(s.bookValue) as value,
+                   sum(case when s.bookValue is not null then s.quantity end) as unitsWithCost,
+                   sum(case when s.bookValue is null then s.quantity end) as unitsWithoutCost
+            from StockItem s
+            where s.partId = :partId
+              and s.quantity > 0
+              and s.customerId is null
+              and s.installedInId is null
+              and s.building = false
+              and s.status not in ('RETURNED', 'LOST', 'DESTROYED')
+            """)
+    PartCostTotals sumOwnedCostOfPart(@Param("partId") UUID partId);
+
     @Query("""
             select s from StockItem s
             where s.id in :ids

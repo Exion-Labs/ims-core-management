@@ -23,6 +23,10 @@ public final class StockCostAccess {
         return has(COST);
     }
 
+    public static boolean canViewOrders() {
+        return has("ORDER:VIEW");
+    }
+
     public static boolean canEditParts() {
         return has("PART:UPDATE");
     }

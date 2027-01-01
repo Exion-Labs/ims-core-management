@@ -33,6 +33,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /** A stock cost is entered by a user, taken from a real transaction, or left unknown. It is never estimated. */
@@ -43,6 +44,7 @@ class StockCostRulesIntegrationTest {
 
     private static final String STOCK = "/api/v1/stock-items";
     private static final String SO = "/api/v1/sales-orders/";
+    private static final String PO = "/api/v1/purchase-orders/";
     private static final String RMA = "/api/v1/return-orders/";
     private static final Set<String> CLERK = Set.of("STOCK:VIEW", "STOCK:CREATE", "STOCK:UPDATE", "PART:VIEW", "ORDER:VIEW", "ORDER:UPDATE");
 
@@ -241,6 +243,69 @@ class StockCostRulesIntegrationTest {
         assertThat(call(get(url), null, 200).get(0).get("priceCurrency").asText()).isEqualTo("EUR");
         assertThat(call(post(url), Map.of("costs", List.of(Map.of("partId", foreign, "unitCost", 9, "stockItemIds", List.of(foreignLot))),
                 "reason", "Bill"), 200).get("partPricesSaved").asInt()).isZero();
+    }
+
+    @Test
+    void costFiguresShowTheAverageAndTheLastReceivedPurchase() throws Exception {
+        String url = "/api/v1/parts/" + part + "/cost-figures";
+        callAs(clerk, get(url), null, 403);
+        call(get("/api/v1/parts/" + UUID.randomUUID() + "/cost-figures"), null, 404);
+        JsonNode none = call(get(url), null, 200);
+        assertThat(none.get("averageCost").isNull()).isTrue();
+        assertThat(none.get("lastPurchase").isNull()).isTrue();
+
+        lot(2, "100");
+        lot(3, "200");
+        lot(4, null);
+        UUID lost = lot(1, "900");
+        call(post(STOCK + "/" + lost + "/status"), Map.of("status", "LOST"), 200);
+        shippedOrder(lot(5, "900"));
+        JsonNode mixed = call(get(url), null, 200);
+        assertThat(mixed.get("currency").asText()).isEqualTo("USD");
+        assertThat(mixed.get("averageCost").decimalValue()).isEqualByComparingTo("160");
+        assertThat(mixed.get("unitsWithCost").decimalValue()).isEqualByComparingTo("5");
+        assertThat(mixed.get("unitsWithoutCost").decimalValue()).isEqualByComparingTo("4");
+        assertThat(mixed.get("lastPurchase").isNull()).isTrue();
+
+        lot(5, "0");
+        assertThat(call(get(url), null, 200).get("averageCost").decimalValue()).isEqualByComparingTo("80");
+
+        // 90 per pack after the line discount and 81 after the order discount, for 3 units.
+        UUID supplier = id(call(post("/api/v1/companies"), Map.of("name", "Seller", "supplier", true, "currency", "USD"), 201));
+        UUID supplierPart = id(call(post("/api/v1/supplier-parts"),
+                Map.of("partId", part, "supplierId", supplier, "sku", "SKU-1", "packQuantity", 3), 201));
+        UUID received = purchaseOrder(supplier, supplierPart, "100");
+        assertThat(call(get(url), null, 200).get("lastPurchase").isNull()).isTrue();
+        UUID line = UUID.fromString(call(get(PO + received), null, 200).get("lines").get(0).get("id").asText());
+        call(post(PO + received + "/receive"), Map.of("lines",
+                List.of(Map.of("lineItemId", line, "quantityPacks", 1, "locationId", location))), 200, 201);
+        purchaseOrder(supplier, supplierPart, "500");
+
+        JsonNode last = call(get(url), null, 200).get("lastPurchase");
+        assertThat(last.get("unitCost").decimalValue()).isEqualByComparingTo("27");
+        assertThat(last.get("unitCost").decimalValue()).isEqualByComparingTo(jdbc.queryForObject(
+                "select purchase_price from stock_items where part_id = ? order by created_at desc limit 1", BigDecimal.class, part));
+        assertThat(last.get("purchaseOrderId").asText()).isEqualTo(received.toString());
+        assertThat(last.get("receivedOn").isNull()).isFalse();
+
+        JsonNode withoutOrders = callAs(tokenWith("STOCK:VIEW", "STOCK:COST"), get(url), null, 200).get("lastPurchase");
+        assertThat(withoutOrders.get("unitCost").decimalValue()).isEqualByComparingTo("27");
+        assertThat(withoutOrders.get("purchaseOrderId").isNull()).isTrue();
+        assertThat(withoutOrders.get("poReference").isNull()).isTrue();
+
+        // An order received before the received value was recorded.
+        jdbc.update("update purchase_order_line_items set received_value = null where id = ?", line);
+        assertThat(call(get(url), null, 200).get("lastPurchase").get("unitCost").decimalValue()).isEqualByComparingTo("27");
+    }
+
+    /** A placed order of 2 packs with a line discount and an order discount of 10% each. */
+    private UUID purchaseOrder(UUID supplier, UUID supplierPart, String price) throws Exception {
+        UUID order = id(call(post("/api/v1/purchase-orders"), Map.of("supplierId", supplier, "currency", "USD"), 201));
+        call(post(PO + order + "/lines"), Map.of("supplierPartId", supplierPart, "quantity", 2, "unitPrice", price,
+                "discountPercent", 10, "destinationLocationId", location), 200, 201);
+        call(patch(PO + order + "/discount"), Map.of("discountType", "PERCENT", "discountValue", 10), 200);
+        call(post(PO + order + "/place"), null, 200);
+        return order;
     }
 
     private BigDecimal costPrice(UUID partId) throws Exception {
