@@ -41,6 +41,12 @@ stateDiagram-v2
 - Transitions `PLACED -> IN_PROGRESS`, and automatically transitions to `COMPLETE` (setting `completeDate`) once all line items reach full received quantity.
 - Generates printable PO HTML/PDF documents via `PurchaseOrderReportDataProvider`.
 
+### 2.3 Payment Terms & Due Date
+- `NET_15`, `NET_30`, and `NET_60` count from the latest receipt. The due date is empty until the first receipt, and each later receipt moves it.
+- `POST /api/v1/purchase-orders/{id}/receive` accepts an optional `receivedDate` (default: today), which is stored as `lastDeliveryDate`.
+- `DUE_ON_RECEIPT` is due on the date on which the order is placed, and `CUSTOM` requires a due date. Neither changes when items are received. A due date that is sent together with `NET` terms also stays fixed.
+- Orders that were placed before migration `V41` keep their due dates until their terms are edited. Pending orders with `NET` terms follow the delivery rule.
+
 ---
 
 ## 3. Business Invariants

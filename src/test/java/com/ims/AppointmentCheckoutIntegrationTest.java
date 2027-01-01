@@ -161,6 +161,25 @@ class AppointmentCheckoutIntegrationTest {
     }
 
     @Test
+    void theCreditLimitAppliesToTheBalanceLeftAfterThePayments() throws Exception {
+        customer = id(call(post("/api/v1/companies"), Map.of("name", "Limited", "customer", true, "creditLimit", 1000), 201));
+        checkout(bookClient(), bill(0, 3500, null, 0, pay("CASH", 2500)), 200);
+
+        UUID apt = bookClient();
+        JsonNode error = checkout(apt, bill(1, 3500, null, 0, pay("CASH", 5000)), 422);
+        assertThat(error.get("code").asText()).isEqualTo("CREDIT_LIMIT_EXCEEDED");
+        assertThat(error.get("details").get("exceededBy").decimalValue()).isEqualByComparingTo("700");
+        assertThat(orders()).hasSize(1);
+        assertThat(availableShampoo()).isEqualTo(5);
+
+        Map<String, Object> approved = bill(1, 3500, null, 0, pay("CASH", 5000));
+        approved.put("creditApprovalReason", "Regular client");
+        assertThat(checkout(apt, approved, 200).get("order").get("creditApproval").get("amount").decimalValue())
+                .isEqualByComparingTo("700");
+        checkout(bookClient(), bill(0, 3500, null, 0, pay("CASH", 3500)), 200);
+    }
+
+    @Test
     void guestCanBeSavedAsAClientOrBilledToAnExistingOne() throws Exception {
         Map<String, Object> save = bill(0, 3500, null, 0);
         save.put("saveAsClient", true);

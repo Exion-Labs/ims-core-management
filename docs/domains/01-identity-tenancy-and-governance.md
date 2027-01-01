@@ -36,6 +36,7 @@ erDiagram
 ### 2.3 Dynamic Feature-Filtered RBAC
 - Permissions are granular (`PART`, `STOCK`, `COMPANY`, `BUILD`, `ORDER`, `ADMIN` × `VIEW`, `CREATE`, `UPDATE`, `DELETE` = 24 codes in `com.ims.identity.domain.model.Permission`).
 - Effective authorities returned on `/api/v1/me` and enforced on requests are **filtered by the tenant's enabled features** so disabled modules never surface actionable permissions.
+- `ORDER:CREDIT_APPROVE` permits a user to approve an order above the credit limit of the customer. `ORDER:UPDATE` does not include it. The Administrator system role holds it, and other roles receive it through the role settings.
 - System roles cannot be deleted; custom roles can be created, updated, and assigned by `ADMIN:*` users.
 
 ### 2.4 Personal Access Tokens (`ims_pat_*`)

@@ -1,11 +1,13 @@
 package com.ims.fulfillment.domain.model;
 
 import com.ims.common.VersionedTenantEntity;
+import com.ims.shared.PaymentTermsUtils;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.UUID;
 
@@ -55,6 +57,30 @@ public class SalesOrder extends VersionedTenantEntity {
     @Column(name = "due_date")
     private LocalDate dueDate;
 
+    /** Date of the latest shipment, service delivery or receipt. */
+    @Column(name = "last_delivery_date")
+    private LocalDate lastDeliveryDate;
+
+    /** The due date is set from the latest delivery. False when the date was entered or the order has no credit days. */
+    @Column(name = "due_from_delivery", nullable = false)
+    private boolean dueFromDelivery;
+
+    /** The highest unpaid balance that was approved above the customer's credit limit. */
+    @Column(name = "credit_approved_amount", precision = 19, scale = 2)
+    private BigDecimal creditApprovedAmount;
+
+    @Column(name = "credit_approved_by")
+    private UUID creditApprovedBy;
+
+    @Column(name = "credit_approved_by_name")
+    private String creditApprovedByName;
+
+    @Column(name = "credit_approved_at")
+    private Instant creditApprovedAt;
+
+    @Column(name = "credit_approval_reason", length = 500)
+    private String creditApprovalReason;
+
     @Column(columnDefinition = "text")
     private String notes;
 
@@ -88,4 +114,43 @@ public class SalesOrder extends VersionedTenantEntity {
     public void setDueDate(LocalDate dueDate) { this.dueDate = dueDate; }
     public String getNotes() { return notes; }
     public void setNotes(String notes) { this.notes = notes; }
+
+    public void applyTerms(PaymentTermsUtils.ResolvedTerms resolved) {
+        paymentTerms = resolved.terms().name();
+        dueDate = resolved.dueDate();
+        dueFromDelivery = resolved.dueFromDelivery();
+    }
+
+    /** A delivery entered late does not move the date back. */
+    public void recordDelivery(LocalDate deliveredOn) {
+        if (lastDeliveryDate == null || deliveredOn.isAfter(lastDeliveryDate)) {
+            resetLastDelivery(deliveredOn);
+        }
+    }
+
+    /** Used when a delivery is undone; null when nothing remains delivered. */
+    public void resetLastDelivery(LocalDate deliveredOn) {
+        lastDeliveryDate = deliveredOn;
+        if (dueFromDelivery) {
+            dueDate = PaymentTermsUtils.dueAfterDelivery(paymentTerms, deliveredOn);
+        }
+    }
+
+    public LocalDate getLastDeliveryDate() {
+        return lastDeliveryDate;
+    }
+
+    public void approveCredit(BigDecimal amount, UUID approvedBy, String approvedByName, Instant approvedAt, String reason) {
+        creditApprovedAmount = amount;
+        creditApprovedBy = approvedBy;
+        creditApprovedByName = approvedByName;
+        creditApprovedAt = approvedAt;
+        creditApprovalReason = reason;
+    }
+
+    public BigDecimal getCreditApprovedAmount() { return creditApprovedAmount; }
+    public UUID getCreditApprovedBy() { return creditApprovedBy; }
+    public String getCreditApprovedByName() { return creditApprovedByName; }
+    public Instant getCreditApprovedAt() { return creditApprovedAt; }
+    public String getCreditApprovalReason() { return creditApprovalReason; }
 }

@@ -22,11 +22,22 @@ class PaymentTermsUtilsTest {
         assertThatThrownBy(() -> PaymentTermsUtils.normalizeCompanyDefaultTerms("BOGUS"))
                 .isInstanceOf(ValidationException.class);
 
-        var net30 = PaymentTermsUtils.resolveTermsAndDueDate(null, null, "NET_30", anchor);
-        assertThat(net30.terms()).isEqualTo(PaymentTermsUtils.PaymentTerms.NET_30);
-        assertThat(net30.dueDate()).isEqualTo(anchor.plusDays(30));
+        var undelivered = PaymentTermsUtils.resolveTermsAndDueDate(null, null, "NET_30", anchor, null);
+        assertThat(undelivered.terms()).isEqualTo(PaymentTermsUtils.PaymentTerms.NET_30);
+        assertThat(undelivered.dueDate()).isNull();
+        assertThat(undelivered.dueFromDelivery()).isTrue();
+        assertThat(PaymentTermsUtils.describeDueDate("NET_30", null)).isEqualTo("30 days after delivery");
 
-        assertThatThrownBy(() -> PaymentTermsUtils.resolveTermsAndDueDate("CUSTOM", null, null, anchor))
+        LocalDate delivered = anchor.plusDays(4);
+        assertThat(PaymentTermsUtils.resolveTermsAndDueDate("NET_30", null, null, anchor, delivered).dueDate())
+                .isEqualTo(delivered.plusDays(30));
+        assertThat(PaymentTermsUtils.resolveTermsAndDueDate("DUE_ON_RECEIPT", null, null, anchor, delivered).dueDate())
+                .isEqualTo(anchor);
+        var fixed = PaymentTermsUtils.resolveTermsAndDueDate("NET_30", anchor.plusDays(7), null, anchor, delivered);
+        assertThat(fixed.dueDate()).isEqualTo(anchor.plusDays(7));
+        assertThat(fixed.dueFromDelivery()).isFalse();
+
+        assertThatThrownBy(() -> PaymentTermsUtils.resolveTermsAndDueDate("CUSTOM", null, null, anchor, null))
                 .isInstanceOf(ValidationException.class);
 
         assertThat(PaymentTermsUtils.computePaymentStatus("CANCELLED", true, BigDecimal.TEN, BigDecimal.TEN))

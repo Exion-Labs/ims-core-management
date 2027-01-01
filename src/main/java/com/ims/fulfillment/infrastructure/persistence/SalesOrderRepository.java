@@ -15,6 +15,9 @@ import java.util.UUID;
 
 public interface SalesOrderRepository extends JpaRepository<SalesOrder, UUID>, JpaSpecificationExecutor<SalesOrder> {
 
+    List<SalesOrder> findByCustomerIdAndStatusInAndPaymentStatusNot(
+            UUID customerId, Collection<String> statuses, String paymentStatus);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select so from SalesOrder so where so.id = :id")
     Optional<SalesOrder> findByIdForUpdate(@Param("id") UUID id);
