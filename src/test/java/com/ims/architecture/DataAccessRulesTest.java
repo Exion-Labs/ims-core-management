@@ -45,7 +45,8 @@ class DataAccessRulesTest {
             "TenantFeatureOverride",
             "TenantUsageSnapshot",
             "SupportSession",
-            "PlatformAuditLog"
+            "PlatformAuditLog",
+            "MaintenanceWindow"
     );
 
     private static JavaClasses classes;

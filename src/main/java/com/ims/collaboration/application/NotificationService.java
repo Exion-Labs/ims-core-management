@@ -1,5 +1,6 @@
 package com.ims.collaboration.application;
 
+import com.ims.common.maintenance.PausedDuringMaintenance;
 import com.ims.collaboration.application.NotificationSseHub.NotificationPayload;
 import com.ims.collaboration.domain.model.Notification;
 import com.ims.collaboration.infrastructure.persistence.NotificationRepository;
@@ -170,6 +171,7 @@ public class NotificationService {
     }
 
     @Scheduled(cron = "${ims.notifications.cleanup-cron:0 30 3 * * *}")
+    @PausedDuringMaintenance
     public void cleanupExpiredNotifications() {
         Instant now = Instant.now();
         Instant readCutoff = now.minus(Duration.ofDays(30));

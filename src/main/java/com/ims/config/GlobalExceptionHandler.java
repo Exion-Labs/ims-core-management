@@ -8,6 +8,7 @@ import com.ims.entitlement.spi.LimitReachedException;
 import com.ims.shared.exception.BusinessRuleException;
 import com.ims.shared.exception.ConflictException;
 import com.ims.shared.exception.ForbiddenException;
+import com.ims.shared.exception.MaintenanceModeException;
 import com.ims.shared.exception.RateLimitedException;
 import com.ims.shared.exception.ServiceUnavailableException;
 import com.ims.shared.exception.ResourceNotFoundException;
@@ -81,6 +82,18 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ServiceUnavailableException.class)
     public ResponseEntity<Map<String, Object>> handleServiceUnavailable(ServiceUnavailableException ex) {
         return errorBody(HttpStatus.SERVICE_UNAVAILABLE, ex.getCode(), ex.getMessage());
+    }
+
+    @ExceptionHandler(MaintenanceModeException.class)
+    public ResponseEntity<Map<String, Object>> handleMaintenanceMode(MaintenanceModeException ex) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header("Retry-After", String.valueOf(ex.getRetryAfterSeconds()))
+                .header("Cache-Control", "no-store")
+                .body(Map.of(
+                        "code", ex.getCode(),
+                        "message", ex.getMessage(),
+                        "timestamp", Instant.now().toString()
+                ));
     }
 
     @ExceptionHandler(ForbiddenException.class)
