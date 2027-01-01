@@ -3,6 +3,7 @@ package com.ims.stock.spi;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -30,4 +31,10 @@ public interface PartPurchaseHistoryPort {
     ) {}
 
     List<RecentPurchaseRecord> findRecentPurchasesForPart(UUID partId, int limit);
+
+    /** @param unitCost cost of one stock unit after line and order discounts, as recorded on the received lot */
+    record ReceivedPurchase(UUID purchaseOrderId, String poReference, LocalDate receivedOn, BigDecimal unitCost) {}
+
+    /** The latest purchase of which at least a part was received. */
+    Optional<ReceivedPurchase> findLastReceivedPurchase(UUID partId);
 }

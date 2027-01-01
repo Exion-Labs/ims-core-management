@@ -55,4 +55,15 @@ public interface PurchaseOrderLineItemRepository extends JpaRepository<PurchaseO
             order by coalesce(po.issueDate, cast(po.createdAt as LocalDate)) desc, po.createdAt desc, l.createdAt desc
             """)
     List<PurchaseOrderLineItem> findRecentNonCancelledByPartId(@Param("partId") UUID partId, Pageable pageable);
+
+    /** Orders received by an earlier version may have no delivery date. */
+    @Query("""
+            select l from PurchaseOrderLineItem l
+            join PurchaseOrder po on po.id = l.purchaseOrderId
+            where l.partId = :partId
+              and l.received > 0
+              and po.status <> 'CANCELLED'
+            order by coalesce(po.lastDeliveryDate, po.issueDate, cast(po.createdAt as LocalDate)) desc, po.createdAt desc, l.createdAt desc
+            """)
+    List<PurchaseOrderLineItem> findLastReceivedByPartId(@Param("partId") UUID partId, Pageable pageable);
 }

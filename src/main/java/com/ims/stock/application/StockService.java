@@ -952,6 +952,11 @@ public class StockService {
         if (item.getPurchasePrice() != null && item.getPurchasePrice().compareTo(cmd.unitCost()) == 0) {
             throw new BusinessRuleException("The new cost is the same as the current cost");
         }
+        return enrichSingleStockItem(changeCost(item, cmd));
+    }
+
+    /** Saves, posts, and audits a corrected or missing cost. The caller must have locked the lot. */
+    StockItem changeCost(StockItem item, ChangeStockCostCommand cmd) {
         StockCostSnapshot before = toCostSnapshot(item);
         BigDecimal bookValueBefore = Money.round(item.getBookValue());
         boolean owned = item.isOwned();
@@ -962,7 +967,7 @@ public class StockService {
         }
         recordTracking(saved, "COST_CORRECTED", BigDecimal.ZERO, saved.getQuantity(), saved.getLocationId(), null);
         auditRecorder.record(StockCostAuditEntry.correctCost(before, toCostSnapshot(saved), cmd.reason().trim()));
-        return enrichSingleStockItem(saved);
+        return saved;
     }
 
     /** Lowers the cost of stock on hand that has lost value. The original cost was right, so this is not a correction. */
